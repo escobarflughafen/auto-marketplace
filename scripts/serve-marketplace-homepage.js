@@ -71,6 +71,9 @@ const {
   buildListingsStatsQueries,
 } = require('./marketplace-homepage-query');
 const {
+  buildListingIdsQuery: buildPostgresListingIdsQuery,
+} = require('./marketplace-homepage-query-postgres');
+const {
   completeLiteKql,
 } = require('./lite-kql-authoring');
 const {
@@ -2665,7 +2668,59 @@ function cryptoRandomSuffix() {
   return Math.random().toString(36).slice(2, 10);
 }
 
-function resolveListingsFromViewer(db, body = {}) {
+
+// The resolve dispatch below originally only spoke SQLite (db.prepare), which
+// throws "db.prepare is not a function" on the PostgreSQL runtime. These
+// variants pick the right dialect; the SQLite versions are kept for that path.
+async function getBacklogListingIdsByIdsAsync(db, listingIds) {
+  const ids = normalizeListingIds(listingIds);
+  if (ids.length === 0) return [];
+  if (!isPostgresRuntimeDb(db)) return getBacklogListingIdsByIds(db, ids);
+  const { rows } = await db.pool.query(`
+    SELECT listing_id
+    FROM homepage_listings
+    WHERE listing_id = ANY($1::text[])
+      AND detail_status IN ('pending', 'error', 'processing')
+    ORDER BY
+      CASE detail_status
+        WHEN 'pending' THEN 0
+        WHEN 'error' THEN 1
+        ELSE 2
+      END,
+      COALESCE(last_seen_rank, 999999) ASC,
+      last_seen_at DESC,
+      first_seen_at ASC
+  `, [ids]);
+  return rows.map((row) => row.listing_id);
+}
+
+async function getListingIdsByIdsAsync(db, listingIds) {
+  const ids = normalizeListingIds(listingIds);
+  if (ids.length === 0) return [];
+  if (!isPostgresRuntimeDb(db)) return getListingIdsByIds(db, ids);
+  const { rows } = await db.pool.query(`
+    SELECT listing_id
+    FROM homepage_listings
+    WHERE listing_id = ANY($1::text[])
+    ORDER BY last_seen_at DESC, first_seen_at ASC
+  `, [ids]);
+  return rows.map((row) => row.listing_id);
+}
+
+async function getBacklogListingIdsByQueryAsync(db, options = {}) {
+  if (!isPostgresRuntimeDb(db)) return getBacklogListingIdsByQuery(db, options);
+  const query = buildPostgresListingIdsQuery({
+    query: options.query || '',
+    sort: options.sort || '',
+    sortDirection: options.sortDirection || options.sortDir || '',
+    excludeListingIds: options.excludeListingIds || [],
+    backlogOnly: true,
+  });
+  const { rows } = await db.pool.query(query.sql, query.params);
+  return rows.map((row) => row.listing_id);
+}
+
+async function resolveListingsFromViewer(db, body = {}) {
   const mode = String(body.mode || '').trim();
   const requestedIds = normalizeListingIds(body.listingIds || body.listingId);
   const excludeListingIds = normalizeListingIds(body.excludeListingIds || body.excludeListingId);
@@ -2675,11 +2730,11 @@ function resolveListingsFromViewer(db, body = {}) {
   let listingIds = [];
 
   if (mode === 'listing' || mode === 'selected') {
-    listingIds = getBacklogListingIdsByIds(db, requestedIds);
+    listingIds = await getBacklogListingIdsByIdsAsync(db, requestedIds);
   } else if (mode === 'update') {
-    listingIds = getListingIdsByIds(db, requestedIds);
+    listingIds = await getListingIdsByIdsAsync(db, requestedIds);
   } else if (mode === 'query') {
-    listingIds = getBacklogListingIdsByQuery(db, { query, sort, sortDirection, excludeListingIds });
+    listingIds = await getBacklogListingIdsByQueryAsync(db, { query, sort, sortDirection, excludeListingIds });
   } else {
     const error = new Error('Expected resolve mode to be listing, selected, update, or query');
     error.statusCode = 400;
@@ -2723,7 +2778,7 @@ function resolveListingsFromViewer(db, body = {}) {
   };
 }
 
-function resolveQueuedListingsFromViewer(db, body = {}) {
+async function resolveQueuedListingsFromViewer(db, body = {}) {
   refreshResolveQueueRunStatuses(db);
   const queuedItems = listResolveQueueItems(db, { statuses: ['queued'], limit: 500 });
   const queuedIds = queuedItems.map((item) => item.listing_id);
@@ -2733,7 +2788,7 @@ function resolveQueuedListingsFromViewer(db, body = {}) {
     throw error;
   }
 
-  const result = resolveListingsFromViewer(db, {
+  const result = await resolveListingsFromViewer(db, {
     mode: 'selected',
     listingIds: queuedIds,
     runtimeArgs: body.runtimeArgs,
@@ -3416,7 +3471,7 @@ function relationshipLabel(value) {
   return value === 'same_listing' ? 'same listing' : 'same model';
 }
 
-function addManualListingLink(db, body = {}) {
+async function addManualListingLink(db, body = {}) {
   const documentId = String(body.documentId || body.document_id || '').trim();
   const recordId = String(body.recordId || body.record_id || '').trim();
   const sourceUrl = String(body.url || body.href || '').trim();
@@ -3492,7 +3547,7 @@ function addManualListingLink(db, body = {}) {
   });
   let fetch = null;
   if (body.fetchNow) {
-    fetch = resolveListingsFromViewer(db, {
+    fetch = await resolveListingsFromViewer(db, {
       mode: 'listing',
       listingId,
       runtimeArgs: body.runtimeArgs,
@@ -3505,7 +3560,7 @@ function addManualListingLink(db, body = {}) {
   };
 }
 
-function addManualBacklogListing(db, body = {}) {
+async function addManualBacklogListing(db, body = {}) {
   const sourceUrl = String(body.url || body.href || '').trim();
   const listingId = extractListingId(sourceUrl);
   if (!listingId) {
@@ -3545,7 +3600,7 @@ function addManualBacklogListing(db, body = {}) {
   });
   let fetch = null;
   if (body.fetchNow) {
-    fetch = resolveListingsFromViewer(db, {
+    fetch = await resolveListingsFromViewer(db, {
       mode: 'listing',
       listingId,
       runtimeArgs: body.runtimeArgs,
@@ -6126,7 +6181,7 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const result = addManualListingLink(db, body);
+        const result = await addManualListingLink(db, body);
         writeJson(response, 201, {
           ...purchaseHistoryPayload(db, access, body.documentId || body.document_id || ''),
           listingLink: result,
@@ -6317,7 +6372,7 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const result = addManualBacklogListing(db, body);
+        const result = await addManualBacklogListing(db, body);
         writeJson(response, 201, {
           manualListing: result,
           backlog: {
@@ -6386,7 +6441,7 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const result = resolveListingsFromViewer(db, body);
+        const result = await resolveListingsFromViewer(db, body);
         writeJson(response, 201, result);
       } catch (error) {
         writeJson(response, error.statusCode || 500, { error: error.message });
@@ -6467,7 +6522,7 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const result = resolveQueuedListingsFromViewer(db, body);
+        const result = await resolveQueuedListingsFromViewer(db, body);
         writeJson(response, 201, result);
       } catch (error) {
         writeJson(response, error.statusCode || 500, { error: error.message });
