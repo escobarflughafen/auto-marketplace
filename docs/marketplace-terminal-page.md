@@ -252,3 +252,97 @@ went 87,502 -> 86,929 bytes.
 Restore: `artifacts/frontend-backups/prod-<timestamp>-pre-buttons/`. Rollback
 tested on 2026-09-05 — restoring returns `styles.css` to exactly 87,502 bytes
 with `/` and `/healthz` still `200`.
+
+
+## On-demand single-item resolve: responsiveness
+
+Measured on prod 2026-09-05.
+
+### Dispatch is fast, the work is not
+
+`POST /api/listings/resolve` only *dispatches*: it writes a batch file and
+spawns `marketplace:home:process`, then returns. It never appears in the
+request-timing log, whose threshold is 250 ms, so the click feels instant and
+the UI shows "Starting detail worker..." immediately.
+
+The capture itself is another matter. The 16 historical on-demand runs (found
+by the `--listing-id-file` argument signature) took:
+
+    7, 11, 17, 23, 37, 44, 45, 45, 47, 47, 51, 51, 79, 152, 185, 667 seconds
+
+Median ~46 s, worst 11 minutes. About 7 s of every run is fixed overhead:
+each resolve spawns a fresh Node process, launches Playwright and
+re-establishes the Facebook session before it touches the listing. The
+2026-06-12 log shows `worker_session_ready` at +6.9 s.
+
+Nothing has run through this path since 2026-06-29, and 404 k listings are
+still `pending`.
+
+### A resolve can report success having done nothing
+
+The fastest run above exited 0 in 7 s, having logged
+`processedCount: 0` and `backlog_exit reason=no_eligible_jobs`. Mode `listing`
+only accepts rows whose `detail_status` is `pending`, `error` or `processing`
+(`getBacklogListingIdsByIds`), so resolving an already-`done` row is a silent
+no-op. `pollResolveProcess` renders `Detail worker <id>: exited.` for any
+non-failure status, so the UI cannot distinguish "captured the listing" from
+"did nothing". Surfacing `processedCount` would fix this.
+
+### The progress poll was timing out
+
+`pollResolveProcess` polls `/api/workflows?reconcile=0&stats=0&config=0` every
+2 s (8 s when the tab is hidden). On prod that URL was **timing out at 60-100
+seconds**, so a resolve reported no meaningful progress at all.
+
+Root causes, in the order they were found and fixed:
+
+| Problem | Before | After |
+| --- | --- | --- |
+| `remote_worker_claims` never vacuumed - index-only scan doing 18,438 heap fetches to count 13 rows | 754 ms | 1.06 ms |
+| "latest event type" subquery seq-scanning the 14 GB `remote_worker_event_ingest` (no index matched `event_at DESC, received_at DESC`) | 5,119 ms | 0.044 ms |
+| `/api/remote-workers` | timeout at 100 s | **5.8 s** |
+| `/api/workflows` (the resolve poll URL) | timeout at 100 s | **7.2 s** |
+
+Applied via `ops/postgres-remote-worker-maintenance.sql`: vacuum all four
+remote-worker tables, add
+`idx_remote_worker_event_ingest_session_recent`, and tighten autovacuum to 2%
+so it actually runs on tables this size.
+
+Two incidental findings worth recording:
+
+- **None of these tables had ever been vacuumed.** `vacuum_count = 0` *and*
+  `autovacuum_count = 0` on both `remote_worker_claims` and
+  `remote_worker_event_ingest`. The default 20% churn trigger never fires on an
+  11 M row table.
+- **The Postgres container's `/dev/shm` is Docker's default 64 MB**, so a
+  parallel `VACUUM` dies with `could not resize shared memory segment ... No
+  space left on device`. `PARALLEL 0` works around it. Raising `shm_size` needs
+  the container recreated, so it is left as a decision rather than done here;
+  it may also explain `IPC` waits seen on parallel query plans.
+
+### Still outstanding
+
+The remaining ~5.8 s is one subquery:
+
+```sql
+SELECT COUNT(*) FROM remote_worker_event_ingest e WHERE e.session_id = s.session_id
+```
+
+That counts ~3.8 M rows per active session on every poll, and no index makes
+counting 3.8 M rows fast. The fix is to stop counting: `remote_worker_sessions`
+already carries `last_acked_sequence`, which tracks the real count closely:
+
+| worker | last_acked_sequence | actual events | delta |
+| --- | --- | --- | --- |
+| generic-remote-worker-01 | 3,850,064 | 3,745,787 | +2.8% |
+| generic-remote-worker-02 | 3,914,334 | 3,799,800 | +3.0% |
+| generic-remote-worker-03 | 3,861,746 | 3,747,686 | +3.0% |
+
+Swapping the subquery for `s.last_acked_sequence` should take the endpoint to
+roughly 0.2 s, at the cost of an approximate event count in the workers list.
+That is a server-side change to `serve-marketplace-homepage.js`, which is baked
+into the image, so it needs an `app`-mode deploy (container restart) rather than
+the hot copy used for frontend files.
+
+The other option is pruning `remote_worker_event_ingest` (11.3 M rows, 14 GB).
+That deletes real ingest history, so it is not done here.
