@@ -51,7 +51,7 @@
   --button-ink: #07090b;
   --button-hover-bg: #07090b;
   --button-hover-ink: #e0a13f;
-  --button-hover-shadow: inset 0 -2px 0 #fccc0a;
+  --button-hover-shadow: none;
   --secondary-bg: #0b0e11;
   --secondary-ink: #e8e4d9;
   --secondary-line: #2c343b;

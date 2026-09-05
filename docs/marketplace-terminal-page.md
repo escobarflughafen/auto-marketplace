@@ -206,3 +206,49 @@ docker cp artifacts/frontend-backups/prod-<timestamp>-pre-drill/listings-viewer.
 
 Rollback verified on 2026-09-05: restoring returns the file to its original
 107,356 bytes with no drill markup, `/` and `/healthz` still `200`.
+
+
+## Button affordance pass: yellow bar reserved for active tabs
+
+Previously the MTA yellow bottom bar (`inset 0 -3px 0 var(--accent-strong)`)
+was used for two different jobs: marking the **selected** tab, and giving
+**hover/focus** feedback on ordinary buttons and on table rows. That made the
+yellow ambiguous — it no longer told you where you were.
+
+Now the bar means exactly one thing: *this is the active tab or segment*.
+Everything else distinguishes itself by colour contrast.
+
+Kept (active-state indicators, 6 rules):
+
+- `.tab.active`, `.subtab.active`
+- `:root[data-theme="classic"] .tab.active` / `.subtab.active`
+- `.querybar .query-mode-button.active`
+- `.segmented button.active`
+- `.tabulator .tabulator-footer .tabulator-page.active`
+
+Converted to contrast only (13 rules had the bar removed, 3 gained colour
+because the bar had been their *only* feedback):
+
+| Element | Now |
+| --- | --- |
+| `button`, `.button-link` hover | `--button-hover-shadow: none`; inverts via `--button-hover-bg` / `--button-hover-ink` |
+| `.secondary`, `.button-link.compact` hover | inverts via `--secondary-hover-*` |
+| `.tab:hover`, `.subtab:hover`, `.segmented button:hover` | **added** `color: var(--ink); background: var(--fill)` |
+| `.query-tool-button`, `.query-action-button` | white on `--ink` |
+| `.query-chart-row-button`, `.results-meta-button`, `.summary-card` | `--ink` on `--fill` |
+| `.hero-home-button` | translucent white wash |
+| `.tabulator-page`, `.tabulator-page-size` | white on `--ink` |
+| `.tabulator-row:hover` (incl. selected, and the noir variant) | `--accent-soft` background |
+
+The `--button-hover-shadow` token is now `none` in all three original themes
+(it also dropped the classic theme's blue `#0969da` bar) and in the terminal
+theme.
+
+Verified by enumerating every button-like rule that carries an interaction or
+active state: **6 yellow-bar rules, 21 contrast-only rules, 0 rules left with no
+colour change** — nothing lost its affordance. Brace balance checked; the file
+went 87,502 -> 86,929 bytes.
+
+Restore: `artifacts/frontend-backups/prod-<timestamp>-pre-buttons/`. Rollback
+tested on 2026-09-05 — restoring returns `styles.css` to exactly 87,502 bytes
+with `/` and `/healthz` still `200`.
