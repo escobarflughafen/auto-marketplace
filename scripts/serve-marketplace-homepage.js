@@ -4698,6 +4698,18 @@ async function deleteSummaryQueryCardAsync(db, cardId) {
   return deleteSummaryQueryCard(db, cardId);
 }
 
+async function listWorkerParameterProfilesAsync(db, options = {}) {
+  if (isPostgresRuntimeDb(db)) return db.stores.config.listWorkerParameterProfiles(options);
+  return listWorkerParameterProfiles(db, options);
+}
+async function upsertWorkerParameterProfileAsync(db, profile) {
+  if (isPostgresRuntimeDb(db)) return db.stores.config.upsertWorkerParameterProfile(profile);
+  return upsertWorkerParameterProfile(db, profile);
+}
+async function deleteWorkerParameterProfileAsync(db, profileId) {
+  if (isPostgresRuntimeDb(db)) return db.stores.config.deleteWorkerParameterProfile(profileId);
+  return deleteWorkerParameterProfile(db, profileId);
+}
 async function listSavedQueriesAsync(db) {
   if (isPostgresRuntimeDb(db)) return db.stores.config.listSavedQueries();
   return listSavedQueries(db);
@@ -5774,7 +5786,7 @@ function createServer(options) {
   const listingReadStore = createListingReadStore(options, db);
   const stopPurchaseHistoryMatchScanner = startPurchaseHistoryMatchScanner(db);
 
-  const server = http.createServer(async (request, response) => {
+  const handleRequest = async (request, response) => {
     const requestUrl = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
     attachRequestTiming(request, response, requestUrl);
     const access = accessForRequest(options, request, requestUrl);
@@ -6752,7 +6764,7 @@ function createServer(options) {
       }
       const workflowId = requestUrl.searchParams.get('workflowId') || '';
       writeJson(response, 200, {
-        profiles: listWorkerParameterProfiles(db, { workflowId }),
+        profiles: await listWorkerParameterProfilesAsync(db, { workflowId }),
       });
       return;
     }
@@ -6773,7 +6785,7 @@ function createServer(options) {
         const args = Array.isArray(body.args)
           ? validateWorkflowArgs(workflow, body.args)
           : validateWorkflowArgs(workflow, buildDefaultArgsFromFields(fieldsForWorkflow(workflow)));
-        const profile = upsertWorkerParameterProfile(db, {
+        const profile = await upsertWorkerParameterProfileAsync(db, {
           profileId: body.profileId || body.profile_id,
           workflowId: body.workflowId || body.workflow_id,
           workerType: workflow.workerType || '',
@@ -6795,7 +6807,7 @@ function createServer(options) {
         return;
       }
       const profileId = decodeURIComponent(workerProfileMatch[1]);
-      const deleted = deleteWorkerParameterProfile(db, profileId);
+      const deleted = await deleteWorkerParameterProfileAsync(db, profileId);
       if (!deleted) {
         writeJson(response, 404, { error: `Unknown worker parameter profile: ${profileId}` });
         return;
@@ -7023,6 +7035,23 @@ function createServer(options) {
     }
 
     writeJson(response, 404, { error: 'Not found' });
+  };
+
+  // A throw anywhere in the handler above used to become an unhandled promise
+  // rejection and take the whole process down - one unported SQLite helper on
+  // the PostgreSQL runtime was enough to crash-loop the server. Degrade to a
+  // 500 for that one request instead.
+  const server = http.createServer((request, response) => {
+    Promise.resolve(handleRequest(request, response)).catch((error) => {
+      process.stderr.write(`[${nowIso()}] request_error method=${request.method} path=${request.url} message=${error && error.message}\n`);
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      writeJson(response, error && error.statusCode ? error.statusCode : 500, {
+        error: error && error.message ? error.message : 'Internal error',
+      });
+    });
   });
 
   server.on('close', () => {
