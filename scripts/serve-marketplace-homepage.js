@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { URL } = require('url');
 const { spawn } = require('child_process');
 
@@ -3030,9 +3031,26 @@ async function readRequestJson(request) {
   return text ? JSON.parse(text) : {};
 }
 
+const GZIP_MIN_BYTES = 1024;
+
 function writeJson(response, statusCode, payload) {
-  response.writeHead(statusCode, { 'content-type': 'application/json; charset=utf-8' });
-  response.end(JSON.stringify(payload, null, 2));
+  const body = Buffer.from(JSON.stringify(payload), 'utf8');
+  const acceptEncoding = String(response.req?.headers?.['accept-encoding'] || '');
+  if (body.length >= GZIP_MIN_BYTES && /\bgzip\b/.test(acceptEncoding)) {
+    const compressed = zlib.gzipSync(body);
+    response.writeHead(statusCode, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-encoding': 'gzip',
+      'content-length': compressed.length,
+    });
+    response.end(compressed);
+    return;
+  }
+  response.writeHead(statusCode, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': body.length,
+  });
+  response.end(body);
 }
 
 function normalizeBoundedInteger(value, fallback, min, max) {
@@ -6562,9 +6580,10 @@ function createServer(options) {
 
     if (requestUrl.pathname === '/api/workflows' && request.method === 'GET') {
       const sectionStartedAt = process.hrtime.bigint();
-      const reconcile = requestUrl.searchParams.get('reconcile') !== '0';
+      const reconcile = requestUrl.searchParams.get('reconcile') === '1';
       const includeStats = requestUrl.searchParams.get('stats') !== '0';
       const includeConfig = requestUrl.searchParams.get('config') !== '0';
+      const includeRemoteWorkers = requestUrl.searchParams.get('remoteWorkers') !== '0';
       if (access.canWrite && reconcile) {
         await refreshResolveQueueRunStatusesAsync(db);
       }
@@ -6574,7 +6593,7 @@ function createServer(options) {
           : access.canWrite
             ? listManagedProcesses(db, { reconcile, includeStats })
             : publicWorkflowRunRecords(db, listWorkflowRuns(db, { limit: 50 }), { includeStats }),
-        remoteWorkers: await listRemoteWorkersForUiAsync(db),
+        remoteWorkers: includeRemoteWorkers ? await listRemoteWorkersForUiAsync(db) : undefined,
       };
       if (includeConfig) {
         payload.workflows = buildWorkflowDefinitions({ port: options.port });

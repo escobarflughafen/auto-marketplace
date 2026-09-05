@@ -5975,8 +5975,8 @@ async function loadWorkflows(options = {}) {
   const payload = await fetchJson(configOnly
     ? '/api/workflows/config'
     : light
-      ? '/api/workflows?reconcile=0&stats=1&config=0'
-      : '/api/workflows');
+      ? `/api/workflows?reconcile=0&stats=1&config=0${isPanelActive('opsPanel') ? '' : '&remoteWorkers=0'}`
+      : '/api/workflows?reconcile=1');
   if (requestSeq !== store.workflowRequestSeq) return;
   const hasWorkflowPayload = Array.isArray(payload.workflows);
   const nextWorkflows = hasWorkflowPayload ? payload.workflows : store.workflows;
