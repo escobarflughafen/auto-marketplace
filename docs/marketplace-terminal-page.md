@@ -152,3 +152,57 @@ Verified on 2026-09-05: after restore, `/` serves the original 34,080 bytes and
 `/healthz` stays `200`. Re-deploying is the same three copies again. As with the
 standalone page, recreating the container discards all of it and returns prod to
 the image state.
+
+
+## Snapshot drill-downs (original dashboard)
+
+Functional change to the dashboard itself, independent of any theme: the
+existing snapshot panel gained drill-downs, so a listing becomes a starting
+point for a query rather than a dead end.
+
+`renderSnapshotPanel` in `frontend/marketplace-monitor/listings-viewer.js` now
+builds its queries through `snapshotDrillQueries(row)`:
+
+| Where | Label | Query |
+| --- | --- | --- |
+| Detail row | Status | `listings \| where status == "<status>" \| sort by last_seen_at desc` |
+| Detail row | Source | `listings \| where source == "<source>" \| sort by last_seen_at desc` |
+| Detail row | Keyword | `listings \| where keyword == "<kw>" \| sort by last_seen_at desc` |
+| Detail row | Seller | `listings \| where seller == "<seller>" \| sort by last_seen_at desc` |
+| Detail row | Location | `listings \| where location contains "<city>" \| sort by price asc` |
+| Action | Cheaper, same keyword | `listings \| where keyword == "<kw>" and price < <price> \| sort by price desc` |
+| Action | Cheaper nearby | `listings \| where location contains "<city>" and price < <price> \| sort by price desc` |
+
+Design points:
+
+- Clicks route through the existing `applyQuery()`, so a drill-down lands in the
+  query bar as **editable text**, updates the URL parameter, syncs the saved-query
+  select and reloads rows — the same path as typing the query by hand. Nothing is
+  hidden in private filter state.
+- The two compound actions sort **descending** below the current price, so the
+  closest-cheaper alternative is first rather than the cheapest junk.
+- Each drill-down is only offered when its underlying field exists on the row;
+  rows without a seller or price simply show fewer options.
+- Values are quoted for the lite-KQL tokenizer and stripped of embedded quotes.
+- Implemented additively: the existing resolve-button handler is untouched, and
+  the drill handler is a separate delegated listener on the panel.
+- No new CSS — reuses `.button-link.compact`, so it works under every theme.
+
+Verified against a seeded server before deploy: all seven generated queries
+return HTTP 200 from the real lite-KQL engine, `keyword ==` returns exactly the
+matching rows, `cheaper, same keyword` excludes the clicked row itself and orders
+closest-cheaper first, and `cheaper nearby` filters to the right city. 31 existing
+tests still pass.
+
+Deploy and restore are one file:
+
+```bash
+docker cp frontend/marketplace-monitor/listings-viewer.js \
+  auto-browser:/app/frontend/marketplace-monitor/listings-viewer.js
+# restore
+docker cp artifacts/frontend-backups/prod-<timestamp>-pre-drill/listings-viewer.js \
+  auto-browser:/app/frontend/marketplace-monitor/listings-viewer.js
+```
+
+Rollback verified on 2026-09-05: restoring returns the file to its original
+107,356 bytes with no drill markup, `/` and `/healthz` still `200`.
