@@ -4972,7 +4972,7 @@ function remoteWorkerUnavailableReason(worker = {}) {
   return '';
 }
 
-function buildRemoteTaskEnvelope(workflowId, workflow, spec, safeArgs) {
+function buildRemoteTaskEnvelope(workflowId, workflow, spec, safeArgs, body = {}) {
   const now = new Date().toISOString();
   return normalizeTaskEnvelope({
     exchangeType: 'task',
@@ -4995,6 +4995,7 @@ function buildRemoteTaskEnvelope(workflowId, workflow, spec, safeArgs) {
       workerType: spec.workerType,
       strategy: spec.strategy || '',
       adapterArgs: safeArgs,
+      listings: Array.isArray(body.listings) ? body.listings : [],
       requestedBy: 'web-ui',
       requestedAt: now,
     },
@@ -5002,7 +5003,21 @@ function buildRemoteTaskEnvelope(workflowId, workflow, spec, safeArgs) {
   });
 }
 
-function chooseRemoteWorkerForTask(db, options = {}) {
+// The SQLite createRemoteWorkerCommand throws on the PostgreSQL runtime; the
+// PostgreSQL store already implements the same insert, it was just never wired
+// up here.
+async function createRemoteWorkerCommandAsync(db, remoteWorkerStore, command) {
+  if (isPostgresRuntimeDb(db)) {
+    if (!remoteWorkerStore || typeof remoteWorkerStore.createRemoteWorkerCommand !== 'function') {
+      throw new Error('Remote worker command store is unavailable for the PostgreSQL runtime.');
+    }
+    const created = await remoteWorkerStore.createRemoteWorkerCommand(command);
+    return typeof created === 'string' ? created : (created && (created.commandId || created.command_id));
+  }
+  return createRemoteWorkerCommand(db, command);
+}
+
+async function chooseRemoteWorkerForTask(db, options = {}) {
   const requestedSessionId = String(
     options.sessionId
       || options.remoteWorkerSessionId
@@ -5010,7 +5025,7 @@ function chooseRemoteWorkerForTask(db, options = {}) {
       || options.assignedWorkerSessionId
       || '',
   ).trim();
-  const workers = listRemoteWorkersForUi(db, { limit: 250 });
+  const workers = await listRemoteWorkersForUiAsync(db, { limit: 250 });
   if (requestedSessionId) {
     const selected = workers.find((worker) => worker.sessionId === requestedSessionId);
     if (!selected) {
@@ -5045,7 +5060,7 @@ function chooseRemoteWorkerForTask(db, options = {}) {
   return candidates[0];
 }
 
-function createRemoteWorkflowTaskCommand(db, workflowId, args = [], body = {}) {
+async function createRemoteWorkflowTaskCommand(db, workflowId, args = [], body = {}, remoteWorkerStore = null) {
   const workflow = WORKFLOWS[workflowId];
   if (!workflow) {
     const error = new Error(`Unknown workflow: ${workflowId}`);
@@ -5060,9 +5075,9 @@ function createRemoteWorkflowTaskCommand(db, workflowId, args = [], body = {}) {
     throw error;
   }
   const safeArgs = validateWorkflowStartArgs(workflowId, args);
-  const worker = chooseRemoteWorkerForTask(db, body);
-  const task = buildRemoteTaskEnvelope(workflowId, workflow, spec, safeArgs);
-  const commandId = createRemoteWorkerCommand(db, {
+  const worker = await chooseRemoteWorkerForTask(db, body);
+  const task = buildRemoteTaskEnvelope(workflowId, workflow, spec, safeArgs, body);
+  const commandId = await createRemoteWorkerCommandAsync(db, remoteWorkerStore, {
     sessionId: worker.sessionId,
     workerId: worker.workerId,
     commandType: 'execute_task',
@@ -6961,7 +6976,7 @@ function createServer(options) {
         const executionTarget = String(body.executionTarget || body.target || '').trim().toLowerCase();
         const wantsRemoteExecution = ['remote', 'remote_worker', 'remote-worker'].includes(executionTarget);
         if (workflow && (isRemoteWorkerProvisioningWorkflow(workflow) || wantsRemoteExecution)) {
-          const remoteTask = createRemoteWorkflowTaskCommand(db, body.workflowId, body.args || [], body);
+          const remoteTask = await createRemoteWorkflowTaskCommand(db, body.workflowId, body.args || [], body, remoteWorkerStore);
           logSlowSection('api_workflows_start', sectionStartedAt, { workflowId: body.workflowId || '', remoteTask: true });
           writeJson(response, 202, { remoteTask });
           return;
