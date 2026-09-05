@@ -93,3 +93,62 @@ One discrepancy worth fixing separately: the registry in
 `['homepage', 'search', 'manual', 'ebay']`, but production rows also carry
 `goofish`. Filtering still works (the server does the matching), but the
 completion hints for `source` are incomplete.
+
+
+## Variant: Terminal theme on the existing dashboard
+
+The standalone page above is one approach. The second, and the one to prefer if
+the terminal treatment should apply to the app rather than sit beside it, adds a
+fourth entry to the existing theme system instead of introducing a new page.
+
+The app already ships three styles — `escobarflughafen-blanc`, `classic` and
+`escobarflughafen-noir` — selected in Settings, persisted in
+`localStorage['marketplace-monitor-theme']`, applied as `data-theme` on
+`<html>`. `terminal` is now a fourth.
+
+Files touched:
+
+- `frontend/marketplace-monitor/terminal.css` (new) — every rule scoped to
+  `:root[data-theme="terminal"]`, overriding the same token set the noir theme
+  defines, plus density rules for rows, subtabs and the hero strip. The house
+  style is kept: radii stay `0`, the layout is untouched, and the MTA signal
+  colours (`--good` / `--bad` / `--warm`) still carry state rather than being
+  replaced. `--sans: var(--mono)` puts the whole shell in the mono face.
+- `frontend/marketplace-monitor/index.html` — three lines: `terminal` added to
+  the bootstrap's allowed list, counted as a dark `color-scheme`, and the new
+  stylesheet linked after `styles.css`.
+- `frontend/marketplace-monitor/app.js` — `terminal` added to `normalizeTheme`,
+  to the `color-scheme` mapping in `setTheme`, and as one `<option>` in the
+  Style picker.
+
+Because every rule is scoped behind the data attribute, the theme is inert
+until a user selects it, and the default for anyone without a saved preference
+is still `escobarflughafen-blanc`.
+
+### Deploying and restoring the theme variant
+
+Prod's `app.js` is the Jun-28 image build and predates the committed
+`loadWorkflows` change, whose server-side half is not in the running image yet.
+So the deployed `app.js` is prod's own file patched with only the three theme
+lines, verified with a diff before copying:
+
+```bash
+docker cp frontend/marketplace-monitor/terminal.css auto-browser:/app/frontend/marketplace-monitor/terminal.css
+docker cp frontend/marketplace-monitor/index.html   auto-browser:/app/frontend/marketplace-monitor/index.html
+docker cp <patched-app.js>                          auto-browser:/app/frontend/marketplace-monitor/app.js
+```
+
+Restore is the pre-theme backup under
+`artifacts/frontend-backups/prod-<timestamp>-pre-theme/`:
+
+```bash
+docker cp <backup>/index.html auto-browser:/app/frontend/marketplace-monitor/index.html
+docker cp <backup>/app.js     auto-browser:/app/frontend/marketplace-monitor/app.js
+docker exec auto-browser rm -f /app/frontend/marketplace-monitor/terminal.css
+```
+
+Verified on 2026-09-05: after restore, `/` serves the original 34,080 bytes and
+`/app/app.js` the original 271,085 bytes, `/app/terminal.css` returns `404`, and
+`/healthz` stays `200`. Re-deploying is the same three copies again. As with the
+standalone page, recreating the container discards all of it and returns prod to
+the image state.

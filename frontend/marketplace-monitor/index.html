@@ -17,16 +17,17 @@
         dark: 'escobarflughafen-noir',
       };
       const candidate = aliases[savedTheme] || savedTheme;
-      const theme = ['escobarflughafen-blanc', 'classic', 'escobarflughafen-noir'].includes(candidate)
+      const theme = ['escobarflughafen-blanc', 'classic', 'escobarflughafen-noir', 'terminal'].includes(candidate)
         ? candidate
         : 'escobarflughafen-blanc';
       document.documentElement.dataset.theme = theme;
-      const colorScheme = theme === 'escobarflughafen-noir' ? 'dark' : 'light';
+      const colorScheme = theme === 'escobarflughafen-noir' || theme === 'terminal' ? 'dark' : 'light';
       document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', colorScheme);
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
   <link rel="stylesheet" href="/app/styles.css?v=search-query-targets-20260615">
+  <link rel="stylesheet" href="/app/terminal.css?v=terminal-theme-20260905">
 </head>
 <body>
   <div class="shell">

@@ -220,7 +220,7 @@ function normalizeTheme(value) {
     dark: 'escobarflughafen-noir',
   };
   const theme = aliases[value] || value;
-  return ['escobarflughafen-blanc', 'classic', 'escobarflughafen-noir'].includes(theme)
+  return ['escobarflughafen-blanc', 'classic', 'escobarflughafen-noir', 'terminal'].includes(theme)
     ? theme
     : 'escobarflughafen-blanc';
 }
@@ -229,7 +229,7 @@ function setTheme(value) {
   const theme = normalizeTheme(value);
   document.documentElement.dataset.theme = theme;
   localStorage.setItem('marketplace-monitor-theme', theme);
-  document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme === 'escobarflughafen-noir' ? 'dark' : 'light');
+  document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme === 'escobarflughafen-noir' || theme === 'terminal' ? 'dark' : 'light');
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#000000');
   const themeSelect = document.getElementById('themeSelect');
   if (themeSelect) {
@@ -4211,6 +4211,7 @@ function renderGeneralSettings() {
     + `<option value="escobarflughafen-blanc"${currentTheme === 'escobarflughafen-blanc' ? ' selected' : ''}>Escobarflughafen Blanc</option>`
     + `<option value="classic"${currentTheme === 'classic' ? ' selected' : ''}>Classic</option>`
     + `<option value="escobarflughafen-noir"${currentTheme === 'escobarflughafen-noir' ? ' selected' : ''}>Escobarflughafen Noir</option>`
+    + `<option value="terminal"${currentTheme === 'terminal' ? ' selected' : ''}>Terminal</option>`
     + '</select></label>'
     + '</div>'
     + '</section>'

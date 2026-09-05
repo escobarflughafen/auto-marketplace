@@ -1,0 +1,174 @@
+/*
+ * Terminal theme.
+ *
+ * A fourth entry in the existing theme system alongside
+ * escobarflughafen-blanc / classic / escobarflughafen-noir. It overrides the
+ * same token set those themes define in styles.css and adds a small number of
+ * density rules — nothing here applies unless :root[data-theme="terminal"] is
+ * set, so selecting any other style leaves the app byte-for-byte as it was.
+ *
+ * House style is kept: radii stay 0, the layout is unchanged, and the MTA
+ * signal colours are reused for state (--good / --bad / --warm) rather than
+ * being replaced by a second palette.
+ */
+
+:root[data-theme="terminal"] {
+  --browser-color-scheme: dark;
+
+  /* the terminal is one ground, not a stack of cards */
+  --bg: #07090b;
+  --panel: #0b0e11;
+  --surface: #0b0e11;
+  --surface-muted: #101418;
+  --surface-overlay: #0e1216;
+  --field-bg: #050709;
+  --code-bg: #050709;
+
+  --ink: #e8e4d9;
+  --muted: #8a9299;
+  --line: #232a30;
+  --line-soft: rgba(232, 228, 217, 0.12);
+  --fill: #101418;
+  --fill-strong: #171c21;
+  --badge-bg: #0b0e11;
+  --badge-ink: #e8e4d9;
+
+  /* amber carries the signal; the MTA yellow stays as the strong accent */
+  --accent: #e0a13f;
+  --accent-soft: rgba(224, 161, 63, 0.16);
+  --accent-strong: #fccc0a;
+  --highlight-ink: #07090b;
+
+  --warm: #e0a13f;
+  --bad: #ff6e66;
+  --good: #54d482;
+
+  --banner-bg: #000000;
+  --banner-ink: #e8e4d9;
+  --brand-bg: #e0a13f;
+
+  --button-bg: #e0a13f;
+  --button-ink: #07090b;
+  --button-hover-bg: #07090b;
+  --button-hover-ink: #e0a13f;
+  --button-hover-shadow: inset 0 -2px 0 #fccc0a;
+  --secondary-bg: #0b0e11;
+  --secondary-ink: #e8e4d9;
+  --secondary-line: #2c343b;
+  --secondary-hover-bg: #171c21;
+  --secondary-hover-ink: #ffffff;
+  --danger-hover-bg: #c83d36;
+
+  --scrollbar-thumb: #333c44;
+  --scrollbar-thumb-hover: #4a555e;
+  --backdrop-bg: rgba(0, 0, 0, 0.72);
+  --selection-bg: rgba(224, 161, 63, 0.3);
+
+  --radius-panel: 0;
+  --radius-control: 0;
+  --radius-chip: 0;
+  --shadow-floating: 0 18px 60px rgba(0, 0, 0, 0.7);
+
+  /* everything is data: run the whole shell in the mono face */
+  --sans: var(--mono);
+}
+
+/* ---- density: the point of the theme ---- */
+
+:root[data-theme="terminal"] body {
+  font-size: 13px;
+  letter-spacing: 0.01em;
+}
+
+:root[data-theme="terminal"] .shell {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  gap: 10px;
+}
+
+/* the hero becomes a status strip rather than a masthead */
+:root[data-theme="terminal"] .hero {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  gap: 10px;
+}
+:root[data-theme="terminal"] .hero h1 {
+  font-size: 13px;
+  line-height: 1.15;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+:root[data-theme="terminal"] .hero h1 br { display: none; }
+:root[data-theme="terminal"] .hero h1::after { content: " \00b7 MKT"; color: var(--accent); }
+:root[data-theme="terminal"] .route-badge {
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
+}
+
+/* tighter rows, aligned figures */
+:root[data-theme="terminal"] .tabulator-row .tabulator-cell {
+  padding-top: 3px;
+  padding-bottom: 3px;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme="terminal"] .tabulator .tabulator-header .tabulator-col {
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+:root[data-theme="terminal"] .tabulator-row.tabulator-selected .tabulator-cell {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* controls read as terminal chrome */
+:root[data-theme="terminal"] input,
+:root[data-theme="terminal"] select,
+:root[data-theme="terminal"] textarea,
+:root[data-theme="terminal"] button {
+  font-family: var(--mono);
+  letter-spacing: 0.02em;
+}
+:root[data-theme="terminal"] .subtabs .subtab {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+:root[data-theme="terminal"] .subtabs .subtab.active {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+/* query input is the primary instrument: give it a prompt */
+:root[data-theme="terminal"] #queryInput,
+:root[data-theme="terminal"] .query-input {
+  font-family: var(--mono);
+  font-size: 13.5px;
+}
+
+:root[data-theme="terminal"] .results-meta,
+:root[data-theme="terminal"] .process-meta {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+}
+
+:root[data-theme="terminal"] .label,
+:root[data-theme="terminal"] .worker-control-section-title {
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* state stays on the MTA signal colours, just flattened onto the dark ground */
+:root[data-theme="terminal"] .badge,
+:root[data-theme="terminal"] .chip {
+  border: 1px solid var(--line);
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme="terminal"] * { transition: none !important; }
+}
