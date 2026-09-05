@@ -18,6 +18,7 @@
 - [Remote Worker General Prototype](./remote-worker-general-prototype.md)
 - [Postgres Claim Query Performance](./postgres-claim-query-performance.md)
 - [API Response Efficiency](./api-response-efficiency.md)
+- [Marketplace Terminal Page](./marketplace-terminal-page.md)
 
 Current implementation status lives in the main [README](../README.md). The
 Postgres claim query performance document covers a measured `EXPLAIN
