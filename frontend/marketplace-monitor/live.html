@@ -1,65 +1,116 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Live Browser · Marketplace Monitor</title>
-<style>
-:root{color-scheme:light dark;--bg:#f4f5f7;--panel:#fff;--line:#d6d9de;--ink:#15171a;--mute:#646b75;--acc:#1f6feb;--on-acc:#fff;--warn:#c0362c;--ok:#1a7f37;
---mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-@media (prefers-color-scheme:dark){:root{--bg:#0e1013;--panel:#16191e;--line:#2a2f37;--ink:#e6e8eb;--mute:#8b939e;--acc:#4c8dff;--on-acc:#fff;--warn:#ff6b5e;--ok:#3fb950}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.45 var(--sans)}
-header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:3}
-h1{font-size:14px;margin:0 8px 0 0}
-a.back{color:var(--acc);text-decoration:none;font-size:12px}
-select,input,button{font:inherit;min-height:32px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);padding:0 10px}
-button{cursor:pointer;font-weight:600}
-button:hover:not(:disabled){border-color:var(--acc)}
-button:disabled{opacity:.45;cursor:default}
-button.on{background:var(--warn);border-color:var(--warn);color:#fff}
-:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
-.grow{flex:1 1 240px;min-width:0}
-.bar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:8px 12px}
-.bar input{flex:1 1 300px;min-width:0;font-family:var(--mono);font-size:12px}
-main{padding:0 12px 16px}
-.stage{position:relative;background:#000;border:1px solid var(--line);border-radius:6px;overflow:hidden;line-height:0;min-height:200px;display:flex;justify-content:center;outline:none}
-.stage img{max-width:100%;max-height:calc(100vh - 130px);width:auto;height:auto;display:block;user-select:none;-webkit-user-drag:none}
-.stage.control{cursor:crosshair;box-shadow:0 0 0 2px var(--warn)}
-.stage .msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#9aa1ab;font:13px var(--sans);line-height:1.5;text-align:center;padding:20px}
-.status{display:flex;flex-wrap:wrap;gap:4px 16px;font:12px var(--mono);color:var(--mute);padding:8px 2px}
-.status b{color:var(--ink);font-weight:600}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--mute);margin-right:6px;vertical-align:middle}
-.dot.live{background:var(--ok)}
-.note{font-size:12px;color:var(--mute);max-width:90ch;margin:4px 2px}
-.warnbox{border:1px solid var(--warn);color:var(--warn);border-radius:6px;padding:6px 10px;font-size:12px;margin:0 12px 8px}
-@media (max-width:640px){header{gap:6px}.bar input{flex-basis:100%}}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="light">
+  <title>Live Browser · Marketplace Monitor</title>
+  <script>
+    // same theme bootstrap as the dashboard (index.html), so both pages always match
+    (() => {
+      let savedTheme = '';
+      try { savedTheme = localStorage.getItem('marketplace-monitor-theme') || ''; } catch {}
+      const aliases = { parasols: 'escobarflughafen-blanc', dark: 'escobarflughafen-noir' };
+      const candidate = aliases[savedTheme] || savedTheme;
+      const theme = ['escobarflughafen-blanc', 'classic', 'escobarflughafen-noir', 'terminal'].includes(candidate)
+        ? candidate
+        : 'escobarflughafen-blanc';
+      document.documentElement.dataset.theme = theme;
+      const colorScheme = theme === 'escobarflughafen-noir' || theme === 'terminal' ? 'dark' : 'light';
+      document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', colorScheme);
+    })();
+  </script>
+  <link rel="stylesheet" href="/app/styles.css?v=live-browser-20261203">
+  <link rel="stylesheet" href="/app/terminal.css?v=terminal-theme-20260905">
+  <style>
+    /* live-browser-only layout; colours, type, buttons and fields all come from styles.css */
+    .live-toolbar, .live-navbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 10px; background: var(--fill); }
+    .live-toolbar label { display: flex; align-items: center; gap: 6px; flex: 1 1 260px; min-width: 0; color: var(--muted); font-size: 12px; font-weight: 600; }
+    .live-toolbar select { flex: 1 1 auto; }
+    .live-navbar input[type="text"] { flex: 1 1 300px; width: auto; font-family: var(--mono); font-size: 12px; background: var(--field-bg); color: var(--ink); }
+    .live-navbar button { min-width: 38px; }
+    .live-stage { position: relative; display: flex; justify-content: center; min-height: 240px; background: #000; line-height: 0; outline: none; }
+    .live-stage img { display: block; max-width: 100%; max-height: calc(100vh - 230px); width: auto; height: auto; user-select: none; -webkit-user-drag: none; }
+    .live-stage.control { cursor: crosshair; box-shadow: inset 0 0 0 3px var(--bad); }
+    .live-stage:focus-visible { box-shadow: inset 0 0 0 3px var(--accent); }
+    .live-stage.control:focus-visible { box-shadow: inset 0 0 0 3px var(--bad); }
+    .live-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; color: #b8b8b8; font: 13px/1.5 var(--sans); text-align: center; white-space: pre-line; }
+    .live-meta { padding: 7px 10px; gap: 6px 12px; }
+    .live-meta .status.live { color: var(--good); }
+    .live-meta .status.on { color: var(--bad); }
+    .live-warning { margin: 0; border-bottom: 1px solid var(--line); }
+    .live-tips { font-size: 13px; }
+    @media (max-width: 640px) {
+      .live-toolbar label { flex-basis: 100%; }
+      .live-navbar input[type="text"] { flex-basis: 100%; order: -1; }
+      .live-stage img { max-height: none; }
+    }
+  </style>
 </head>
 <body>
-<header>
-  <h1>Live browser</h1>
-  <a class="back" id="backLink" href="/">← Dashboard</a>
-  <select id="browserSel" class="grow" aria-label="Running browser"></select>
-  <select id="pageSel" class="grow" aria-label="Page"></select>
-  <button id="controlBtn" aria-pressed="false" title="Send your clicks, scrolling and typing to this browser">Take control</button>
-</header>
-<div class="warnbox" id="controlWarn" hidden>You are controlling this browser. A worker running in it may be confused by your input; stop the worker first for long sessions. Your keys go to the browser while the picture has focus — press Esc twice quickly or click “Release” to stop.</div>
-<div class="bar">
-  <button id="navBack" title="Back" aria-label="Back">◀</button>
-  <button id="navFwd" title="Forward" aria-label="Forward">▶</button>
-  <button id="navReload" title="Reload" aria-label="Reload">⟳</button>
-  <input id="urlBox" aria-label="Address" spellcheck="false" autocomplete="off">
-  <button id="navGo">Open</button>
-</div>
-<main>
-  <div class="stage" id="stage" tabindex="0" aria-label="Live picture of the browser">
-    <img id="screen" alt="">
-    <div class="msg" id="msg">Looking for running browsers…</div>
+  <div class="shell">
+    <section class="hero">
+      <a class="hero-brand hero-home-button" id="homeLink" href="/" aria-label="Back to the dashboard" style="text-decoration:none;color:inherit">
+        <span class="route-badge route-badge-market">M</span>
+        <div>
+          <h1>Marketplace<br>Monitor</h1>
+        </div>
+      </a>
+    </section>
+
+    <section class="access-warning" id="tokenWarning" hidden>
+      <div>
+        <strong>Monitor token.</strong>
+        Use the admin or read-only URL printed by the server, or add <code>?token=...</code> to this page.
+      </div>
+    </section>
+
+    <section class="workspace-surface">
+      <nav class="tabs workspace-row" id="tabs">
+        <a class="tab" data-route="/listings" href="/#/listings">Listings</a>
+        <a class="tab" data-route="/history" href="/#/history">Trade &amp; Match</a>
+        <a class="tab" data-route="/review" href="/#/review">Review</a>
+        <a class="tab" data-route="/workers" href="/#/workers">Workers</a>
+        <a class="tab" data-route="/settings" href="/#/settings">Settings</a>
+        <a class="tab active" href="/app/live.html" aria-current="page">Live browser</a>
+      </nav>
+
+      <div class="live-toolbar workspace-row">
+        <label for="browserSel">Browser <select id="browserSel"></select></label>
+        <label for="pageSel">Page <select id="pageSel"></select></label>
+        <button type="button" id="controlBtn" aria-pressed="false" title="Send your clicks, scrolling and typing to this browser">Take control</button>
+      </div>
+
+      <div class="access-warning live-warning" id="controlWarn" hidden>
+        <div>
+          <strong>You are controlling this browser.</strong>
+          A worker running in it may be confused by your input, so stop the worker first for anything long.
+          Keys go to the browser while the picture has focus; press Esc twice quickly or click <em>Release</em> to stop.
+        </div>
+      </div>
+
+      <div class="live-navbar workspace-row">
+        <button type="button" class="secondary" id="navBack" aria-label="Back" title="Back">◀</button>
+        <button type="button" class="secondary" id="navFwd" aria-label="Forward" title="Forward">▶</button>
+        <button type="button" class="secondary" id="navReload" aria-label="Reload" title="Reload">⟳</button>
+        <input type="text" id="urlBox" aria-label="Address" spellcheck="false" autocomplete="off">
+        <button type="button" id="navGo">Open</button>
+      </div>
+
+      <div class="live-stage workspace-row" id="stage" tabindex="0" aria-label="Live picture of the browser">
+        <img id="screen" alt="">
+        <div class="live-msg" id="msg">Looking for running browsers…</div>
+      </div>
+
+      <div class="results-meta live-meta workspace-row" id="status" aria-live="polite"></div>
+
+      <p class="tips live-tips workspace-row">
+        The picture streams only while this page is open, and only when the page in the browser changes, so watching an idle browser costs almost nothing.
+        Start a worker from <a href="/#/workers" data-route="/workers">Workers</a> to see it here. Read-only tokens can watch; taking control needs the admin token.
+      </p>
+    </section>
   </div>
-  <div class="status" id="status"></div>
-  <p class="note">The picture is streamed only while this page is open, and only when the browser's page changes, so an idle browser costs almost nothing. Read-only tokens can watch; taking control needs the admin token.</p>
-</main>
-<script src="/app/live.js"></script>
+  <script src="/app/live.js?v=live-browser-20261203"></script>
 </body>
 </html>

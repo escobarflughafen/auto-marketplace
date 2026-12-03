@@ -6349,6 +6349,7 @@ function bindEvents() {
     }
   });
   for (const tab of document.querySelectorAll('.tab')) {
+    if (!tab.dataset.panel) continue; // plain links (e.g. Live browser) navigate on their own
     tab.addEventListener('click', async () => {
       try {
         await navigateToRoute(routeForPanel(tab.dataset.panel));

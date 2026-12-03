@@ -7,7 +7,11 @@
   const withToken = (url) => { const u = new URL(url, location.origin); if (token) u.searchParams.set('token', token); return u.pathname + u.search; };
 
   const state = { browsers: [], browserId: '', targetId: '', canControl: false, control: false, streamKey: '', lastInput: null, inputs: 0, frames: 0 };
-  $('backLink').href = '/' + (token ? `?token=${encodeURIComponent(token)}` : '');
+  // dashboard links keep the token so moving between the two pages needs no re-entry
+  const dashboard = (route = '') => '/' + (token ? `?token=${encodeURIComponent(token)}` : '') + (route ? `#${route}` : '');
+  $('homeLink').href = dashboard();
+  for (const link of document.querySelectorAll('[data-route]')) link.href = dashboard(link.dataset.route);
+  $('tokenWarning').hidden = Boolean(token);
 
   async function api(url, init) {
     const response = await fetch(withToken(url), { cache: 'no-store', ...init });
@@ -80,15 +84,15 @@
 
   function stopStream() { state.streamKey = ''; $('screen').removeAttribute('src'); }
 
-  function renderStatus() {
+  function renderStatus() {                 // same .status chips the dashboard uses for worker state
     const { browser, page } = current();
     const s = $('status'); s.textContent = '';
-    const add = (label, value) => { const span = document.createElement('span'); span.append(label + ' '); const b = document.createElement('b'); b.textContent = value; span.append(b); s.append(span); };
-    const live = document.createElement('span'); live.innerHTML = `<span class="dot ${state.streamKey ? 'live' : ''}"></span>`; live.append(state.streamKey ? 'streaming' : 'not streaming'); s.append(live);
-    if (browser) add('browser', `${browser.id} · ${browser.browser || ''}`);
-    if (page) add('viewers', String(page.streaming || 0));
-    add('control', state.control ? 'ON' : 'off');
-    if (state.lastInput) add('last input', `${state.lastInput.type} ${state.lastInput.ms} ms`);
+    const chip = (text, cls = '') => { const c = document.createElement('span'); c.className = `status ${cls}`.trim(); c.textContent = text; s.append(c); };
+    chip(state.streamKey ? '● streaming' : '○ not streaming', state.streamKey ? 'live' : '');
+    if (browser) chip(`${browser.id} · ${browser.browser || 'Chromium'}`);
+    if (page) chip(`viewers ${page.streaming || 0}`);
+    chip(state.control ? 'control ON' : 'control off', state.control ? 'on' : '');
+    if (state.lastInput) chip(`last input ${state.lastInput.type} · ${state.lastInput.ms} ms`, /failed/.test(state.lastInput.type) ? 'error' : '');
   }
 
   // ---------------- control
@@ -111,7 +115,7 @@
   function setControl(on) {
     state.control = on && state.canControl;
     $('controlBtn').textContent = state.control ? 'Release' : 'Take control';
-    $('controlBtn').classList.toggle('on', state.control);
+    $('controlBtn').classList.toggle('danger', state.control);
     $('controlBtn').setAttribute('aria-pressed', state.control);
     $('stage').classList.toggle('control', state.control);
     $('controlWarn').hidden = !state.control;
