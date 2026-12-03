@@ -85,8 +85,9 @@
       <div class="access-warning live-warning" id="controlWarn" hidden>
         <div>
           <strong>You are controlling this browser.</strong>
-          A worker running in it may be confused by your input, so stop the worker first for anything long.
-          Keys go to the browser while the picture has focus; press Esc twice quickly or click <em>Release</em> to stop.
+          The worker using this browser is paused where it was and carries on when you release control
+          (or within a minute if this page is closed). Keys go to the browser while the picture has focus;
+          press Esc twice quickly or click <em>Release</em> to hand control back.
         </div>
       </div>
 
@@ -107,7 +108,7 @@
 
       <p class="tips live-tips workspace-row">
         The picture streams only while this page is open, and only when the page in the browser changes, so watching an idle browser costs almost nothing.
-        Start a worker from <a href="/#/workers" data-route="/workers">Workers</a> to see it here. Read-only tokens can watch; taking control needs the admin token.
+        Start a worker from <a href="/#/workers" data-route="/workers">Workers</a> to see it here. Read-only tokens can watch; taking control needs the admin token and pauses the worker until you release it.
       </p>
     </section>
   </div>

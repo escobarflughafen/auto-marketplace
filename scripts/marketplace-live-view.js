@@ -272,11 +272,91 @@ function inputCommands(action, viewport) {
   }
 }
 
+// ---------------------------------------------------------------- pausing the worker while a person drives
+// The worker is the Node process that launched the browser (Playwright starts Chromium as
+// its child). SIGSTOP freezes that process only: the browser stays alive and keeps
+// answering the live view, but no automation step runs until SIGCONT. Only processes
+// descended from this server are ever signalled.
+
+function readProc(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    return { pid: Number(pid), state: rest[0], ppid: Number(rest[1]), cmdline: fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean) };
+  } catch { return null; }
+}
+
+function isDescendantOf(pid, ancestor, procReader = readProc) {
+  let current = procReader(pid);
+  for (let hops = 0; current && hops < 32; hops++) {
+    if (current.ppid === ancestor) return true;
+    if (current.ppid <= 1) return false;
+    current = procReader(current.ppid);
+  }
+  return false;
+}
+
+// Finds the worker that owns a profile: the parent of the Chromium browser process started
+// with --user-data-dir=<profileDir>. Returns null when it is not one of our workers.
+function findWorkerForProfile(profileDir, { procRoot = '/proc', procReader = readProc, serverPid = process.pid } = {}) {
+  let pids = [];
+  try { pids = fs.readdirSync(procRoot).filter((d) => /^\d+$/.test(d)); } catch { return null; }
+  const flag = `--user-data-dir=${profileDir}`;
+  for (const pid of pids) {
+    const proc = procReader(pid);
+    if (!proc || !proc.cmdline.includes(flag) || proc.cmdline.some((a) => a.startsWith('--type='))) continue;
+    const worker = procReader(proc.ppid);
+    if (!worker || !/node$/.test(worker.cmdline[0] || '')) continue;
+    if (!isDescendantOf(worker.pid, serverPid, procReader)) return null;
+    return { workerPid: worker.pid, browserPid: proc.pid, command: worker.cmdline.slice(1, 3).join(' '), state: worker.state };
+  }
+  return null;
+}
+
+const LEASE_MS = 60 * 1000;
+
 // ---------------------------------------------------------------- API
 function createLiveViewApi(options = {}, env = process.env) {
   const enabled = liveViewEnabled(env);
   const roots = profileRoots(options, env);
   const hubs = new Map();
+  const controls = new Map(); // browserId -> { holder, since, expiresAt, worker, timer }
+  const signal = options.signal || ((pid, sig) => process.kill(pid, sig));
+  const findWorker = options.findWorker || findWorkerForProfile;
+  const log = options.log || ((line) => console.log(`[${new Date().toISOString()}] ${line}`));
+
+  function releaseControl(browserId, reason) {
+    const control = controls.get(browserId);
+    if (!control) return false;
+    clearTimeout(control.timer);
+    controls.delete(browserId);
+    if (control.worker) {
+      try { signal(control.worker.workerPid, 'SIGCONT'); } catch { /* worker already gone */ }
+    }
+    log(`live_view_control_released browser=${browserId} reason=${reason} worker_pid=${control.worker?.workerPid || ''} held_seconds=${Math.round((Date.now() - control.since) / 1000)}`);
+    return true;
+  }
+
+  function armLease(browserId) {
+    const control = controls.get(browserId);
+    clearTimeout(control.timer);
+    control.expiresAt = Date.now() + LEASE_MS;
+    control.timer = setTimeout(() => releaseControl(browserId, 'lease_expired'), LEASE_MS);
+    control.timer.unref?.();
+  }
+
+  function controlState(browserId) {
+    const control = controls.get(browserId);
+    if (!control) return { held: false };
+    return {
+      held: true,
+      since: new Date(control.since).toISOString(),
+      expiresAt: new Date(control.expiresAt).toISOString(),
+      workerPaused: Boolean(control.worker),
+      workerPid: control.worker?.workerPid || null,
+      workerCommand: control.worker?.command || '',
+    };
+  }
   const settings = {
     quality: Number(env.MARKETPLACE_LIVE_VIEW_QUALITY) || DEFAULTS.quality,
     maxWidth: Number(env.MARKETPLACE_LIVE_VIEW_MAX_WIDTH) || DEFAULTS.maxWidth,
@@ -304,6 +384,7 @@ function createLiveViewApi(options = {}, env = process.env) {
             profileDir,
             port,
             browser: version.Browser,
+            control: controlState(entry.name),
             pages: targets.filter((t) => t.type === 'page').map((t) => ({
               targetId: t.id,
               url: t.url,
@@ -327,7 +408,7 @@ function createLiveViewApi(options = {}, env = process.env) {
   }
 
   function publicBrowser(b) {
-    return { id: b.id, port: b.port, browser: b.browser, pages: b.pages.map(({ webSocketDebuggerUrl, ...rest }) => rest) };
+    return { id: b.id, port: b.port, browser: b.browser, control: b.control, pages: b.pages.map(({ webSocketDebuggerUrl, ...rest }) => rest) };
   }
 
   async function readJsonBody(request, limit = 16 * 1024) {
@@ -357,7 +438,7 @@ function createLiveViewApi(options = {}, env = process.env) {
       return true;
     }
 
-    const match = pathname.match(/^\/api\/live-browsers\/([^/]+)\/(stream|input|snapshot)$/);
+    const match = pathname.match(/^\/api\/live-browsers\/([^/]+)\/(stream|input|snapshot|control)$/);
     if (!match) { writeJson(response, 404, { error: 'Not found' }); return true; }
     const [, browserId, action] = match;
     const targetId = requestUrl.searchParams.get('target') || '';
@@ -398,10 +479,59 @@ function createLiveViewApi(options = {}, env = process.env) {
       return true;
     }
 
+    if (action === 'control' && request.method === 'POST') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      let body;
+      try { body = await readJsonBody(request); } catch (error) { writeJson(response, 400, { error: error.message }); return true; }
+      const id = found.browser.id;
+      const holder = String(body.holder || '').slice(0, 64);
+      const current = controls.get(id);
+      if (!holder) { writeJson(response, 400, { error: 'holder is required' }); return true; }
+      if (body.action === 'take') {
+        if (current && current.holder !== holder) {
+          writeJson(response, 409, { error: 'Someone else is controlling this browser', control: controlState(id) });
+          return true;
+        }
+        if (!current) {
+          const worker = findWorker(found.browser.profileDir);
+          if (worker) {
+            try { signal(worker.workerPid, 'SIGSTOP'); } catch (error) {
+              writeJson(response, 500, { error: `Could not pause the worker: ${error.message}` });
+              return true;
+            }
+          }
+          controls.set(id, { holder, since: Date.now(), worker });
+          log(`live_view_control_taken browser=${id} worker_pid=${worker?.workerPid || ''} worker=${worker ? 'paused' : 'none'}`);
+        }
+        armLease(id);
+        writeJson(response, 200, { ok: true, control: controlState(id) });
+        return true;
+      }
+      if (body.action === 'renew') {
+        if (!current || current.holder !== holder) { writeJson(response, 409, { error: 'You do not hold control', control: controlState(id) }); return true; }
+        armLease(id);
+        writeJson(response, 200, { ok: true, control: controlState(id) });
+        return true;
+      }
+      if (body.action === 'release') {
+        if (current && current.holder !== holder) { writeJson(response, 409, { error: 'You do not hold control', control: controlState(id) }); return true; }
+        releaseControl(id, 'released');
+        writeJson(response, 200, { ok: true, control: controlState(id) });
+        return true;
+      }
+      writeJson(response, 400, { error: 'action must be take, renew or release' });
+      return true;
+    }
+
     if (action === 'input' && request.method === 'POST') {
       if (!access.canWrite) { writeAuthError(response, access); return true; }
       let body;
       try { body = await readJsonBody(request); } catch (error) { writeJson(response, 400, { error: error.message }); return true; }
+      const control = controls.get(found.browser.id);
+      if (!control || control.holder !== String(body.holder || '')) {
+        writeJson(response, 409, { error: 'Take control before sending input' });
+        return true;
+      }
       const hub = hubs.get(key);
       let cdp = hub?.cdp && !hub.cdp.closed ? hub.cdp : null;
       const temporary = !cdp;
@@ -429,13 +559,18 @@ function createLiveViewApi(options = {}, env = process.env) {
     return true;
   }
 
-  function close() { for (const hub of hubs.values()) hub.shutdown(); }
+  function close() {
+    for (const id of [...controls.keys()]) releaseControl(id, 'server_shutdown'); // never leave a worker frozen
+    for (const hub of hubs.values()) hub.shutdown();
+  }
 
   return { enabled, settings, roots, listBrowsers, handle, close };
 }
 
 module.exports = {
   createLiveViewApi,
+  findWorkerForProfile,
+  isDescendantOf,
   inputCommands,
   liveViewChromiumArgs,
   liveViewEnabled,

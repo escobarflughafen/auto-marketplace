@@ -102,3 +102,78 @@ test('API answers 404 with a hint when live view is off', async () => {
   assert.equal(r.status, 404);
   assert.match(r.body.error, /MARKETPLACE_LIVE_VIEW=1/);
 });
+
+// ---- operator control pauses the worker
+const { findWorkerForProfile } = require('../scripts/marketplace-live-view');
+
+function fakeProcs(table) {
+  const procRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'procs-'));
+  for (const pid of Object.keys(table)) fs.mkdirSync(path.join(procRoot, pid));
+  return { procRoot, procReader: (pid) => (table[pid] ? { pid: Number(pid), state: 'S', ...table[pid] } : null) };
+}
+
+test('findWorkerForProfile picks the node parent of the profile browser, only under this server', () => {
+  const profile = '/srv/app/profiles/facebook-marketplace';
+  const { procRoot, procReader } = fakeProcs({
+    100: { ppid: 1, cmdline: ['node', 'serve-marketplace-homepage.js'] },
+    200: { ppid: 100, cmdline: ['sh', '-c', 'node scripts/collect-marketplace-homepage.js'] },
+    201: { ppid: 200, cmdline: ['/usr/bin/node', 'scripts/collect-marketplace-homepage.js', '--once'] },
+    300: { ppid: 201, cmdline: ['/x/chrome-headless-shell', `--user-data-dir=${profile}`, '--remote-debugging-port=0'] },
+    301: { ppid: 300, cmdline: ['/x/chrome-headless-shell', '--type=renderer', `--user-data-dir=${profile}`] },
+    // a browser on the same profile started by someone else must never be touched
+    900: { ppid: 1, cmdline: ['/usr/bin/node', 'other.js'] },
+    901: { ppid: 900, cmdline: ['/x/chrome', '--user-data-dir=/other/profile'] },
+  });
+  const found = findWorkerForProfile(profile, { procRoot, procReader, serverPid: 100 });
+  assert.equal(found.workerPid, 201);
+  assert.equal(found.browserPid, 300);
+  assert.equal(findWorkerForProfile(profile, { procRoot, procReader, serverPid: 555 }), null, 'not our descendant -> not ours to pause');
+  assert.equal(findWorkerForProfile('/other/profile', { procRoot, procReader, serverPid: 100 }), null);
+  fs.rmSync(procRoot, { recursive: true, force: true });
+});
+
+test('taking control pauses the worker, release and shutdown resume it, input needs control', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-ctl-'));
+  const devtools = await fakeDevTools();
+  t.after(() => { devtools.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  fs.mkdirSync(path.join(root, 'profiles', 'fb'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'profiles', 'fb', 'DevToolsActivePort'), `${devtools.address().port}\n/x`);
+  const signals = [];
+  const api = createLiveViewApi({
+    rootDir: root,
+    signal: (pid, sig) => signals.push(`${sig}:${pid}`),
+    findWorker: () => ({ workerPid: 4242, browserPid: 4243, command: 'scripts/collect.js' }),
+    log: () => {},
+  }, { MARKETPLACE_LIVE_VIEW: '1' });
+  const admin = { role: 'admin', canWrite: true };
+  const post = (url, body, access = admin) => {
+    const out = {};
+    const request = { method: 'POST', headers: {}, socket: { setNoDelay() {} }, async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)); } };
+    return api.handle(request, {}, new URL(url, 'http://x'), access, {
+      writeJson: (r, status, b) => { out.status = status; out.body = b; },
+      writeAuthError: (r, a) => { out.status = a.role ? 403 : 401; },
+    }).then(() => out);
+  };
+
+  assert.equal((await post('/api/live-browsers/fb/input', { type: 'text', text: 'x', holder: 'A' })).status, 409, 'no input without control');
+  assert.equal((await post('/api/live-browsers/fb/control', { action: 'take', holder: 'A' }, { role: 'readonly', canWrite: false })).status, 403);
+
+  const take = await post('/api/live-browsers/fb/control', { action: 'take', holder: 'A' });
+  assert.equal(take.status, 200);
+  assert.equal(take.body.control.workerPaused, true);
+  assert.deepEqual(signals, ['SIGSTOP:4242']);
+  assert.equal((await post('/api/live-browsers/fb/control', { action: 'take', holder: 'B' })).status, 409, 'one controller at a time');
+  assert.equal((await post('/api/live-browsers/fb/control', { action: 'take', holder: 'A' })).status, 200, 'retaking by the holder is harmless');
+  assert.deepEqual(signals, ['SIGSTOP:4242'], 'worker is not stopped twice');
+  assert.equal((await post('/api/live-browsers/fb/control', { action: 'release', holder: 'B' })).status, 409, 'others cannot release it');
+
+  const released = await post('/api/live-browsers/fb/control', { action: 'release', holder: 'A' });
+  assert.equal(released.status, 200);
+  assert.equal(released.body.control.held, false);
+  assert.deepEqual(signals, ['SIGSTOP:4242', 'SIGCONT:4242']);
+
+  // server shutdown never leaves a worker frozen
+  await post('/api/live-browsers/fb/control', { action: 'take', holder: 'C' });
+  api.close();
+  assert.deepEqual(signals.slice(-2), ['SIGSTOP:4242', 'SIGCONT:4242']);
+});

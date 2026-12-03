@@ -6,6 +6,8 @@
   const token = new URLSearchParams(location.search).get('token') || '';
   const withToken = (url) => { const u = new URL(url, location.origin); if (token) u.searchParams.set('token', token); return u.pathname + u.search; };
 
+  const holder = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2)); // this tab's control lease id
+  let renewTimer = null;
   const state = { browsers: [], browserId: '', targetId: '', canControl: false, control: false, streamKey: '', lastInput: null, inputs: 0, frames: 0 };
   // dashboard links keep the token so moving between the two pages needs no re-entry
   const dashboard = (route = '') => '/' + (token ? `?token=${encodeURIComponent(token)}` : '') + (route ? `#${route}` : '');
@@ -34,7 +36,7 @@
       o.value = item.value; o.textContent = label(item); sel.append(o);
     }
     sel.value = items.some((i) => i.value === value) ? value : (items.some((i) => i.value === keep) ? keep : items[0]?.value || '');
-    sel.disabled = items.length < 2;
+    sel.disabled = items.length === 0;
   }
 
   async function refresh() {
@@ -62,6 +64,7 @@
     if (!pages.some((p) => p.targetId === state.targetId)) state.targetId = (pages.find((p) => /^https?:/.test(p.url)) || pages[0])?.targetId || '';
     fillSelect($('pageSel'), pages.map((p) => ({ value: p.targetId, p })), state.targetId, (i) => (i.p.title || i.p.url || 'blank').slice(0, 80));
     state.targetId = $('pageSel').value;
+    if (state.control && !browser.control?.held) applyControl(false);   // lease ended on the server
     const { page } = current();
     if (page && document.activeElement !== $('urlBox')) $('urlBox').value = page.url;
     startStream();
@@ -91,18 +94,22 @@
     chip(state.streamKey ? '● streaming' : '○ not streaming', state.streamKey ? 'live' : '');
     if (browser) chip(`${browser.id} · ${browser.browser || 'Chromium'}`);
     if (page) chip(`viewers ${page.streaming || 0}`);
-    chip(state.control ? 'control ON' : 'control off', state.control ? 'on' : '');
+    chip(state.control ? 'you have control' : 'control off', state.control ? 'on' : '');
+    const c = browser?.control;
+    if (c?.held && c.workerPaused) chip(`worker paused (pid ${c.workerPid})`, 'pending');
+    else if (c?.held) chip('no worker attached to pause', '');
+    if (c?.held && !state.control) chip('someone else has control', 'error');
     if (state.lastInput) chip(`last input ${state.lastInput.type} · ${state.lastInput.ms} ms`, /failed/.test(state.lastInput.type) ? 'error' : '');
   }
 
   // ---------------- control
   async function send(action) {
-    if (!state.control && !['navigate', 'back', 'forward', 'reload'].includes(action.type)) return;
+    if (!state.control) { state.lastInput = { type: `${action.type} ignored: take control first`, ms: 0 }; renderStatus(); return; }
     if (!state.canControl) return;
     const started = performance.now();
     try {
       await api(`/api/live-browsers/${encodeURIComponent(state.browserId)}/input?target=${encodeURIComponent(state.targetId)}`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(action),
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...action, holder }),
       });
       state.lastInput = { type: action.type, ms: Math.round(performance.now() - started) };
       state.inputs += 1;
@@ -112,7 +119,24 @@
     renderStatus();
   }
 
-  function setControl(on) {
+  const controlUrl = () => `/api/live-browsers/${encodeURIComponent(state.browserId)}/control?target=${encodeURIComponent(state.targetId)}`;
+  async function lease(action) {
+    return api(controlUrl(), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, holder }) });
+  }
+  async function setControl(on) {
+    clearInterval(renewTimer);
+    if (on) {
+      try { await lease('take'); }
+      catch (error) { state.lastInput = { type: `take control failed: ${error.message}`, ms: 0 }; renderStatus(); return; }
+      renewTimer = setInterval(() => lease('renew').catch(() => applyControl(false)), 15000);
+    } else if (state.control) {
+      await lease('release').catch(() => {});
+    }
+    applyControl(on);
+    refresh();
+  }
+  function applyControl(on) {
+    if (!on) clearInterval(renewTimer);
     state.control = on && state.canControl;
     $('controlBtn').textContent = state.control ? 'Release' : 'Take control';
     $('controlBtn').classList.toggle('danger', state.control);
@@ -157,7 +181,8 @@
   });
 
   $('controlBtn').addEventListener('click', () => setControl(!state.control));
-  $('browserSel').addEventListener('change', () => { state.browserId = $('browserSel').value; state.targetId = ''; state.streamKey = ''; refresh(); });
+  $('browserSel').addEventListener('change', async () => {
+    if (state.control) await setControl(false); state.browserId = $('browserSel').value; state.targetId = ''; state.streamKey = ''; refresh(); });
   $('pageSel').addEventListener('change', () => { state.targetId = $('pageSel').value; state.streamKey = ''; startStream(); renderStatus(); });
   $('navBack').addEventListener('click', () => send({ type: 'back' }));
   $('navFwd').addEventListener('click', () => send({ type: 'forward' }));
@@ -168,6 +193,11 @@
 
   // the stream holds a connection open; drop it when the tab is hidden so nothing is captured for nobody
   document.addEventListener('visibilitychange', () => { if (document.hidden) stopStream(); else refresh(); });
+  // leaving the page hands control back so the worker resumes at once (the lease would end it within a minute anyway)
+  window.addEventListener('pagehide', () => {
+    if (!state.control) return;
+    navigator.sendBeacon(withToken(controlUrl()), new Blob([JSON.stringify({ action: 'release', holder })], { type: 'application/json' }));
+  });
 
   refresh();
   setInterval(() => { if (!document.hidden) refresh(); }, 3000);

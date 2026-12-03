@@ -7076,7 +7076,9 @@ function createServer(options) {
     });
   });
 
+  server.liveView = liveView;
   server.on('close', () => {
+    liveView.close();
     stopPurchaseHistoryMatchScanner();
     Promise.resolve(remoteWorkerStore.close?.()).catch(() => {});
     Promise.resolve(listingReadStore.close?.()).catch(() => {});
@@ -7098,8 +7100,17 @@ function main() {
     process.stdout.write(`DB: ${path.isAbsolute(options.dbPath) ? options.dbPath : path.join(process.cwd(), options.dbPath)}\n`);
   });
 
-  process.once('SIGINT', () => server.close(() => process.exit(0)));
-  process.once('SIGTERM', () => server.close(() => process.exit(0)));
+  // Live view: resume any worker paused for an operator and end open streams first;
+  // otherwise a frozen worker would outlive the server and streams would hold close() open.
+  const shutdown = () => {
+    server.liveView?.close();
+    server.close(() => process.exit(0));
+    server.closeAllConnections?.();
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('exit', () => server.liveView?.close());
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
 }
 
 if (require.main === module) {
