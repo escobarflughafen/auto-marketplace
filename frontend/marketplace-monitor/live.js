@@ -96,7 +96,8 @@
     if (page) chip(`viewers ${page.streaming || 0}`);
     chip(state.control ? 'you have control' : 'control off', state.control ? 'on' : '');
     const c = browser?.control;
-    if (c?.held && c.workerPaused) chip(`worker paused (pid ${c.workerPid})`, 'pending');
+    if (c?.held && c.workerWaiting) chip(`worker paused before ${c.waitingBefore} (pid ${c.workerPid})`, 'pending');
+    else if (c?.held && c.workerPaused) chip(`worker pausing… finishing its current step (pid ${c.workerPid})`, 'processing');
     else if (c?.held) chip('no worker attached to pause', '');
     if (c?.held && !state.control) chip('someone else has control', 'error');
     if (state.lastInput) chip(`last input ${state.lastInput.type} · ${state.lastInput.ms} ms`, /failed/.test(state.lastInput.type) ? 'error' : '');
@@ -152,8 +153,36 @@
     return { x: (event.clientX - r.left) / r.width, y: (event.clientY - r.top) / r.height };
   };
 
-  $('screen').addEventListener('click', (event) => { if (state.control) { $('stage').focus(); send({ type: 'click', ...frac(event) }); } });
-  $('screen').addEventListener('contextmenu', (event) => { if (state.control) { event.preventDefault(); send({ type: 'click', button: 'right', ...frac(event) }); } });
+  // Raw pointer events (press / move / release) so dragging, hover menus, double-clicks and
+  // touch all reach the page the way a real mouse would. Requests go out in order.
+  const mods = (e) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+  const BUTTONS = ['left', 'middle', 'right'];
+  let queue = Promise.resolve(), pressed = false, lastMove = 0, moveTimer = null, pendingMove = null;
+  const enqueue = (action) => { queue = queue.then(() => send(action)).catch(() => {}); };
+  const screen = $('screen');
+  screen.addEventListener('pointerdown', (event) => {
+    if (!state.control) return;
+    event.preventDefault();
+    $('stage').focus({ preventScroll: true });
+    screen.setPointerCapture(event.pointerId);
+    pressed = true;
+    enqueue({ type: 'mouse', phase: 'move', ...frac(event), modifiers: mods(event) });
+    enqueue({ type: 'mouse', phase: 'down', ...frac(event), button: BUTTONS[event.button] || 'left', clickCount: event.detail || 1, modifiers: mods(event) });
+  });
+  screen.addEventListener('pointermove', (event) => {
+    if (!state.control) return;
+    pendingMove = { type: 'mouse', phase: 'move', ...frac(event), pressed, modifiers: mods(event) };
+    const gap = pressed ? 40 : 120;                         // drags follow closely; hover is sampled
+    const wait = lastMove + gap - Date.now();
+    if (wait <= 0) { lastMove = Date.now(); enqueue(pendingMove); pendingMove = null; }
+    else if (!moveTimer) moveTimer = setTimeout(() => { moveTimer = null; if (pendingMove) { lastMove = Date.now(); enqueue(pendingMove); pendingMove = null; } }, wait);
+  });
+  screen.addEventListener('pointerup', (event) => {
+    if (!state.control || !pressed) return;
+    pressed = false;
+    enqueue({ type: 'mouse', phase: 'up', ...frac(event), button: BUTTONS[event.button] || 'left', clickCount: event.detail || 1, modifiers: mods(event) });
+  });
+  screen.addEventListener('contextmenu', (event) => { if (state.control) event.preventDefault(); });
 
   let wheel = null;                         // batch wheel ticks into one request per 60 ms
   $('stage').addEventListener('wheel', (event) => {
@@ -162,18 +191,22 @@
     const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
     if (!wheel) {
       wheel = { ...frac(event), deltaX: 0, deltaY: 0 };
-      setTimeout(() => { const w = wheel; wheel = null; send({ type: 'wheel', ...w }); }, 60);
+      setTimeout(() => { const w = wheel; wheel = null; enqueue({ type: 'wheel', ...w }); }, 60);
     }
     wheel.deltaX += event.deltaX * scale; wheel.deltaY += event.deltaY * scale;
   }, { passive: false });
 
-  const SPECIAL = new Set(['Enter', 'Backspace', 'Tab', 'Escape', 'Delete', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End']);
+  const SPECIAL = new Set(['Enter', 'Backspace', 'Tab', 'Escape', 'Delete', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', 'F5']);
   let lastEsc = 0, typed = '', typeTimer = null;
-  const flushText = () => { if (typed) { const t = typed; typed = ''; send({ type: 'text', text: t }); } };
+  const flushText = () => { if (typed) { const t = typed; typed = ''; enqueue({ type: 'text', text: t }); } };
   $('stage').addEventListener('keydown', (event) => {
-    if (!state.control || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!state.control) return;
     if (event.key === 'Escape') { const now = Date.now(); if (now - lastEsc < 600) { setControl(false); return; } lastEsc = now; }
-    if (SPECIAL.has(event.key)) { event.preventDefault(); flushText(); send({ type: 'key', key: event.key }); return; }
+    const m = mods(event);
+    if (SPECIAL.has(event.key) || ((m & 7) && /^[a-zA-Z0-9]$/.test(event.key))) {   // keys and shortcuts (Ctrl+A, Shift+Tab…)
+      event.preventDefault(); flushText(); enqueue({ type: 'key', key: event.key, modifiers: m }); return;
+    }
+    if (m & 7) return;
     if (event.key.length === 1) {                // printable: batch quick typing into one request
       event.preventDefault(); typed += event.key;
       clearTimeout(typeTimer); typeTimer = setTimeout(flushText, 80);

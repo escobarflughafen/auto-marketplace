@@ -135,16 +135,17 @@ test('findWorkerForProfile picks the node parent of the profile browser, only un
   fs.rmSync(procRoot, { recursive: true, force: true });
 });
 
-test('taking control pauses the worker, release and shutdown resume it, input needs control', async (t) => {
+test('taking control asks the worker to pause; release and shutdown let it go; input needs control', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-ctl-'));
   const devtools = await fakeDevTools();
   t.after(() => { devtools.close(); fs.rmSync(root, { recursive: true, force: true }); });
   fs.mkdirSync(path.join(root, 'profiles', 'fb'), { recursive: true });
   fs.writeFileSync(path.join(root, 'profiles', 'fb', 'DevToolsActivePort'), `${devtools.address().port}\n/x`);
-  const signals = [];
+  const pauseDir = path.join(root, 'live-view');
+  const pauseFor = path.join(pauseDir, 'pause-4242.json');
   const api = createLiveViewApi({
     rootDir: root,
-    signal: (pid, sig) => signals.push(`${sig}:${pid}`),
+    pauseDir,
     findWorker: () => ({ workerPid: 4242, browserPid: 4243, command: 'scripts/collect.js' }),
     log: () => {},
   }, { MARKETPLACE_LIVE_VIEW: '1' });
@@ -164,19 +165,64 @@ test('taking control pauses the worker, release and shutdown resume it, input ne
   const take = await post('/api/live-browsers/fb/control', { action: 'take', holder: 'A' });
   assert.equal(take.status, 200);
   assert.equal(take.body.control.workerPaused, true);
-  assert.deepEqual(signals, ['SIGSTOP:4242']);
+  const lease = JSON.parse(fs.readFileSync(pauseFor, 'utf8'));
+  assert.equal(lease.holder, 'A');
+  assert.ok(Date.parse(lease.expiresAt) > Date.now(), 'pause file carries the lease expiry');
+  assert.equal(take.body.control.workerWaiting, false, 'not confirmed until the worker writes paused-<pid>.json');
+  fs.writeFileSync(path.join(pauseDir, 'paused-4242.json'), JSON.stringify({ before: 'page.goto' }));
+  const renew = await post('/api/live-browsers/fb/control', { action: 'renew', holder: 'A' });
+  assert.equal(renew.body.control.workerWaiting, true);
+  assert.equal(renew.body.control.waitingBefore, 'page.goto');
+
   assert.equal((await post('/api/live-browsers/fb/control', { action: 'take', holder: 'B' })).status, 409, 'one controller at a time');
-  assert.equal((await post('/api/live-browsers/fb/control', { action: 'take', holder: 'A' })).status, 200, 'retaking by the holder is harmless');
-  assert.deepEqual(signals, ['SIGSTOP:4242'], 'worker is not stopped twice');
   assert.equal((await post('/api/live-browsers/fb/control', { action: 'release', holder: 'B' })).status, 409, 'others cannot release it');
 
   const released = await post('/api/live-browsers/fb/control', { action: 'release', holder: 'A' });
   assert.equal(released.status, 200);
   assert.equal(released.body.control.held, false);
-  assert.deepEqual(signals, ['SIGSTOP:4242', 'SIGCONT:4242']);
+  assert.equal(fs.existsSync(pauseFor), false, 'release removes the pause file');
 
-  // server shutdown never leaves a worker frozen
   await post('/api/live-browsers/fb/control', { action: 'take', holder: 'C' });
+  assert.equal(fs.existsSync(pauseFor), true);
   api.close();
-  assert.deepEqual(signals.slice(-2), ['SIGSTOP:4242', 'SIGCONT:4242']);
+  assert.equal(fs.existsSync(pauseFor), false, 'server shutdown never leaves a worker paused');
+});
+
+// ---- worker side: the pause gate
+const { createPauseGate, wrapPrototype } = require('../scripts/marketplace-operator-pause');
+
+test('pause gate holds wrapped Playwright calls until the pause file goes away', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const gate = createPauseGate({ dir, pid: 77, pollMs: 20 });
+  t.after(() => gate.stop());
+  class FakePage { constructor() { this.calls = []; } async goto(url) { this.calls.push(url); return url; } url() { return 'sync'; } }
+  wrapPrototype(FakePage.prototype, ['goto'], 'page', gate);
+  const page = new FakePage();
+
+  assert.equal(await page.goto('a'), 'a', 'no pause: call goes straight through');
+  assert.equal(page.url(), 'sync', 'unlisted sync methods are untouched');
+
+  fs.writeFileSync(path.join(dir, 'pause-77.json'), JSON.stringify({ expiresAt: new Date(Date.now() + 60000).toISOString() }));
+  await new Promise((r) => setTimeout(r, 60));
+  let done = false;
+  const pending = page.goto('b').then(() => { done = true; });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(done, false, 'held while paused');
+  assert.deepEqual(page.calls, ['a']);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'paused-77.json'), 'utf8')).before, 'page.goto', 'worker reports where it waits');
+
+  fs.rmSync(path.join(dir, 'pause-77.json'));
+  await pending;
+  assert.deepEqual(page.calls, ['a', 'b'], 'runs after release');
+  assert.equal(fs.existsSync(path.join(dir, 'paused-77.json')), false);
+});
+
+test('a pause file whose lease has expired is ignored', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'pause-78.json'), JSON.stringify({ expiresAt: new Date(Date.now() - 1000).toISOString() }));
+  const gate = createPauseGate({ dir, pid: 78, pollMs: 20 });
+  t.after(() => gate.stop());
+  assert.equal(gate.isPaused(), false, 'a crashed server cannot leave a worker waiting forever');
 });

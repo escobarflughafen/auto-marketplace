@@ -24,6 +24,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { liveViewDir, pauseFile, pausedFile } = require('./marketplace-operator-pause');
 
 const DEFAULTS = { quality: 55, maxWidth: 1280, maxFps: 10 };
 const PORT_FILE = 'DevToolsActivePort';
@@ -210,6 +211,8 @@ const KEYS = {
   PageDown: { code: 'PageDown', keyCode: 34 },
   Home: { code: 'Home', keyCode: 36 },
   End: { code: 'End', keyCode: 35 },
+  ' ': { code: 'Space', keyCode: 32, text: ' ' },
+  F5: { code: 'F5', keyCode: 116 },
 };
 
 function clampFraction(value) {
@@ -224,10 +227,20 @@ function inputCommands(action, viewport) {
   const width = viewport?.width || 1280;
   const height = viewport?.height || 800;
   const at = () => ({ x: Math.round(clampFraction(action.x) * width), y: Math.round(clampFraction(action.y) * height) });
+  const modifiers = Number.isInteger(action?.modifiers) ? action.modifiers & 15 : 0; // Alt 1, Ctrl 2, Meta 4, Shift 8
+  const button = ['left', 'right', 'middle'].includes(action?.button) ? action.button : 'left';
   switch (type) {
+    case 'mouse': {                       // raw pointer: lets the operator drag, hover and double-click
+      const p = at();
+      const phase = String(action.phase || '');
+      const clickCount = Math.max(1, Math.min(3, Number(action.clickCount) || 1));
+      if (phase === 'move') return [['Input.dispatchMouseEvent', { type: 'mouseMoved', ...p, modifiers, button: action.pressed ? button : 'none', buttons: action.pressed ? 1 : 0 }]];
+      if (phase === 'down') return [['Input.dispatchMouseEvent', { type: 'mousePressed', ...p, modifiers, button, buttons: 1, clickCount }]];
+      if (phase === 'up') return [['Input.dispatchMouseEvent', { type: 'mouseReleased', ...p, modifiers, button, buttons: 0, clickCount }]];
+      throw new Error('mouse phase must be down, move or up');
+    }
     case 'click': {
       const p = at();
-      const button = ['left', 'right', 'middle'].includes(action.button) ? action.button : 'left';
       return [
         ['Input.dispatchMouseEvent', { type: 'mouseMoved', ...p }],
         ['Input.dispatchMouseEvent', { type: 'mousePressed', ...p, button, clickCount: 1 }],
@@ -247,11 +260,16 @@ function inputCommands(action, viewport) {
     }
     case 'key': {
       const key = String(action.key || '');
-      const def = KEYS[key];
+      let def = KEYS[key];
+      if (!def && /^[a-zA-Z0-9]$/.test(key) && (modifiers & 7)) {   // shortcuts such as Ctrl+A, Ctrl+C
+        const upper = key.toUpperCase();
+        def = { code: /\d/.test(key) ? `Digit${key}` : `Key${upper}`, keyCode: upper.charCodeAt(0) };
+      }
       if (!def) throw new Error(`Unsupported key: ${key}`);
-      const base = { key, code: def.code, windowsVirtualKeyCode: def.keyCode, nativeVirtualKeyCode: def.keyCode };
+      const base = { key, code: def.code, windowsVirtualKeyCode: def.keyCode, nativeVirtualKeyCode: def.keyCode, modifiers };
+      const withText = def.text && !(modifiers & 7);
       return [
-        ['Input.dispatchKeyEvent', { type: def.text ? 'keyDown' : 'rawKeyDown', ...base, ...(def.text ? { text: def.text } : {}) }],
+        ['Input.dispatchKeyEvent', { type: withText ? 'keyDown' : 'rawKeyDown', ...base, ...(withText ? { text: def.text } : {}) }],
         ['Input.dispatchKeyEvent', { type: 'keyUp', ...base }],
       ];
     }
@@ -274,9 +292,11 @@ function inputCommands(action, viewport) {
 
 // ---------------------------------------------------------------- pausing the worker while a person drives
 // The worker is the Node process that launched the browser (Playwright starts Chromium as
-// its child). SIGSTOP freezes that process only: the browser stays alive and keeps
-// answering the live view, but no automation step runs until SIGCONT. Only processes
-// descended from this server are ever signalled.
+// its child). It is paused cooperatively: the server writes pause-<pid>.json and the
+// worker's pause gate (marketplace-operator-pause.js) waits before its next automation
+// step. The worker process keeps running, which matters: Playwright must stay responsive
+// to approve new tabs and cross-origin frames (reCAPTCHA, login iframes) or the page
+// stalls. Only workers descended from this server are paused.
 
 function readProc(pid) {
   try {
@@ -325,8 +345,16 @@ function createLiveViewApi(options = {}, env = process.env) {
   const roots = profileRoots(options, env);
   const hubs = new Map();
   const controls = new Map(); // browserId -> { holder, since, expiresAt, worker, timer }
-  const signal = options.signal || ((pid, sig) => process.kill(pid, sig));
+  const pauseDir = options.pauseDir || liveViewDir(env, options.rootDir || process.cwd());
   const findWorker = options.findWorker || findWorkerForProfile;
+  const writePause = (pid, control) => {
+    fs.mkdirSync(pauseDir, { recursive: true });
+    const tmp = `${pauseFile(pauseDir, pid)}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ holder: control.holder, since: new Date(control.since).toISOString(), expiresAt: new Date(control.expiresAt).toISOString() }));
+    fs.renameSync(tmp, pauseFile(pauseDir, pid));
+  };
+  const clearPause = (pid) => { try { fs.rmSync(pauseFile(pauseDir, pid), { force: true }); } catch {} };
+  const readWaiting = (pid) => { try { return JSON.parse(fs.readFileSync(pausedFile(pauseDir, pid), 'utf8')); } catch { return null; } };
   const log = options.log || ((line) => console.log(`[${new Date().toISOString()}] ${line}`));
 
   function releaseControl(browserId, reason) {
@@ -334,9 +362,7 @@ function createLiveViewApi(options = {}, env = process.env) {
     if (!control) return false;
     clearTimeout(control.timer);
     controls.delete(browserId);
-    if (control.worker) {
-      try { signal(control.worker.workerPid, 'SIGCONT'); } catch { /* worker already gone */ }
-    }
+    if (control.worker) clearPause(control.worker.workerPid);
     log(`live_view_control_released browser=${browserId} reason=${reason} worker_pid=${control.worker?.workerPid || ''} held_seconds=${Math.round((Date.now() - control.since) / 1000)}`);
     return true;
   }
@@ -345,6 +371,7 @@ function createLiveViewApi(options = {}, env = process.env) {
     const control = controls.get(browserId);
     clearTimeout(control.timer);
     control.expiresAt = Date.now() + LEASE_MS;
+    if (control.worker) writePause(control.worker.workerPid, control); // worker ignores it once expiresAt passes
     control.timer = setTimeout(() => releaseControl(browserId, 'lease_expired'), LEASE_MS);
     control.timer.unref?.();
   }
@@ -352,11 +379,15 @@ function createLiveViewApi(options = {}, env = process.env) {
   function controlState(browserId) {
     const control = controls.get(browserId);
     if (!control) return { held: false };
+    const waiting = control.worker ? readWaiting(control.worker.workerPid) : null;
     return {
       held: true,
       since: new Date(control.since).toISOString(),
       expiresAt: new Date(control.expiresAt).toISOString(),
+      // pause requested; workerWaiting = the worker confirmed it stopped before `waitingBefore`
       workerPaused: Boolean(control.worker),
+      workerWaiting: Boolean(waiting),
+      waitingBefore: waiting?.before || '',
       workerPid: control.worker?.workerPid || null,
       workerCommand: control.worker?.command || '',
     };
@@ -498,14 +529,8 @@ function createLiveViewApi(options = {}, env = process.env) {
         }
         if (!current) {
           const worker = findWorker(found.browser.profileDir);
-          if (worker) {
-            try { signal(worker.workerPid, 'SIGSTOP'); } catch (error) {
-              writeJson(response, 500, { error: `Could not pause the worker: ${error.message}` });
-              return true;
-            }
-          }
           controls.set(id, { holder, since: Date.now(), worker });
-          log(`live_view_control_taken browser=${id} worker_pid=${worker?.workerPid || ''} worker=${worker ? 'paused' : 'none'}`);
+          log(`live_view_control_taken browser=${id} worker_pid=${worker?.workerPid || ''} worker=${worker ? 'pause_requested' : 'none'}`);
         }
         armLease(id);
         writeJson(response, 200, { ok: true, control: controlState(id) });
@@ -572,6 +597,7 @@ function createLiveViewApi(options = {}, env = process.env) {
 }
 
 module.exports = {
+  LEASE_MS,
   createLiveViewApi,
   findWorkerForProfile,
   isDescendantOf,

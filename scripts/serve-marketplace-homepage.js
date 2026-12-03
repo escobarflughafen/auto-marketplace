@@ -3037,7 +3037,7 @@ function stopManagedWorkflow(db, processId) {
     } else {
       const group = -record.child.pid;
       process.kill(group, 'SIGTERM');
-      // a worker paused for the live view (SIGSTOP) only acts on SIGTERM once continued
+      // harmless safety net: a stopped (SIGSTOP) process only acts on SIGTERM once continued
       try { process.kill(group, 'SIGCONT'); } catch {}
       // Playwright's own SIGTERM handler closes the browser but does not exit the
       // process, so a worker could linger without its browser: force it after a grace period.

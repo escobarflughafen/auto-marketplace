@@ -42,6 +42,8 @@ function defaultChromiumArgs(env = process.env) {
 }
 
 function buildChromiumLaunchOptions(options = {}, env = process.env) {
+  // workers launch through here: arm the operator pause gate (no-op unless live view is on)
+  require('./marketplace-operator-pause').installOperatorPauseGate(env);
   return {
     ...options,
     args: uniqueList([...(options.args || []), ...defaultChromiumArgs(env)]),
