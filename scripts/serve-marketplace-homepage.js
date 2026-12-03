@@ -1,3 +1,4 @@
+const { createLiveViewApi } = require('./marketplace-live-view');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
@@ -5800,6 +5801,7 @@ function createServer(options) {
   const remoteWorkerStore = createRemoteWorkerApiStore(options, db);
   const listingReadStore = createListingReadStore(options, db);
   const stopPurchaseHistoryMatchScanner = startPurchaseHistoryMatchScanner(db);
+  const liveView = createLiveViewApi({ rootDir: process.cwd() });
 
   const handleRequest = async (request, response) => {
     const requestUrl = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
@@ -5834,6 +5836,11 @@ function createServer(options) {
         return;
       }
       serveVendorAsset(response, relativePath);
+      return;
+    }
+
+    if (requestUrl.pathname.startsWith('/api/live-browsers')
+      && await liveView.handle(request, response, requestUrl, access, { writeJson, writeAuthError })) {
       return;
     }
 

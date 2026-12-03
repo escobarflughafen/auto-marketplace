@@ -1,3 +1,4 @@
+const { liveViewChromiumArgs } = require('./marketplace-live-view');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -35,6 +36,8 @@ function defaultChromiumArgs(env = process.env) {
     }
   }
 
+  // MARKETPLACE_LIVE_VIEW=1: expose DevTools on 127.0.0.1 so the dashboard can show/drive this browser
+  args.push(...liveViewChromiumArgs(env));
   return uniqueList([...args, ...splitChromiumArgs(env.AUTO_BROWSER_CHROMIUM_ARGS)]);
 }
 

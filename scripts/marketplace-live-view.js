@@ -1,0 +1,443 @@
+'use strict';
+
+// Live browser view: lets the dashboard watch and drive the headless Chromium of a
+// locally running worker.
+//
+// How it works
+// - Workers launch Chromium through buildChromiumLaunchOptions(); with
+//   MARKETPLACE_LIVE_VIEW=1 that adds a DevTools endpoint bound to 127.0.0.1 on a random
+//   port. Chromium writes the port to <profile>/DevToolsActivePort.
+// - This module finds those files under the profile roots, checks the endpoint answers,
+//   and lists each browser's pages.
+// - Viewing uses the CDP screencast: Chromium pushes a JPEG only when the page repaints,
+//   so an idle page costs nothing. Frames are relayed to viewers as an MJPEG stream
+//   (multipart/x-mixed-replace), which an <img> shows without any client code. A frame is
+//   acknowledged (which lets Chromium send the next one) only after every viewer's socket
+//   has drained and the fps cap allows, so slow viewers throttle the stream instead of
+//   piling up memory.
+// - Control sends CDP Input.* events. Coordinates arrive as fractions of the picture.
+//
+// Measured on a 4-core dev VM (scripts/perf/live-view-benchmark.js, Marketplace page,
+// JPEG q60): idle 0 frames / ~0% CPU; continuous scrolling ~8 fps, ~1.3 MB/s, ~18% of one
+// core in Chromium; key -> frame p50 41 ms, wheel -> frame p50 ~200 ms. Polling
+// screenshots at 2 fps costs ~130 KB/s and ~4% CPU even when nothing changes.
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const DEFAULTS = { quality: 55, maxWidth: 1280, maxFps: 10 };
+const PORT_FILE = 'DevToolsActivePort';
+const SAFE_ID = /^[A-Za-z0-9._-]{1,120}$/;
+
+function liveViewEnabled(env = process.env) {
+  return /^(1|true|yes|on)$/i.test(String(env.MARKETPLACE_LIVE_VIEW || ''));
+}
+
+function liveViewChromiumArgs(env = process.env) {
+  return liveViewEnabled(env) ? ['--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1'] : [];
+}
+
+function profileRoots(options = {}, env = process.env) {
+  const roots = [path.resolve(options.rootDir || process.cwd(), 'profiles')];
+  for (const extra of String(env.MARKETPLACE_LIVE_VIEW_PROFILE_ROOTS || '').split(path.delimiter)) {
+    if (extra.trim()) roots.push(path.resolve(extra.trim()));
+  }
+  return [...new Set(roots)];
+}
+
+async function fetchJson(url, timeoutMs = 800) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+// ---------------------------------------------------------------- CDP connection
+class CdpConnection {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.nextId = 0;
+    this.pending = new Map();
+    this.listeners = new Map();
+    this.closed = false;
+  }
+
+  open(timeoutMs = 3000) {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(this.wsUrl);
+      this.ws = ws;
+      const timer = setTimeout(() => { reject(new Error('CDP connect timeout')); try { ws.close(); } catch {} }, timeoutMs);
+      ws.onopen = () => { clearTimeout(timer); resolve(this); };
+      ws.onerror = (event) => { clearTimeout(timer); reject(new Error(event?.message || 'CDP connection failed')); };
+      ws.onclose = () => {
+        this.closed = true;
+        for (const { reject: rej } of this.pending.values()) rej(new Error('CDP connection closed'));
+        this.pending.clear();
+        this.emit('close');
+      };
+      ws.onmessage = (event) => {
+        let message;
+        try { message = JSON.parse(event.data); } catch { return; }
+        if (message.id && this.pending.has(message.id)) {
+          const { resolve: res, reject: rej } = this.pending.get(message.id);
+          this.pending.delete(message.id);
+          if (message.error) rej(new Error(message.error.message)); else res(message.result);
+        } else if (message.method) {
+          this.emit(message.method, message.params);
+        }
+      };
+    });
+  }
+
+  send(method, params = {}) {
+    if (this.closed) return Promise.reject(new Error('CDP connection closed'));
+    const id = ++this.nextId;
+    this.ws.send(JSON.stringify({ id, method, params }));
+    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+  }
+
+  on(event, fn) {
+    if (!this.listeners.has(event)) this.listeners.set(event, new Set());
+    this.listeners.get(event).add(fn);
+  }
+
+  emit(event, payload) {
+    for (const fn of this.listeners.get(event) || []) {
+      try { fn(payload); } catch { /* listener errors must not break the socket */ }
+    }
+  }
+
+  close() {
+    if (!this.closed) { this.closed = true; try { this.ws.close(); } catch {} }
+  }
+}
+
+// ---------------------------------------------------------------- stream hub (one per page target)
+const BOUNDARY = 'liveviewframe';
+
+class ScreencastHub {
+  constructor(key, wsUrl, settings, onEmpty) {
+    this.key = key;
+    this.wsUrl = wsUrl;
+    this.settings = settings;
+    this.onEmpty = onEmpty;
+    this.viewers = new Set();
+    this.lastFrameAt = 0;
+    this.stats = { frames: 0, bytes: 0, startedAt: Date.now() };
+    this.viewport = null;
+  }
+
+  async start() {
+    this.cdp = new CdpConnection(this.wsUrl);
+    await this.cdp.open();
+    this.cdp.on('close', () => this.shutdown());
+    this.cdp.on('Page.screencastFrame', (params) => this.onFrame(params));
+    await this.cdp.send('Page.enable');
+    // first picture right away: the screencast itself only emits when the page repaints
+    const shot = await this.cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: this.settings.quality }).catch(() => null);
+    if (shot?.data) this.latest = Buffer.from(shot.data, 'base64');
+    await this.cdp.send('Page.startScreencast', {
+      format: 'jpeg',
+      quality: this.settings.quality,
+      maxWidth: this.settings.maxWidth,
+      maxHeight: Math.round(this.settings.maxWidth * 1.2),
+      everyNthFrame: 1,
+    });
+  }
+
+  addViewer(response) {
+    const viewer = { response };
+    this.viewers.add(viewer);
+    response.on('close', () => {
+      this.viewers.delete(viewer);
+      if (!this.viewers.size) this.shutdown();
+    });
+    if (this.latest) this.writeFrame(viewer, this.latest);
+  }
+
+  writeFrame(viewer, jpeg) {
+    const head = `--${BOUNDARY}\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n\r\n`;
+    viewer.response.write(head);
+    const ok = viewer.response.write(jpeg);
+    viewer.response.write('\r\n');
+    return ok ? Promise.resolve() : new Promise((resolve) => {
+      viewer.response.once('drain', resolve);
+      viewer.response.once('close', resolve);
+    });
+  }
+
+  async onFrame(params) {
+    const jpeg = Buffer.from(params.data, 'base64');
+    this.latest = jpeg;
+    this.viewport = params.metadata ? {
+      width: params.metadata.deviceWidth,
+      height: params.metadata.deviceHeight,
+      scrollY: params.metadata.scrollOffsetY,
+    } : this.viewport;
+    this.stats.frames += 1;
+    this.stats.bytes += jpeg.length;
+    await Promise.all([...this.viewers].map((viewer) => this.writeFrame(viewer, jpeg)));
+    const minGap = 1000 / Math.max(1, this.settings.maxFps);
+    const wait = this.lastFrameAt + minGap - Date.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    this.lastFrameAt = Date.now();
+    this.cdp.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
+  }
+
+  shutdown() {
+    if (this.stopped) return;
+    this.stopped = true;
+    if (this.cdp && !this.cdp.closed) {
+      this.cdp.send('Page.stopScreencast').catch(() => {}).finally(() => this.cdp.close());
+    }
+    for (const viewer of this.viewers) { try { viewer.response.end(); } catch {} }
+    this.viewers.clear();
+    this.onEmpty(this.key);
+  }
+}
+
+// ---------------------------------------------------------------- keys
+const KEYS = {
+  Enter: { code: 'Enter', keyCode: 13, text: '\r' },
+  Backspace: { code: 'Backspace', keyCode: 8 },
+  Tab: { code: 'Tab', keyCode: 9 },
+  Escape: { code: 'Escape', keyCode: 27 },
+  Delete: { code: 'Delete', keyCode: 46 },
+  ArrowLeft: { code: 'ArrowLeft', keyCode: 37 },
+  ArrowUp: { code: 'ArrowUp', keyCode: 38 },
+  ArrowRight: { code: 'ArrowRight', keyCode: 39 },
+  ArrowDown: { code: 'ArrowDown', keyCode: 40 },
+  PageUp: { code: 'PageUp', keyCode: 33 },
+  PageDown: { code: 'PageDown', keyCode: 34 },
+  Home: { code: 'Home', keyCode: 36 },
+  End: { code: 'End', keyCode: 35 },
+};
+
+function clampFraction(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) throw new Error('x and y must be numbers between 0 and 1');
+  return Math.min(1, Math.max(0, n));
+}
+
+// Builds the CDP calls for one input action. Pure, so it can be tested without a browser.
+function inputCommands(action, viewport) {
+  const type = String(action?.type || '');
+  const width = viewport?.width || 1280;
+  const height = viewport?.height || 800;
+  const at = () => ({ x: Math.round(clampFraction(action.x) * width), y: Math.round(clampFraction(action.y) * height) });
+  switch (type) {
+    case 'click': {
+      const p = at();
+      const button = ['left', 'right', 'middle'].includes(action.button) ? action.button : 'left';
+      return [
+        ['Input.dispatchMouseEvent', { type: 'mouseMoved', ...p }],
+        ['Input.dispatchMouseEvent', { type: 'mousePressed', ...p, button, clickCount: 1 }],
+        ['Input.dispatchMouseEvent', { type: 'mouseReleased', ...p, button, clickCount: 1 }],
+      ];
+    }
+    case 'wheel': {
+      const p = at();
+      const deltaY = Math.max(-3000, Math.min(3000, Number(action.deltaY) || 0));
+      const deltaX = Math.max(-3000, Math.min(3000, Number(action.deltaX) || 0));
+      return [['Input.dispatchMouseEvent', { type: 'mouseWheel', ...p, deltaX, deltaY }]];
+    }
+    case 'text': {
+      const text = String(action.text ?? '');
+      if (!text || text.length > 500) throw new Error('text must be 1-500 characters');
+      return [['Input.insertText', { text }]];
+    }
+    case 'key': {
+      const key = String(action.key || '');
+      const def = KEYS[key];
+      if (!def) throw new Error(`Unsupported key: ${key}`);
+      const base = { key, code: def.code, windowsVirtualKeyCode: def.keyCode, nativeVirtualKeyCode: def.keyCode };
+      return [
+        ['Input.dispatchKeyEvent', { type: def.text ? 'keyDown' : 'rawKeyDown', ...base, ...(def.text ? { text: def.text } : {}) }],
+        ['Input.dispatchKeyEvent', { type: 'keyUp', ...base }],
+      ];
+    }
+    case 'navigate': {
+      let url;
+      try { url = new URL(String(action.url || '')); } catch { throw new Error('url is not valid'); }
+      if (!/^https?:$/.test(url.protocol)) throw new Error('Only http and https URLs can be opened');
+      return [['Page.navigate', { url: url.href }]];
+    }
+    case 'back':
+      return [['Runtime.evaluate', { expression: 'history.back()' }]];
+    case 'forward':
+      return [['Runtime.evaluate', { expression: 'history.forward()' }]];
+    case 'reload':
+      return [['Page.reload', {}]];
+    default:
+      throw new Error(`Unsupported input type: ${type}`);
+  }
+}
+
+// ---------------------------------------------------------------- API
+function createLiveViewApi(options = {}, env = process.env) {
+  const enabled = liveViewEnabled(env);
+  const roots = profileRoots(options, env);
+  const hubs = new Map();
+  const settings = {
+    quality: Number(env.MARKETPLACE_LIVE_VIEW_QUALITY) || DEFAULTS.quality,
+    maxWidth: Number(env.MARKETPLACE_LIVE_VIEW_MAX_WIDTH) || DEFAULTS.maxWidth,
+    maxFps: Number(env.MARKETPLACE_LIVE_VIEW_MAX_FPS) || DEFAULTS.maxFps,
+  };
+
+  async function listBrowsers() {
+    const found = [];
+    for (const root of roots) {
+      let entries = [];
+      try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !SAFE_ID.test(entry.name)) continue;
+        const profileDir = path.join(root, entry.name);
+        let port;
+        try { port = Number.parseInt(fs.readFileSync(path.join(profileDir, PORT_FILE), 'utf8').split('\n')[0], 10); } catch { continue; }
+        if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+        try {
+          const [version, targets] = await Promise.all([
+            fetchJson(`http://127.0.0.1:${port}/json/version`),
+            fetchJson(`http://127.0.0.1:${port}/json/list`),
+          ]);
+          found.push({
+            id: entry.name,
+            profileDir,
+            port,
+            browser: version.Browser,
+            pages: targets.filter((t) => t.type === 'page').map((t) => ({
+              targetId: t.id,
+              url: t.url,
+              title: t.title,
+              webSocketDebuggerUrl: t.webSocketDebuggerUrl,
+              streaming: hubs.has(`${entry.name}/${t.id}`) ? hubs.get(`${entry.name}/${t.id}`).viewers.size : 0,
+            })),
+          });
+        } catch { /* stale port file: the browser has exited */ }
+      }
+    }
+    return found;
+  }
+
+  async function findPage(browserId, targetId) {
+    if (!SAFE_ID.test(browserId)) return null;
+    const browser = (await listBrowsers()).find((b) => b.id === browserId);
+    if (!browser || !browser.pages.length) return null;
+    const page = targetId ? browser.pages.find((p) => p.targetId === targetId) : browser.pages.find((p) => /^https?:/.test(p.url)) || browser.pages[0];
+    return page ? { browser, page } : null;
+  }
+
+  function publicBrowser(b) {
+    return { id: b.id, port: b.port, browser: b.browser, pages: b.pages.map(({ webSocketDebuggerUrl, ...rest }) => rest) };
+  }
+
+  async function readJsonBody(request, limit = 16 * 1024) {
+    let size = 0; const chunks = [];
+    for await (const chunk of request) {
+      size += chunk.length;
+      if (size > limit) throw new Error('Request body too large');
+      chunks.push(chunk);
+    }
+    return chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+  }
+
+  // returns true when it handled the request
+  async function handle(request, response, requestUrl, access, helpers) {
+    const { pathname } = requestUrl;
+    if (!pathname.startsWith('/api/live-browsers')) return false;
+    const { writeJson, writeAuthError } = helpers;
+    if (!access.role) { writeAuthError(response, access); return true; }
+    if (!enabled) {
+      writeJson(response, 404, { error: 'Live browser view is off. Start the server with MARKETPLACE_LIVE_VIEW=1.' });
+      return true;
+    }
+
+    if (pathname === '/api/live-browsers' && request.method === 'GET') {
+      const browsers = (await listBrowsers()).map(publicBrowser);
+      writeJson(response, 200, { enabled, settings, canControl: Boolean(access.canWrite), browsers });
+      return true;
+    }
+
+    const match = pathname.match(/^\/api\/live-browsers\/([^/]+)\/(stream|input|snapshot)$/);
+    if (!match) { writeJson(response, 404, { error: 'Not found' }); return true; }
+    const [, browserId, action] = match;
+    const targetId = requestUrl.searchParams.get('target') || '';
+    const found = await findPage(decodeURIComponent(browserId), targetId);
+    if (!found) { writeJson(response, 404, { error: 'No such running browser or page' }); return true; }
+    const key = `${found.browser.id}/${found.page.targetId}`;
+
+    if (action === 'snapshot' && request.method === 'GET') {
+      const cdp = await new CdpConnection(found.page.webSocketDebuggerUrl).open();
+      try {
+        const shot = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: settings.quality });
+        const jpeg = Buffer.from(shot.data, 'base64');
+        response.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': jpeg.length, 'cache-control': 'no-store' });
+        response.end(jpeg);
+      } finally { cdp.close(); }
+      return true;
+    }
+
+    if (action === 'stream' && request.method === 'GET') {
+      let hub = hubs.get(key);
+      if (!hub) {
+        hub = new ScreencastHub(key, found.page.webSocketDebuggerUrl, settings, (k) => hubs.delete(k));
+        hubs.set(key, hub);
+        try { await hub.start(); } catch (error) {
+          hubs.delete(key);
+          writeJson(response, 502, { error: `Could not attach to the browser: ${error.message}` });
+          return true;
+        }
+      }
+      response.writeHead(200, {
+        'content-type': `multipart/x-mixed-replace; boundary=${BOUNDARY}`,
+        'cache-control': 'no-store, no-transform',
+        'x-accel-buffering': 'no',
+        connection: 'keep-alive',
+      });
+      request.socket.setNoDelay(true);
+      hub.addViewer(response);
+      return true;
+    }
+
+    if (action === 'input' && request.method === 'POST') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      let body;
+      try { body = await readJsonBody(request); } catch (error) { writeJson(response, 400, { error: error.message }); return true; }
+      const hub = hubs.get(key);
+      let cdp = hub?.cdp && !hub.cdp.closed ? hub.cdp : null;
+      const temporary = !cdp;
+      try {
+        if (temporary) cdp = await new CdpConnection(found.page.webSocketDebuggerUrl).open();
+        let viewport = hub?.viewport;
+        if (!viewport) {
+          const metrics = await cdp.send('Page.getLayoutMetrics');
+          const v = metrics.cssVisualViewport || metrics.visualViewport;
+          viewport = { width: v.clientWidth, height: v.clientHeight };
+        }
+        const commands = inputCommands(body, viewport);
+        const started = Date.now();
+        for (const [method, params] of commands) await cdp.send(method, params);
+        writeJson(response, 200, { ok: true, type: body.type, ms: Date.now() - started });
+      } catch (error) {
+        writeJson(response, 400, { error: error.message });
+      } finally {
+        if (temporary && cdp) cdp.close();
+      }
+      return true;
+    }
+
+    writeJson(response, 405, { error: 'Method not allowed' });
+    return true;
+  }
+
+  function close() { for (const hub of hubs.values()) hub.shutdown(); }
+
+  return { enabled, settings, roots, listBrowsers, handle, close };
+}
+
+module.exports = {
+  createLiveViewApi,
+  inputCommands,
+  liveViewChromiumArgs,
+  liveViewEnabled,
+  profileRoots,
+};

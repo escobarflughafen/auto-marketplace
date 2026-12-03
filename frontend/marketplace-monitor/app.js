@@ -247,6 +247,13 @@ function html(value) {
   }[char]));
 }
 
+// the Live browser page is a separate page; carry the token over
+document.addEventListener('DOMContentLoaded', () => {
+  const link = document.getElementById('liveBrowserLink');
+  const token = new URLSearchParams(location.search).get('token') || new URLSearchParams(location.search).get('apiToken');
+  if (link && token) link.href = `/app/live.html?token=${encodeURIComponent(token)}`;
+});
+
 function apiToken() {
   const params = new URLSearchParams(window.location.search);
   return params.get('token') || params.get('apiToken') || '';

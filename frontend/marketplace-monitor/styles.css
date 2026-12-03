@@ -3705,3 +3705,10 @@ textarea {
   h1 { font-size: 28px; }
   :root[data-theme="classic"] h1 { font-size: 24px; }
 }
+
+/* Live browser link sits among the tab buttons */
+a.tab {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
