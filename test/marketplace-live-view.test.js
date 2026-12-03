@@ -118,7 +118,10 @@ test('findWorkerForProfile picks the node parent of the profile browser, only un
     100: { ppid: 1, cmdline: ['node', 'serve-marketplace-homepage.js'] },
     200: { ppid: 100, cmdline: ['sh', '-c', 'node scripts/collect-marketplace-homepage.js'] },
     201: { ppid: 200, cmdline: ['/usr/bin/node', 'scripts/collect-marketplace-homepage.js', '--once'] },
-    300: { ppid: 201, cmdline: ['/x/chrome-headless-shell', `--user-data-dir=${profile}`, '--remote-debugging-port=0'] },
+    // Chromium rewrites its title: the whole command line arrives as one string
+    300: { ppid: 201, cmdline: [`/x/chrome-headless-shell --headless --user-data-dir=${profile} --remote-debugging-pipe about:blank`] },
+    // a profile whose path only starts the same must not match
+    310: { ppid: 201, cmdline: [`/x/chrome --user-data-dir=${profile}-staging --remote-debugging-pipe`] },
     301: { ppid: 300, cmdline: ['/x/chrome-headless-shell', '--type=renderer', `--user-data-dir=${profile}`] },
     // a browser on the same profile started by someone else must never be touched
     900: { ppid: 1, cmdline: ['/usr/bin/node', 'other.js'] },

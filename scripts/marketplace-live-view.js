@@ -301,12 +301,16 @@ function isDescendantOf(pid, ancestor, procReader = readProc) {
 function findWorkerForProfile(profileDir, { procRoot = '/proc', procReader = readProc, serverPid = process.pid } = {}) {
   let pids = [];
   try { pids = fs.readdirSync(procRoot).filter((d) => /^\d+$/.test(d)); } catch { return null; }
-  const flag = `--user-data-dir=${profileDir}`;
+  // Chromium rewrites its process title, so /proc/<pid>/cmdline is often one space-joined
+  // string rather than NUL-separated arguments: match on the joined line.
+  const flag = ` --user-data-dir=${profileDir} `;
   for (const pid of pids) {
     const proc = procReader(pid);
-    if (!proc || !proc.cmdline.includes(flag) || proc.cmdline.some((a) => a.startsWith('--type='))) continue;
+    if (!proc) continue;
+    const line = ` ${proc.cmdline.join(' ')} `;
+    if (!line.includes(flag) || line.includes(' --type=')) continue;
     const worker = procReader(proc.ppid);
-    if (!worker || !/node$/.test(worker.cmdline[0] || '')) continue;
+    if (!worker || !/(^|\/)node$/.test(worker.cmdline[0] || '')) continue;
     if (!isDescendantOf(worker.pid, serverPid, procReader)) return null;
     return { workerPid: worker.pid, browserPid: proc.pid, command: worker.cmdline.slice(1, 3).join(' '), state: worker.state };
   }
