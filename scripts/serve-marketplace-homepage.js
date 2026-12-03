@@ -3035,7 +3035,21 @@ function stopManagedWorkflow(db, processId) {
     if (process.platform === 'win32') {
       record.child.kill('SIGTERM');
     } else {
-      process.kill(-record.child.pid, 'SIGTERM');
+      const group = -record.child.pid;
+      process.kill(group, 'SIGTERM');
+      // a worker paused for the live view (SIGSTOP) only acts on SIGTERM once continued
+      try { process.kill(group, 'SIGCONT'); } catch {}
+      // Playwright's own SIGTERM handler closes the browser but does not exit the
+      // process, so a worker could linger without its browser: force it after a grace period.
+      setTimeout(() => {
+        try {
+          process.kill(group, 0);
+        } catch {
+          return; // whole group already gone
+        }
+        appendProcessLog(record, 'stop_escalated SIGKILL after 8s');
+        try { process.kill(group, 'SIGKILL'); } catch {}
+      }, 8000).unref();
     }
   } catch (error) {
     appendProcessLog(record, `stop_signal_error ${error.message}`);
