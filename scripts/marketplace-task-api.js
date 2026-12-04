@@ -22,7 +22,7 @@ function checkWorkflow(body) {
 function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson, writeJson, writeAuthError, buildTask }) {
   return async (request, response, url, access) => {
     const pathname = url.pathname;
-    const workerRoute = pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/task-queue(?:\/([^/]+)\/(start|renew|sync|finish))?$/);
+    const workerRoute = pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/task-queue(?:\/([^/]+)\/(start|renew|sync|finish|defer))?$/);
     const scheduleToggle = pathname.match(/^\/api\/task-schedules\/([^/]+)$/);
     const taskCancel = pathname.match(/^\/api\/tasks\/([^/]+)\/cancel$/);
     if (!workerRoute && !scheduleToggle && !taskCancel && !['/api/tasks', '/api/task-schedules'].includes(pathname)) return false;
@@ -55,7 +55,7 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         if (!action) {
           await store.materializeDue();
           const resolver = capabilities.leasedGoofishResolve === true;
-          const readiness = ['ready', 'blocked', 'draining'].includes(body.readiness) ? body.readiness : 'unknown';
+          const readiness = ['ready', 'blocked', 'draining', 'profile_busy'].includes(body.readiness) ? body.readiness : 'unknown';
           writeJson(response, 200, { attempt: await store.claim({
             sessionId,
             capabilities: resolver ? [GOOFISH_SEARCH, GOOFISH_RESOLVE] : [GOOFISH_SEARCH],

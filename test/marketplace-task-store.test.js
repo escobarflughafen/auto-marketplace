@@ -138,3 +138,26 @@ test('Resolve prefers the collecting profile while it is ready and falls back wh
   await submitResolve('fourth');
   assert.equal((await host.claim(fallback)).task.taskId, 'fourth');
 });
+
+test('a held Chrome profile and a launch race do not exhaust task retries', async (t) => {
+  const fixture = setup(t);
+  const host = await fixture.open();
+  const session = (id, readiness = 'ready') => ({
+    ...worker(id), worker: { id, profileId: 'shared-profile', readiness, resolving: true },
+  });
+  await host.submit(envelope('waiting'), { maxAttempts: 1 });
+  assert.equal(await host.claim(session('older', 'profile_busy')), null);
+  assert.equal((await host.get('waiting')).attempt, 0);
+  const attempt = await host.claim(session('older'));
+  await host.start(credentials(attempt));
+  fixture.advance(1);
+  await host.submit(envelope('other'));
+  assert.equal(await host.claim(session('newer')), null, 'only one live lease per Chrome profile');
+  assert.equal((await host.defer(credentials(attempt))).status, 'queued');
+  assert.equal((await host.list()).workers.find((entry) => entry.sessionId === 'older').readiness, 'profile_busy');
+  const replacement = await host.claim(session('newer'));
+  assert.equal(replacement.task.taskId, 'waiting');
+  await host.start(credentials(replacement));
+  await host.sync(credentials(replacement));
+  assert.equal((await host.finish(credentials(replacement))).status, 'succeeded');
+});

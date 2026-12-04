@@ -1,5 +1,5 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=session-readiness-20261204';
+import { bindTaskQueue } from './task-queue.js?v=profile-readiness-20261204';
 import { createListingsViewer } from './listings-viewer.js?v=leased-resolve-20261204';
 import {
   listingDisplayTitle,
@@ -4866,6 +4866,7 @@ function remoteWorkerDisplayLabel(worker = {}) {
 
 function remoteWorkerStateLabel(worker = {}) {
   const state = worker.displayState || worker.runtimeState || worker.livenessState || 'unknown';
+  if (state === 'profile_in_use') return 'profile in use';
   return state === 'standby' ? 'standby'
     : state === 'syncing' ? 'syncing'
       : state === 'working' ? 'working'

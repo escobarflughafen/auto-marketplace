@@ -1,3 +1,4 @@
+const { chromiumProfileInUse, isProfileLaunchConflict, profileInUseError } = require('./chromium-profile-availability');
 const { captureDetail } = require('./marketplace-site-goofish');
 const { safeGoto } = require('./marketplace-utils');
 const { launchWorkerBrowser } = require('./marketplace-browser-boot');
@@ -9,6 +10,7 @@ function createGoofishTaskExecutor({
   launch = launchWorkerBrowser,
   runTask = runGoofishSearchTask,
   capture = captureDetail,
+  profileInUse = chromiumProfileInUse,
 }) {
   let browser;
   let closing = Promise.resolve();
@@ -24,18 +26,30 @@ function createGoofishTaskExecutor({
     return closing;
   }
 
+  function profileBusy() {
+    return !browser && profileInUse(profile);
+  }
+
   async function withBrowser(execute) {
     if (closed || running) throw new Error('Goofish executor is unavailable');
     clearTimeout(timer);
     running = true;
     try {
       await closing;
-      browser ??= await launch({
-        userDataDir: profile,
-        browserMode: 'headless',
-        headless: true,
-        locale: 'zh-CN',
-      });
+      if (!browser) {
+        if (profileBusy()) throw profileInUseError();
+        try {
+          browser = await launch({
+            userDataDir: profile,
+            browserMode: 'headless',
+            headless: true,
+            locale: 'zh-CN',
+          });
+        } catch (error) {
+          if (isProfileLaunchConflict(error)) throw profileInUseError(error);
+          throw error;
+        }
+      }
       return await execute(browser.context);
     } catch (error) {
       await releaseBrowser().catch(() => { closing = Promise.resolve(); });
@@ -52,6 +66,7 @@ function createGoofishTaskExecutor({
   }
 
   return {
+    profileBusy,
     run(args) {
       const options = parseArgs(args);
       return withBrowser(async (context) => {

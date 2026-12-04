@@ -530,7 +530,11 @@ class RemoteWorkerRuntime {
   }
 
   async sendHeartbeat(runtimeState = 'working') {
-    if (runtimeState === 'idle' && this.goofish && this.goofishReadiness() === 'blocked') runtimeState = 'needs_sign_in';
+    if (runtimeState === 'idle' && this.goofish) {
+      const readiness = this.goofishReadiness();
+      if (readiness === 'blocked') runtimeState = 'needs_sign_in';
+      if (readiness === 'profile_busy') runtimeState = 'profile_in_use';
+    }
     const pendingEventCount = countPendingOutboxEvents(this.db);
     const pendingArtifacts = countPendingArtifacts(this.db);
     return this.api.heartbeat(this.sessionId, {
@@ -1047,6 +1051,7 @@ class RemoteWorkerRuntime {
 
   goofishReadiness() {
     if (this.drainRequested || this.shutdownRequested) return 'draining';
+    if (this.goofish?.profileBusy?.()) return 'profile_busy';
     const check = getState(this.db, 'goofishReadiness');
     return check?.profileId === this.goofishProfileId && check.validUntil > Date.now()
       ? check.readiness : 'unknown';
@@ -1070,6 +1075,11 @@ class RemoteWorkerRuntime {
   async publishTaskCompletion(completion) {
     const { attempt, output } = completion;
     try {
+      if (output.defer) {
+        const result = await this.taskLease(attempt, 'defer');
+        setState(this.db, 'goofishTaskCompletion', null);
+        return result.attempt;
+      }
       if (output.error == null && !completion.syncing) {
         await this.taskLease(attempt, 'sync');
         completion.syncing = true;
@@ -1149,7 +1159,7 @@ class RemoteWorkerRuntime {
       } catch (error) {
         const blocked = error.stopsRun || ['auth_required', 'no_results_signed_out', 'challenge', 'access_blocked'].includes(error.collectorStopReason);
         if (blocked) this.rememberGoofishReadiness('blocked');
-        output = {
+        output = error.code === 'CHROME_PROFILE_BUSY' ? { defer: true } : {
           error: error.message || String(error),
           retryable: error.code !== 'LISTING_UNAVAILABLE',
         };
@@ -1208,13 +1218,13 @@ class RemoteWorkerRuntime {
     const executableCommands = commands;
     const commandResults = [];
     for (const command of executableCommands) {
-      if (this.drainRequested || this.shutdownRequested) break;
+      if (this.drainRequested || this.shutdownRequested || this.goofish?.profileBusy?.()) break;
       commandResults.push(await this.whileWorking(() => command.commandType === 'execute_task'
         ? this.executeTaskCommand(command)
         : this.executeCollectorCommand(command)));
     }
     if (executableCommands.length > 0) {
-      if (this.goofish && this.goofishReadiness() === 'draining') await this.taskLease();
+      if (this.goofish && ['draining', 'profile_busy'].includes(this.goofishReadiness())) await this.taskLease();
       await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
       return {
         sessionId: this.sessionId,
@@ -1244,7 +1254,7 @@ class RemoteWorkerRuntime {
       let taskResult = null;
       const { attempt } = await this.taskLease();
       if (attempt) taskResult = await this.whileWorking(() => this.runLeasedGoofish(attempt));
-      if (this.goofishReadiness() === 'draining' || (attempt && this.goofishReadiness() === 'blocked')) {
+      if (this.goofishReadiness() === 'draining' || (attempt && ['blocked', 'profile_busy'].includes(this.goofishReadiness()))) {
         await this.taskLease();
       }
       await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
