@@ -145,3 +145,97 @@ test('Goofish search explorer retries loading-only direct pages through homepage
   assert.equal(shouldRetryGoofishSearchViaHomepage({ isLoadingOnly: true, isChallenge: true }, 1), false);
   assert.equal(shouldRetryGoofishSearchViaHomepage({ isLoadingOnly: true, isChallenge: false }, 2), false);
 });
+
+test('search pages keep real results and drop the 猜你喜欢 recommendations', () => {
+  const { searchResultItemsFromDom } = require('../scripts/collect-goofish-search-explorer');
+  const found = searchResultItemsFromDom({
+    noResults: false,
+    items: [
+      { listingId: 'goofish:111111111', title: 'Pentax 67 105mm', recommended: false },
+      { listingId: 'goofish:222222222', title: '猕猴桃干', recommended: true },
+    ],
+  });
+  assert.deepEqual(found.items.map((item) => item.listingId), ['goofish:111111111']);
+  assert.equal(found.recommendedSkipped, 1);
+  assert.equal('recommended' in found.items[0], false);
+
+  const none = searchResultItemsFromDom({
+    noResults: true,
+    items: [{ listingId: 'goofish:333333333', title: '平衡车', recommended: true }],
+  });
+  assert.deepEqual(none.items, [], 'a "no items found" page yields no results');
+  assert.equal(none.noResults, true);
+  assert.deepEqual(searchResultItemsFromDom(undefined).items, []);
+});
+
+test('persistent Goofish executor reuses its profile browser and recovers after a crash', async () => {
+  const { createGoofishTaskExecutor } = require('../scripts/goofish-task-executor');
+  const contexts = [];
+  const closed = [];
+  const calls = [];
+  const worker = createGoofishTaskExecutor({
+    profile: '/worker/profile',
+    launch: async (options) => {
+      assert.equal(options.userDataDir, '/worker/profile');
+      const context = {};
+      contexts.push(context);
+      return { context, close: async () => closed.push(context) };
+    },
+    runTask: async (context, options) => {
+      calls.push([context, options.query]);
+      return { cycleSummary: { collectionStats: {
+        stopReason: options.query === 'crash' ? 'browser_crashed' : 'max_pages',
+      } } };
+    },
+  });
+
+  try {
+    await worker.run(['--query', 'Leica']);
+    await worker.run(['--query', 'Pentax']);
+    assert.equal(contexts.length, 1);
+    assert.deepEqual(calls, [[contexts[0], 'Leica'], [contexts[0], 'Pentax']]);
+    await assert.rejects(worker.run(['--query', 'crash']), /browser_crashed/);
+    assert.deepEqual(closed, [contexts[0]]);
+    await worker.run(['--query', 'Nikon']);
+    assert.equal(contexts.length, 2);
+  } finally {
+    await worker.close();
+  }
+  assert.deepEqual(closed, contexts);
+});
+
+test('the browser executor resolves listings in one kept tab and closes the extras', async () => {
+  const { createMarketplaceBrowserTaskExecutor } = require('../scripts/goofish-task-executor');
+  const makePage = (name) => ({
+    name, closed: false, isClosed() { return this.closed; }, async close() { this.closed = true; },
+    async screenshot(options) { assert.equal(options.type, 'jpeg'); return Buffer.from(`shot of ${name}`); },
+  });
+  const pages = [makePage('first')];
+  const context = {
+    pages: () => pages.filter((page) => !page.closed),
+    newPage: async () => { const page = makePage(`new-${pages.length}`); pages.push(page); return page; },
+  };
+  const used = [];
+  const worker = createMarketplaceBrowserTaskExecutor({
+    profile: '/worker/profile',
+    profileInUse: () => false,
+    launch: async () => ({ context, close: async () => {} }),
+    capture: async (_context, page, listing) => {
+      used.push(page.name);
+      if (listing.listing_id === 'popup') await context.newPage();   // a stray tab the site opened
+      return { page, detailRecord: { title: listing.listing_id, listingContent: {} } };
+    },
+  });
+  try {
+    const first = await worker.resolve({ listing_id: 'one' });
+    assert.equal(first.title, 'one');
+    assert.deepEqual(first.screenshot, { contentType: 'image/jpeg', data: Buffer.from('shot of first').toString('base64') },
+      'the page picture travels with the detail');
+    await worker.resolve({ listing_id: 'popup' });
+    await worker.resolve({ listing_id: 'two' });
+    assert.deepEqual(used, ['first', 'first', 'first'], 'every listing opens in the same tab');
+    assert.deepEqual(context.pages().map((page) => page.name), ['first'], 'the listing stays on screen; extras are closed');
+  } finally {
+    await worker.close();
+  }
+});

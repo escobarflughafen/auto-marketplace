@@ -31,6 +31,8 @@
       case 'key': return `${e.modifiers ? `${['Alt', 'Ctrl', 'Meta', 'Shift'].filter((_, i) => e.modifiers & (1 << i)).join('+')}+` : ''}${e.key}${e.submitsLogin ? ' (submits a login form)' : ''}`;
       case 'auth_state': return e.facebookLoggedIn ? 'Facebook: signed in' : 'Facebook: signed out';
       case 'operator_navigate': return `typed address → ${e.url}`;
+      case 'tab_switched': return `${{ input: 'input went to another tab', opened: 'a tab opened from the recorded one', closed: 'the recorded tab closed; back to' }[e.reason] || e.reason} → tab ${String(e.to || '').slice(0, 8)}${e.url ? `\n${e.url}` : ''}`;
+      case 'api': return e.recordError ? `${e.api}: not kept (${e.recordError})` : e.skipped ? `${e.api}: not kept (${e.skipped})` : `${e.api} · ${e.status} · ${e.ret || 'no ret'} · ${Math.round((e.bytes || 0) / 1024)} KB\n${e.file}`;
       default: { const { t, at, type, ...rest } = e; return JSON.stringify(rest); }
     }
   }
@@ -65,6 +67,7 @@
     chip(f, `started ${new Date(s.startedAt).toLocaleString([], { hour12: false })}`);
     if (s.endedAt) chip(f, `length ${time(Date.parse(s.endedAt) - Date.parse(s.startedAt)).slice(0, 5)}`);
     chip(f, `${s.pages.length} pages`);
+    if (s.apiResponses) chip(f, `${s.apiResponses} API responses`);
     for (const [type, n] of Object.entries(s.counts || {})) chip(f, `${type} ${n}`);
     for (const a of s.authChanges || []) chip(f, `${a.facebookLoggedIn ? 'signed in' : 'signed out'} after page ${a.afterPage}`, a.facebookLoggedIn ? 'done' : 'pending');
 
@@ -78,8 +81,16 @@
       const title = document.createElement('span'); title.textContent = p.title || '';
       const url = document.createElement('span'); url.className = 'url'; url.textContent = p.url;
       const files = document.createElement('span');
-      for (const [ext, label] of [['html', 'HTML'], ['json', 'text & facts']]) { const a = document.createElement('a'); a.href = fileUrl(`pages/${p.n}.${ext}`); a.target = '_blank'; a.rel = 'noopener'; a.textContent = label; files.append(a); }
+      const fileLinks = [[`pages/${p.n}.html`, 'HTML'], [`pages/${p.n}.json`, 'text & facts']];
+      if (p.fullPage) fileLinks.unshift([`pages/${p.n}-full.jpg`, 'whole page']);
+      for (const [name, label] of fileLinks) { const a = document.createElement('a'); a.href = fileUrl(name); a.target = '_blank'; a.rel = 'noopener'; a.textContent = label; files.append(a); }
       info.append(head, title, url, files);
+      if (p.apis && p.apis.length) {
+        const apis = document.createElement('span'); apis.className = 'apis';
+        apis.append(`API responses (${p.apis.length}): `);
+        for (const name of p.apis) { const a = document.createElement('a'); a.href = fileUrl(name); a.target = '_blank'; a.rel = 'noopener'; a.textContent = name.replace(/^api\/\d+-/, '').replace(/\.json$/, ''); apis.append(a); }
+        info.append(apis);
+      }
       card.append(link, info); pages.append(card);
     }
 

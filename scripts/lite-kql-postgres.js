@@ -1,3 +1,4 @@
+const { postgres: reviewPrice, listingStatsQueries } = require('./marketplace-price-review');
 const { resolveField } = require('./lite-kql-fields');
 const { parseLiteKql, looksLikeLiteKql } = require('./lite-kql-parser');
 const { planLiteKql, clampLimit } = require('./lite-kql-planner');
@@ -23,6 +24,7 @@ function createPlaceholderState() {
 
 function sqlExpressionForField(field) {
   if (field.name === 'price') return POSTGRES_LISTING_PRICE_SQL;
+  if (field.name === 'currency') return reviewPrice.currency;
   if (field.expression) return field.expression;
   if (field.column) return field.column;
   return null;
@@ -63,7 +65,7 @@ function textConditionForColumn(column, operator, value, placeholders) {
 }
 
 function textConditionForField(field, operator, value, placeholders) {
-  const columns = field.columns || [field.column].filter(Boolean);
+  const columns = field.columns || [sqlExpressionForField(field)].filter(Boolean);
   const parts = columns.map((column) => textConditionForColumn(column, operator, value, placeholders));
   if (parts.length === 1) return parts[0];
   const joiner = operator.startsWith('!') || operator === '!=' ? ' AND ' : ' OR ';
@@ -118,6 +120,16 @@ function compileCondition(node, placeholders) {
   const field = node.fieldMeta;
   const operator = node.operator;
   const expression = sqlExpressionForField(field);
+  if (field.eventRun) {
+    const values = (operator === 'in' || operator === '!in' ? node.values : node.values.slice(0, 1))
+      .map((item) => valueForField(field, item)).filter(Boolean);
+    if (!values.length) return null;
+    const negate = operator === '!=' || operator === '!in';
+    return {
+      sql: `listing_id ${negate ? 'NOT ' : ''}IN (SELECT run_events.listing_id FROM listing_events run_events WHERE run_events.workflow_run_id IN (${values.map(() => placeholders.next()).join(', ')}))`,
+      params: values,
+    };
+  }
   if (operator === 'in' || operator === '!in') {
     const values = node.values.map((item) => valueForField(field, item)).filter((item) => item !== null && item !== '');
     if (!values.length) return null;
@@ -251,7 +263,8 @@ function buildLiteListingsQuery(options = {}) {
         detail_seller_name,
         screenshot_path,
         snapshot_path,
-        ${POSTGRES_LISTING_PRICE_SQL} AS numeric_price
+        ${POSTGRES_LISTING_PRICE_SQL} AS numeric_price,
+        ${reviewPrice.currency} AS price_currency
       FROM homepage_listings
       ${where.sql}
       ${orderByFromPlan(plan, options)}
@@ -296,118 +309,14 @@ function buildLiteCountQuery(options = {}) {
   };
 }
 
-function statsQueriesFromWhere(parsedQuery, where, placeholders) {
-  const pricedRowsSql = `
-    SELECT ${POSTGRES_LISTING_PRICE_SQL} AS numeric_price
-    FROM homepage_listings
-    ${where.sql}
-  `;
-  return {
-    parsedQuery,
-    priceSummary: {
-      sql: `
-        SELECT
-          COUNT(*) AS "totalRows",
-          COUNT(numeric_price) AS "pricedCount",
-          MIN(numeric_price) AS "priceMin",
-          MAX(numeric_price) AS "priceMax",
-          AVG(numeric_price) AS "priceAverage"
-        FROM (${pricedRowsSql}) priced_rows
-      `,
-      params: where.params,
-    },
-    priceMedian: {
-      sql: `
-        WITH priced_rows AS (
-          ${pricedRowsSql}
-        ),
-        numbered AS (
-          SELECT
-            numeric_price,
-            ROW_NUMBER() OVER (ORDER BY numeric_price) AS "rowNumber",
-            COUNT(*) OVER () AS "rowCount"
-          FROM priced_rows
-          WHERE numeric_price IS NOT NULL
-        )
-        SELECT AVG(numeric_price) AS "priceMedian"
-        FROM numbered
-        WHERE "rowNumber" IN (("rowCount" + 1) / 2, ("rowCount" + 2) / 2)
-      `,
-      params: where.params,
-    },
-    statusCounts: {
-      sql: `
-        SELECT COALESCE(NULLIF(detail_status, ''), 'unknown') AS label, COUNT(*) AS count
-        FROM homepage_listings
-        ${where.sql}
-        GROUP BY label
-        ORDER BY count DESC, label ASC
-        LIMIT 12
-      `,
-      params: where.params,
-    },
-    sourceCounts: {
-      sql: `
-        SELECT COALESCE(NULLIF(source, ''), 'unknown') AS label, COUNT(*) AS count
-        FROM homepage_listings
-        ${where.sql}
-        GROUP BY label
-        ORDER BY count DESC, label ASC
-        LIMIT 12
-      `,
-      params: where.params,
-    },
-    priceHistogram(range = {}) {
-      const min = Number(range.min);
-      const max = Number(range.max);
-      const binCount = Math.max(2, Math.min(Number.parseInt(range.binCount, 10) || 6, 20));
-      const width = Number.isFinite(min) && Number.isFinite(max) && max > min
-        ? (max - min) / binCount
-        : 1;
-      const histogramPlaceholders = createPlaceholderState();
-      const histogramWhere = whereFromPlan(where.plan, where.excludeListingIds, histogramPlaceholders);
-      const maxPlaceholder = histogramPlaceholders.next();
-      const binPlaceholder = histogramPlaceholders.next();
-      const minPlaceholder = histogramPlaceholders.next();
-      const widthPlaceholder = histogramPlaceholders.next();
-      const histogramPricedRowsSql = `
-        SELECT ${POSTGRES_LISTING_PRICE_SQL} AS numeric_price
-        FROM homepage_listings
-        ${histogramWhere.sql}
-      `;
-      return {
-        sql: `
-          SELECT bucket, COUNT(*) AS count
-          FROM (
-            SELECT
-              CASE
-                WHEN numeric_price >= ${maxPlaceholder} THEN ${binPlaceholder}
-                ELSE FLOOR((numeric_price - ${minPlaceholder}) / ${widthPlaceholder})::BIGINT
-              END AS bucket
-            FROM (${histogramPricedRowsSql}) priced_rows
-            WHERE numeric_price IS NOT NULL
-          ) bucketed
-          GROUP BY bucket
-          ORDER BY bucket ASC
-        `,
-        params: [...histogramWhere.params, max, binCount - 1, min, width],
-        binCount,
-        min,
-        max,
-        width,
-      };
-    },
-  };
-}
-
 function buildLiteListingsStatsQueries(options = {}) {
   const plan = ensurePlan(options.query || '', options);
   const placeholders = createPlaceholderState();
   const where = whereFromPlan(plan, options.excludeListingIds, placeholders);
-  return statsQueriesFromWhere(
+  return listingStatsQueries(
     { mode: 'lite-kql', dialect: 'postgres', source: plan.source, plan, diagnostics: plan.diagnostics, warnings: plan.warnings },
-    { ...where, plan, excludeListingIds: options.excludeListingIds },
-    placeholders,
+    where,
+    reviewPrice,
   );
 }
 

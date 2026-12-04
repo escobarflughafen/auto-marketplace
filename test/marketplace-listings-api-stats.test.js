@@ -73,6 +73,16 @@ test('listings API result stats describe the full query result, not only the cur
     seedListing(db, 'pentax-1000', 1000, 'pending');
     seedListing(db, 'pentax-2000', 2000, 'done');
     seedListing(db, 'pentax-3000', 3000, 'done');
+    for (const [id, text] of [
+      ['goofish:1081003929491', '¥800.50 | Pentax from Goofish'],
+      ['goofish:1081003929492', '￥1,100.75 | Pentax from Goofish'],
+      ['goofish:1081003929493', 'Pentax model 67 | Ask for price'],
+    ]) {
+      upsertHomepageListing(db, {
+        listingId: id, href: 'https://www.goofish.com/item?id=' + id.split(':')[1],
+        title: 'Pentax from Goofish', text, source: 'goofish',
+      }, { source: 'goofish' });
+    }
     upsertHomepageListing(db, {
       listingId: 'leica-9000',
       href: 'https://www.facebook.com/marketplace/item/leica-9000/',
@@ -96,7 +106,7 @@ test('listings API result stats describe the full query result, not only the cur
   try {
     const response = await getJson(
       baseUrl,
-      '/api/listings?token=admin-token&q=listings%20%7C%20where%20title%20contains%20%22Pentax%22%20%7C%20sort%20by%20price%20asc&limit=1&offset=0',
+      '/api/listings?token=admin-token&q=listings%20%7C%20where%20title%20contains%20%22Pentax%22%20and%20currency%20%3D%3D%20%22CAD%22%20%7C%20sort%20by%20price%20asc&limit=1&offset=0',
     );
     assert.equal(response.status, 200);
     assert.equal(response.body.rows.length, 1);
@@ -106,7 +116,7 @@ test('listings API result stats describe the full query result, not only the cur
 
     const statsResponse = await getJson(
       baseUrl,
-      '/api/listings/stats?token=admin-token&q=listings%20%7C%20where%20title%20contains%20%22Pentax%22%20%7C%20sort%20by%20price%20asc',
+      '/api/listings/stats?token=admin-token&q=listings%20%7C%20where%20title%20contains%20%22Pentax%22%20and%20currency%20%3D%3D%20%22CAD%22%20%7C%20sort%20by%20price%20asc',
     );
     assert.equal(statsResponse.status, 200);
 
@@ -118,6 +128,20 @@ test('listings API result stats describe the full query result, not only the cur
     assert.equal(resultStats.priceMedian, 2000);
     assert.equal(resultStats.priceHistogram.reduce((sum, bin) => sum + bin.count, 0), 3);
     assert.deepEqual(resultStats.statusCounts, [['done', 2], ['pending', 1]]);
+
+    const query = encodeURIComponent('listings | where title contains "Pentax"');
+    const mixed = (await getJson(baseUrl, '/api/listings/stats?token=admin-token&q=' + query)).body.resultStats;
+    assert.equal(mixed.pricedCount, 5);
+    assert.equal(mixed.unpricedCount, 1);
+    assert.equal(mixed.priceMedian, null);
+    assert.deepEqual(mixed.priceByCurrency.map(({ currency, priceMedian, pricedCount }) => [currency, priceMedian, pricedCount]),
+      [['CAD', 2000, 3], ['CNY', 950.625, 2]]);
+
+    const drilldown = encodeURIComponent('listings | where currency == "CNY" and price >= 800.50 and price <= 1100.75');
+    const filtered = (await getJson(baseUrl, '/api/listings?token=admin-token&q=' + drilldown)).body;
+    assert.equal(filtered.total, 2);
+    assert.deepEqual(filtered.rows.map(({ numeric_price, price_currency }) => [numeric_price, price_currency]).sort((a, b) => a[0] - b[0]),
+      [[800.5, 'CNY'], [1100.75, 'CNY']]);
   } finally {
     await closeServer(server);
     fs.rmSync(tempDir, { recursive: true, force: true });

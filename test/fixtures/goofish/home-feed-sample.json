@@ -1,0 +1,114 @@
+{
+ "api": "mtop.taobao.idlehome.home.webpc.feed",
+ "v": "1.0",
+ "ret": [
+  "SUCCESS::调用成功"
+ ],
+ "data": {
+  "asyn": true,
+  "cardList": [
+   {
+    "cardType": 61801,
+    "cardData": {
+     "auctionType": "a",
+     "bizType": "bid",
+     "categoryId": 50025387,
+     "from": "2002",
+     "attributeMap": {
+      "cCatId": "126864790"
+     },
+     "city": "重庆",
+     "itemId": "900000000101",
+     "titleSummary": {
+      "text": "样例 胶片相机 机身有使用痕迹"
+     },
+     "priceInfo": {
+      "oriPrice": "0.00",
+      "preText": "¥",
+      "price": "199"
+     },
+     "hotPoint": {
+      "text": "1人想要",
+      "topTags": []
+     },
+     "mainPicInfo": {
+      "heightSize": 1708,
+      "major": true,
+      "type": 0,
+      "url": "http://img.alicdn.com/bao/uploaded/i1/sample0.jpg",
+      "widthSize": 1280
+     },
+     "fishTags": {
+      "r1": {
+       "tagList": [
+        {
+         "data": {
+          "content": "72小时内发布"
+         }
+        }
+       ]
+      }
+     },
+     "trackParams": {
+      "wantNum": "1",
+      "item_id": "900000000101"
+     }
+    }
+   },
+   {
+    "cardType": 61801,
+    "cardData": {
+     "auctionType": "b",
+     "bizType": "item",
+     "categoryId": 50025387,
+     "from": "iphone",
+     "attributeMap": {
+      "cCatId": "126854056"
+     },
+     "city": "上海",
+     "itemId": "900000000102",
+     "titleSummary": {
+      "text": "样例 旁轴相机 镜头干净"
+     },
+     "priceInfo": {
+      "oriPrice": "0.00",
+      "preText": "¥",
+      "price": "880"
+     },
+     "hotPoint": {
+      "text": "12人想要",
+      "topTags": []
+     },
+     "mainPicInfo": {
+      "heightSize": 1708,
+      "major": true,
+      "type": 0,
+      "url": "http://img.alicdn.com/bao/uploaded/i1/sample1.jpg",
+      "widthSize": 1280
+     },
+     "fishTags": {
+      "r1": {
+       "tagList": [
+        {
+         "data": {
+          "content": "72小时内发布"
+         }
+        }
+       ]
+      }
+     },
+     "trackParams": {
+      "wantNum": "12",
+      "item_id": "900000000102"
+     }
+    }
+   },
+   {
+    "cardType": 999,
+    "cardData": {
+     "title": "not an item"
+    }
+   }
+  ]
+ }
+}

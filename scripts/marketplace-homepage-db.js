@@ -1772,7 +1772,7 @@ function markHomepageListingProcessed(db, listingId, detailRecord) {
     String(listingContent.price || '').trim(),
     String(listingContent.location || '').trim(),
     String(listingContent.condition || '').trim(),
-    String(listingContent.listedAgo || '').trim(),
+    String(listingContent.listedAgo || listingContent.listedAt || '').trim(), // exact ISO time when the site gives one
     String(listingContent.sellerName || '').trim(),
     detailJson,
     String(detailRecord.screenshotPath || '').trim(),
@@ -1959,7 +1959,7 @@ function markHomepageListingInactive(db, listingId, status, detailRecord, reason
     String(listingContent.price || '').trim(),
     String(listingContent.location || '').trim(),
     String(listingContent.condition || '').trim(),
-    String(listingContent.listedAgo || '').trim(),
+    String(listingContent.listedAgo || listingContent.listedAt || '').trim(), // exact ISO time when the site gives one
     String(listingContent.sellerName || '').trim(),
     detailJson,
     String(detailRecord.screenshotPath || '').trim(),
@@ -4862,6 +4862,105 @@ function listWorkerListingEvents(db, workerId, options = {}) {
   `).all(...params).map(normalizeListingEventRow);
 }
 
+// Listings touched by one collect run (a worker run or a Live browser session), one row
+// per listing with what happened to it in that run: its event types, when, where it was
+// seen, and the listing as stored now.
+function listRunListings(db, runId, options = {}) {
+  const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(options.limit, 1000)) : 300;
+  const id = String(runId || '').trim();
+  if (!id) return [];
+  // The run's events are read through the run index first (INDEXED BY: on a large table
+  // the planner otherwise scans every event, seconds that block the server), then grouped.
+  return db.prepare(`
+    WITH run AS MATERIALIZED (
+      SELECT listing_id, event_type, event_at, json_extract(content_json, '$.origin') AS origin
+      FROM listing_events INDEXED BY idx_listing_events_workflow_time
+      WHERE workflow_run_id = ?
+    )
+    SELECT
+      r.listing_id,
+      MIN(r.event_at) AS first_event_at,
+      MAX(r.event_at) AS last_event_at,
+      COUNT(*) AS event_count,
+      GROUP_CONCAT(DISTINCT r.event_type) AS event_types,
+      (SELECT x.event_type FROM run x WHERE x.listing_id = r.listing_id ORDER BY x.event_at DESC LIMIT 1) AS last_event_type,
+      (SELECT x.origin FROM run x WHERE x.listing_id = r.listing_id AND x.origin IS NOT NULL AND x.origin != '' ORDER BY x.event_at DESC LIMIT 1) AS origin,
+      h.href,
+      h.source,
+      h.source_keyword,
+      h.card_title,
+      h.card_text,
+      h.detail_title,
+      h.detail_price,
+      h.detail_location,
+      h.detail_seller_name,
+      h.detail_status
+    FROM run r
+    LEFT JOIN homepage_listings h ON h.listing_id = r.listing_id
+    GROUP BY r.listing_id
+    ORDER BY last_event_at DESC
+    LIMIT ?
+  `).all(id, limit).map((row) => ({
+    ...row,
+    event_types: String(row.event_types || '').split(',').filter(Boolean),
+  }));
+}
+
+// One collect run's events, newest first, each with the listing it is about (the Live
+// browser's events feed). Cards stored by one collect share one event_at, so a reader can
+// group them back into that collect.
+function listRunEvents(db, runId, options = {}) {
+  const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(options.limit, 1000)) : 300;
+  const id = String(runId || '').trim();
+  if (!id) return [];
+  return db.prepare(`
+    SELECT
+      e.event_id,
+      e.event_at,
+      e.event_type,
+      e.status,
+      e.error,
+      e.listing_id,
+      e.source_url,
+      json_extract(e.content_json, '$.origin') AS origin,
+      json_extract(e.content_json, '$.rank') AS rank,
+      COALESCE(json_extract(e.content_json, '$.pageUrl'), json_extract(e.content_json, '$.capture.pageUrl')) AS page_url,
+      h.href,
+      h.source,
+      h.card_title,
+      h.card_text,
+      h.detail_title,
+      h.detail_price,
+      h.detail_status
+    FROM listing_events e INDEXED BY idx_listing_events_workflow_time
+    LEFT JOIN homepage_listings h ON h.listing_id = e.listing_id
+    WHERE e.workflow_run_id = ?
+    ORDER BY e.event_at DESC, e.rowid DESC
+    LIMIT ?
+  `).all(id, limit);
+}
+
+// Recent collect runs whose id starts with `prefix` (e.g. one Live browser's sessions).
+function listListingEventRuns(db, options = {}) {
+  const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(options.limit, 100)) : 20;
+  const prefix = String(options.prefix || '');
+  // a range over the run index (ids starting with the prefix, taken literally), not LIKE,
+  // which would read every event
+  return db.prepare(`
+    SELECT
+      workflow_run_id AS run_id,
+      MIN(event_at) AS started_at,
+      MAX(event_at) AS last_event_at,
+      COUNT(DISTINCT listing_id) AS listings,
+      COUNT(*) AS events
+    FROM listing_events INDEXED BY idx_listing_events_workflow_time
+    WHERE workflow_run_id > '' AND workflow_run_id >= ? AND workflow_run_id < ?
+    GROUP BY workflow_run_id
+    ORDER BY last_event_at DESC
+    LIMIT ?
+  `).all(prefix, `${prefix}\uffff`, limit);
+}
+
 function listWorkerAuditEvents(db, workerId, options = {}) {
   const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(options.limit, 200)) : 50;
   const category = normalizeKeyword(options.category || 'all').toLowerCase();
@@ -5510,6 +5609,9 @@ module.exports = {
   deleteSavedQuery,
   resolveWorkerEventIdsForRun,
   listWorkerListingEvents,
+  listRunListings,
+  listRunEvents,
+  listListingEventRuns,
   listWorkerAuditEvents,
   getWorkerListingEventStats,
   getWorkerAuditEventStats,

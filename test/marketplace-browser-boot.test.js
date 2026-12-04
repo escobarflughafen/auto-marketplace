@@ -109,7 +109,7 @@ test('launchWorkerBrowser creates the profile and applies shared launch options'
   const userDataDir = tempProfile();
   const browser = await launchWorkerBrowser(
     { userDataDir, browserMode: 'headed', locale: 'zh-CN' },
-    { chromium, startDisplay, env: { AUTO_BROWSER_CHROMIUM_ARGS: '--lang=zh-CN' }, exists: () => true },
+    { chromium, startDisplay, env: { AUTO_BROWSER_CHROMIUM_ARGS: '--lang=zh-CN --proxy-server=http://10.0.0.9:3128' }, exists: () => true },
   );
 
   assert.ok(fs.existsSync(userDataDir));
@@ -121,6 +121,12 @@ test('launchWorkerBrowser creates the profile and applies shared launch options'
   assert.deepEqual(launchOptions.viewport, { width: 1440, height: 1200 });
   assert.ok(launchOptions.args.includes('--lang=zh-CN'));
   assert.ok(launchOptions.args.includes('--disable-blink-features=AutomationControlled'));
+  // internet only: one proxy, the egress guard's, with no loopback bypass
+  const proxies = launchOptions.args.filter((arg) => arg.startsWith('--proxy-server='));
+  assert.equal(proxies.length, 1, 'a proxy from the environment cannot replace the guard');
+  assert.match(proxies[0], /^--proxy-server=http:\/\/127\.0\.0\.1:\d+$/);
+  assert.ok(launchOptions.args.includes('--proxy-bypass-list=<-loopback>'));
+  assert.ok(launchOptions.args.includes('--disable-quic'));
   assert.equal(launchOptions.userAgent, DEFAULT_USER_AGENT);
   assert.equal(launchOptions.channel, 'chrome');
   assert.equal(state.started.browserMode, 'headed');
@@ -133,6 +139,8 @@ test('launchWorkerBrowser creates the profile and applies shared launch options'
     browserChannel: 'chrome',
     browserVersion: '145.0.7632.6',
     userAgent: launchOptions.userAgent,
+    egressGuard: 'on',
+    egressStats: { allowed: 0, blocked: 0 },
     userAgentMode: 'normal-chrome',
   });
 

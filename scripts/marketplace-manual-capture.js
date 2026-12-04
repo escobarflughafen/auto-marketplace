@@ -1,59 +1,45 @@
 'use strict';
 
 // Collect the page a person is looking at in the Live browser view, using the same
-// readers and DB writes as the workers:
-//   - homepage feed  -> listing cards upserted with source 'homepage'
-//   - search results -> listing cards upserted with source 'search' + the search words
-//   - listing detail -> listing upserted, then its details stored as a resolved listing
-//                       (or sold / pending sale), with a screenshot
-// The page is never navigated: what is collected is exactly what is on screen (detail
-// pages may have "See more" expanded first, as the resolver does).
+// readers, DB writes and listing events as the workers. Which site the page is on, and
+// how its listings are read, is the site adapter's business (marketplace-sites.js); this
+// module stores what the adapter returns and records it as events:
+//   - feed / search results -> listing cards upserted with the adapter's source (and the
+//                              search words); a listing_observed event per card
+//   - listing detail        -> listing upserted, then its details stored as a resolved
+//                              listing (or sold / pending sale), with a screenshot; a
+//                              detail_capture_succeeded / _bypassed or listing_unavailable
+//                              event, plus content_changed when it differs from last time.
+//                              Cards the detail page lists (Goofish 为你推荐) are stored
+//                              as observed listings too.
+// The events carry the Live browser session's run id (options.runId) with worker type
+// 'operator', so a session's collected listings are one query away
+// (listings | where collected_in == "<run id>").
+//
+// Facebook pages are never navigated: what is collected is exactly what is on screen
+// ("See more" may be expanded first). Goofish keeps its data in the API responses the
+// page loads: the Live view taps them as the tab loads them (options.tapped), so the
+// collect reads what was already loaded, every feed page scrolled so far included. Only
+// when the needed response is missing does the adapter reload the page on screen once.
 
 const fs = require('node:fs');
 const path = require('node:path');
 
 const {
-  canonicalizeListingUrl,
-  extractListingId,
+  appendListingEvent,
   getHomepageListing,
-  markHomepageListingInactive,
-  markHomepageListingProcessed,
+  getLatestListingEvent,
+  markHomepageListingFailed,
+  runTransaction,
   upsertHomepageListingWithStatus,
   upsertListingSearchKeyword,
 } = require('./marketplace-homepage-db');
-const {
-  cleanText,
-  detectListingUnavailablePage,
-  expandMarketplaceListingDetails,
-  extractListingContent,
-  readListingDetailPanelText,
-  readListingTitle,
-} = require('./marketplace-utils');
+const { INACTIVE_STATUSES, classifyListingUrl, siteById, storeListingDetail } = require('./marketplace-sites');
+const { buildDetailEventContent, buildObservedEventContent, contentHashForDetailEvent } = require('./marketplace-listing-events');
 
-const FACEBOOK_HOST = /(^|\.)facebook\.com$/i;
-
-// Works out what kind of Marketplace page a URL is. Pure, so it is easy to test.
+// Kept under its old name for the live view and recorder.
 function classifyMarketplaceUrl(rawUrl) {
-  let url;
-  try { url = new URL(String(rawUrl || '')); } catch { return { type: 'other', reason: 'not a URL' }; }
-  if (!FACEBOOK_HOST.test(url.hostname)) return { type: 'other', reason: 'not Facebook' };
-  const parts = url.pathname.split('/').filter(Boolean);
-  if (parts[0] !== 'marketplace') return { type: 'other', reason: 'not Marketplace' };
-  if (parts[1] === 'item' && /^\d+$/.test(parts[2] || '')) {
-    return { type: 'detail', listingId: parts[2], href: `https://www.facebook.com/marketplace/item/${parts[2]}/` };
-  }
-  const searchIndex = parts.indexOf('search');
-  const query = (url.searchParams.get('query') || '').trim();
-  if (searchIndex >= 1 && searchIndex <= 2) {
-    if (!query) return { type: 'other', reason: 'search page without search words' };
-    return { type: 'search', query, area: searchIndex === 2 ? parts[1] : '' };
-  }
-  // /marketplace/, /marketplace/<area>/, /marketplace/category/<x>, /marketplace/<area>/<category>
-  const reserved = new Set(['you', 'inbox', 'notifications', 'create', 'selling', 'buying', 'saved', 'profile']);
-  if (parts.length <= 3 && !reserved.has(parts[1] || '')) {
-    return { type: 'homepage', area: parts[1] && parts[1] !== 'category' ? parts[1] : '', category: parts.length === 3 || parts[1] === 'category' ? parts[parts.length - 1] : '' };
-  }
-  return { type: 'other', reason: 'Marketplace page that holds no listings' };
+  return classifyListingUrl(rawUrl);
 }
 
 function summarizeOutcomes(results) {
@@ -62,88 +48,171 @@ function summarizeOutcomes(results) {
   return counts;
 }
 
-async function captureCards(page, db, kind) {
-  let items;
-  if (kind.type === 'search') {
-    const { readSearchResultItems, pickSearchCardTitle } = require('./collect-marketplace-search-explorer');
-    items = (await readSearchResultItems(page)).map((item) => ({
-      listingId: item.listingId,
-      href: canonicalizeListingUrl(item.href),
-      title: cleanText(pickSearchCardTitle(item.lines || [])),
-      text: cleanText(item.text),
-      photos: item.photos || [],
-    }));
-  } else {
-    const { readHomepageItems } = require('./collect-marketplace-homepage');
-    items = (await readHomepageItems(page)).map((item) => ({ ...item, href: canonicalizeListingUrl(item.href) }));
-  }
-  const seenAt = new Date().toISOString();
-  const results = items.map((item, rank) => {
-    const listing = { ...item, listingId: item.listingId || extractListingId(item.href), rank };
-    const result = kind.type === 'search'
-      ? upsertHomepageListingWithStatus(db, listing, { seenAt, source: 'search', sourceKeyword: kind.query })
-      : upsertHomepageListingWithStatus(db, listing, { seenAt, source: 'homepage' });
-    if (kind.type === 'search') upsertListingSearchKeyword(db, result.row.listing_id, kind.query, { seenAt });
-    return result;
-  });
-  return { cards: items.length, outcomes: summarizeOutcomes(results), listingIds: results.map((r) => r.row.listing_id) };
+function operatorError(error) {
+  return Object.assign(new Error(error.message), { status: 409, code: error.code });
 }
 
-async function captureDetail(page, db, kind, options) {
-  const pageText = cleanText(await page.locator('body').innerText().catch(() => ''));
+// Who collected: the person at a Live browser, in one session (run).
+function eventBase(ctx) {
+  return { workflowRunId: ctx.runId || '', workerId: ctx.workerId || 'live-view' };
+}
+function captureInfo(ctx) {
+  return { by: 'operator', from: 'live_view', workerType: 'operator', strategy: 'live_view', browserId: ctx.browserId || '', pageUrl: ctx.pageUrl };
+}
+
+function storeCards(db, cards, ctx, defaults) {
+  const seenAt = new Date().toISOString();
+  return cards.map((card, rank) => {
+    const sourceKeyword = card.sourceKeyword ?? defaults.sourceKeyword ?? '';
+    const result = upsertHomepageListingWithStatus(db, { ...card, rank }, { seenAt, source: card.source || defaults.source, sourceKeyword });
+    if (sourceKeyword) upsertListingSearchKeyword(db, result.row.listing_id, sourceKeyword, { seenAt });
+    appendListingEvent(db, {
+      ...eventBase(ctx),
+      listingId: result.row.listing_id,
+      eventType: 'listing_observed',
+      eventAt: seenAt,
+      sourceUrl: result.row.href,
+      status: result.outcome || '',
+      content: buildObservedEventContent(result.row, {
+        outcome: result.outcome || '',
+        rank,
+        site: ctx.site,
+        origin: card.origin || defaults.origin || '',
+        pageUrl: ctx.pageUrl,
+        capture: captureInfo(ctx),
+      }),
+    });
+    return result;
+  });
+}
+
+async function captureCards(site, page, db, kind, ctx) {
+  let collected;
+  try {
+    collected = await site.collectCardsOnScreen(page, kind, { tapped: ctx.tapped });
+  } catch (error) {
+    if (error.code) throw operatorError(error);
+    throw error;
+  }
+  const { cards, source, sourceKeyword } = collected;
+  const origin = `${site.id}_${kind.type}`;
+  const results = runTransaction(db, () => storeCards(db, cards, ctx, { source, sourceKeyword, origin }));
+  return {
+    cards: cards.length,
+    outcomes: summarizeOutcomes(results),
+    listingIds: results.map((r) => r.row.listing_id),
+    reloaded: Boolean(collected.reloaded),
+    ...(collected.feedPages ? { feedPages: collected.feedPages } : {}),
+  };
+}
+
+function recordDetailEvents(db, listingId, record, ctx) {
+  const listing = getHomepageListing(db, listingId) || { listing_id: listingId };
+  const content = { ...buildDetailEventContent(listing, record, ctx.workerId), capture: captureInfo(ctx) };
+  const contentHash = contentHashForDetailEvent(content);
+  const status = record.listingContent?.availabilityStatus || '';
+  const inactive = INACTIVE_STATUSES.has(status);
+  const previous = getLatestListingEvent(db, listingId, { eventType: 'detail_capture_succeeded' });
+  const base = { ...eventBase(ctx), listingId, sourceUrl: listing.href || '', screenshotPath: record.screenshotPath, snapshotPath: record.snapshotPath || '' };
+  appendListingEvent(db, {
+    ...base,
+    eventType: inactive ? 'detail_capture_bypassed' : 'detail_capture_succeeded',
+    status: inactive ? status : 'done',
+    content,
+    contentHash,
+    error: inactive ? record.listingContent?.availabilityReason || status : '',
+  });
+  if (!inactive && previous && previous.content_hash && previous.content_hash !== contentHash) {
+    appendListingEvent(db, {
+      ...base,
+      eventType: 'content_changed',
+      status: 'changed',
+      content: {
+        previousContentHash: previous.content_hash,
+        nextContentHash: contentHash,
+        detail: content.detail,
+        comparable: content.comparable,
+        availability: content.availability,
+        capture: content.capture,
+      },
+      contentHash,
+    });
+  }
+}
+
+async function captureDetail(site, page, db, kind, options, ctx) {
   const existing = getHomepageListing(db, kind.listingId);
   if (!existing) {
-    upsertHomepageListingWithStatus(db, { listingId: kind.listingId, href: kind.href, title: '', text: '' }, { source: 'manual' });
+    upsertHomepageListingWithStatus(db, { listingId: kind.listingId, href: kind.href, title: '', text: '' }, { source: site.manualSource });
   }
-  const unavailable = await detectListingUnavailablePage(page, pageText);
-  await expandMarketplaceListingDetails(page, { logger: () => {} }).catch(() => {});
-  let listingContent;
+  let collected;
   try {
-    const panel = await readListingDetailPanelText(page);
-    listingContent = extractListingContent(panel.text, panel.title || '');
-    listingContent.extractionSource = 'listing_detail_panel';
-  } catch {
-    listingContent = extractListingContent(pageText, '');
-    listingContent.extractionSource = 'body_text_fallback';
+    collected = await site.collectDetailOnScreen(page, kind, { captureDir: options.captureDir, fallbackTitle: existing?.card_title || '', tapped: ctx.tapped });
+  } catch (error) {
+    if (error.code === 'LISTING_UNAVAILABLE') {
+      runTransaction(db, () => {
+        markHomepageListingFailed(db, kind.listingId, error.message);
+        appendListingEvent(db, {
+          ...eventBase(ctx),
+          listingId: kind.listingId,
+          eventType: 'listing_unavailable',
+          sourceUrl: kind.href,
+          status: 'error',
+          content: { listingId: kind.listingId, href: kind.href, reason: error.reason || '', unavailable: error.unavailable || null, site: ctx.site, capture: captureInfo(ctx) },
+          error: error.message,
+        });
+      });
+      return { listingId: kind.listingId, status: 'unavailable', unavailable: error.reason || true };
+    }
+    if (error.code) throw operatorError(error);
+    throw error;
   }
-  const title = await readListingTitle(page, listingContent.rawText || pageText, listingContent.title || existing?.card_title || '');
-  fs.mkdirSync(options.captureDir, { recursive: true });
-  const screenshotPath = path.join(options.captureDir, `${kind.listingId}-${Date.now()}.jpg`);
-  await page.screenshot({ path: screenshotPath, type: 'jpeg', quality: 70 }).catch(() => {});
-  const detailRecord = {
-    title,
-    listingContent,
-    thumbnails: [],
-    screenshotPath: fs.existsSync(screenshotPath) ? path.relative(options.rootDir, screenshotPath) : '',
-    snapshotPath: '',
+  const { detailRecord } = collected;
+  const relative = (file) => (file && fs.existsSync(file) ? path.relative(options.rootDir, file) : '');
+  const record = {
+    ...detailRecord,
+    screenshotPath: relative(detailRecord.screenshotPath),
+    detailJsonPath: relative(detailRecord.detailJsonPath),
     capturedBy: 'operator',
     capturedFrom: 'live_view',
   };
-  const status = unavailable ? 'unavailable' : listingContent.availabilityStatus || 'available';
-  let row;
-  if (['sold', 'pending_sale'].includes(status)) row = markHomepageListingInactive(db, kind.listingId, status, detailRecord, listingContent.availabilityReason || status);
-  else row = markHomepageListingProcessed(db, kind.listingId, detailRecord);
+  const content = record.listingContent || {};
+  const related = collected.cards || [];
+  const { row, relatedResults } = runTransaction(db, () => {
+    const stored = storeListingDetail(db, kind.listingId, record);
+    recordDetailEvents(db, kind.listingId, record, ctx);
+    return { row: stored, relatedResults: storeCards(db, related, ctx, { source: site.manualSource, sourceKeyword: '' }) };
+  });
   return {
     listingId: kind.listingId,
-    status: row?.detail_status || status,
-    title: row?.detail_title || title,
-    price: row?.detail_price || listingContent.price || '',
-    location: row?.detail_location || listingContent.location || '',
-    unavailable: unavailable ? unavailable.reason || true : false,
-    screenshotPath: detailRecord.screenshotPath,
+    status: row?.detail_status || content.availabilityStatus || 'available',
+    title: row?.detail_title || record.title,
+    price: row?.detail_price || content.price || '',
+    location: row?.detail_location || content.location || '',
+    photos: (content.photos || []).length,
+    unavailable: collected.unavailable || false,
+    screenshotPath: record.screenshotPath,
+    ...(related.length ? { relatedCards: related.length, relatedOutcomes: summarizeOutcomes(relatedResults) } : {}),
+    reloaded: Boolean(collected.reloaded),
   };
 }
 
 // page: a Playwright Page for the tab on screen. db: the server's SQLite handle.
+// options: { rootDir, captureDir, runId, workerId, browserId, tapped } (run/worker/browser
+// name the Live browser session the events belong to; tapped: API responses the tab
+// already loaded).
 async function captureMarketplacePage(page, db, options = {}) {
-  const kind = classifyMarketplaceUrl(page.url());
+  const kind = classifyListingUrl(page.url());
   const startedAt = Date.now();
-  const base = { url: page.url(), type: kind.type, query: kind.query || '', area: kind.area || '' };
+  const base = { url: page.url(), site: kind.site || '', type: kind.type, query: kind.query || '', area: kind.area || '', runId: options.runId || '' };
   if (kind.type === 'other') return { ...base, stored: false, reason: kind.reason };
+  const site = siteById(kind.site);
   const rootDir = options.rootDir || process.cwd();
+  const captureDir = options.captureDir || path.join(rootDir, 'artifacts', 'manual-captures');
+  const ctx = { runId: options.runId || '', workerId: options.workerId || 'live-view', browserId: options.browserId || '', site: site.id, pageUrl: page.url(), tapped: options.tapped || [] };
   const result = kind.type === 'detail'
-    ? await captureDetail(page, db, kind, { rootDir, captureDir: options.captureDir || path.join(rootDir, 'artifacts', 'manual-captures') })
-    : await captureCards(page, db, kind);
+    ? await captureDetail(site, page, db, kind, { rootDir, captureDir }, ctx)
+    : await captureCards(site, page, db, kind, ctx);
   return { ...base, stored: true, ms: Date.now() - startedAt, ...result };
 }
 

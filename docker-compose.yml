@@ -2,6 +2,8 @@ services:
   auto-browser:
     build: .
     container_name: auto-browser
+    # Fixed so Chrome's profile locks and browser profile IDs survive a container recreate
+    hostname: auto-browser
     init: true
     restart: unless-stopped
     shm_size: "1gb"
@@ -16,6 +18,7 @@ services:
       MARKETPLACE_LISTING_READ_POSTGRES_URL: ${MARKETPLACE_LISTING_READ_POSTGRES_URL:-}
       MARKETPLACE_POSTGRES_URL: ${MARKETPLACE_POSTGRES_URL:-}
       MARKETPLACE_DB_DIALECT: ${MARKETPLACE_DB_DIALECT:-}
+      MARKETPLACE_LIVE_VIEW: ${MARKETPLACE_LIVE_VIEW:-}
     ports:
       - "21435:21435"
     volumes:
@@ -27,6 +30,8 @@ services:
   auto-browser-staging:
     build: .
     container_name: auto-browser-staging
+    # Fixed so Chrome's profile locks and browser profile IDs survive a container recreate
+    hostname: auto-browser-staging
     init: true
     restart: unless-stopped
     shm_size: "1gb"
@@ -41,6 +46,8 @@ services:
       MARKETPLACE_LISTING_READ_POSTGRES_URL: ${MARKETPLACE_STAGING_LISTING_READ_POSTGRES_URL:-}
       MARKETPLACE_POSTGRES_URL: ${MARKETPLACE_STAGING_POSTGRES_URL:-}
       MARKETPLACE_DB_DIALECT: ${MARKETPLACE_STAGING_DB_DIALECT:-}
+      # Live browser view (watch/drive worker browsers from the dashboard): on for staging
+      MARKETPLACE_LIVE_VIEW: ${MARKETPLACE_STAGING_LIVE_VIEW:-1}
     ports:
       - "21436:21435"
     volumes:

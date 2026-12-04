@@ -89,7 +89,7 @@ test('buildPostgresLiteListingsQuery compiles PostgreSQL placeholders and price 
   });
 
   assert.match(query.sql, /FROM homepage_listings/);
-  assert.ok(query.sql.includes("REPLACE(REPLACE(REPLACE(detail_price, 'CA$'"));
+  assert.match(query.sql, /AS price_currency/);
   assert.match(query.sql, /ESCAPE E'\\\\'/);
   assert.match(query.sql, /LIMIT \$6 OFFSET \$7/);
   assert.doesNotMatch(query.sql, /LIMIT \? OFFSET \?/);
@@ -110,17 +110,13 @@ test('buildPostgresLiteCountQuery compiles count query with dollar parameters', 
   assert.deepEqual(query.params, ['pending', '%leica%', '%leica%']);
 });
 
-test('buildPostgresLiteListingsStatsQueries compiles histogram with PostgreSQL floor casts', () => {
+test('buildPostgresLiteListingsStatsQueries groups native prices by currency in PostgreSQL', () => {
   const stats = buildPostgresLiteListingsStatsQueries({
     query: 'listings | where title contains "pentax" and price >= 2000',
     excludeListingIds: ['queued-a'],
   });
-  const histogram = stats.priceHistogram({ min: 2000, max: 5000, binCount: 6 });
-
-  assert.ok(stats.priceSummary.sql.includes("REPLACE(REPLACE(REPLACE(detail_price, 'CA$'"));
-  assert.match(stats.priceSummary.sql, /COUNT\(\*\) AS \"totalRows\"/);
-  assert.match(histogram.sql, /FLOOR\(\(numeric_price - \$7\) \/ \$8\)::BIGINT/);
-  assert.doesNotMatch(histogram.sql, /CAST\(/);
-  assert.doesNotMatch(histogram.sql, /LIMIT \?/);
-  assert.deepEqual(histogram.params, [2000, '%pentax%', '%pentax%', 'queued-a', 5000, 5, 2000, 500]);
+  assert.match(stats.priceCounts.sql, /GROUP BY amount, currency/);
+  assert.match(stats.priceCounts.sql, /AS DOUBLE PRECISION/);
+  assert.doesNotMatch(stats.priceCounts.sql, /LIMIT \?/);
+  assert.deepEqual(stats.priceCounts.params, [2000, '%pentax%', '%pentax%', 'queued-a']);
 });

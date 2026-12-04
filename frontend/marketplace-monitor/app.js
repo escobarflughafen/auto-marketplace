@@ -1,13 +1,15 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { createListingsViewer } from './listings-viewer.js?v=query-price-buckets-20260612';
+import { bindTaskQueue } from './task-queue.js?v=listing-photos-1-20261204';
+import { createListingsViewer } from './listings-viewer.js?v=listing-photos-1-20261204';
 import {
   listingDisplayTitle,
   listingHasFetchedDetail,
   listingResolverStatusText,
   listingResolveActionLabel,
   listingResolveMode,
+  listingSiteLink,
   mergeResolverStatuses,
-} from './listing-components.js?v=resolver-status-20260528';
+} from './listing-components.js?v=listing-site-link-20261204';
 
 const WORKFLOW_DRAFTS_STORAGE_KEY = 'marketplace-monitor-workflow-drafts';
 const WORKFLOW_SELECTION_STORAGE_KEY = 'marketplace-monitor-selected-workflow';
@@ -32,7 +34,8 @@ const ROUTES = {
   '/history': { panel: 'historyPanel', historyView: 'purchaseHistoryView' },
   '/history/recommendations': { panel: 'historyPanel', historyView: 'recommendationsView' },
   '/review': { panel: 'reviewPanel' },
-  '/workers': { panel: 'opsPanel' },
+  '/tasks': { panel: 'opsPanel' },
+  '/workers': { panel: 'workersPanel' },
   '/settings': { panel: 'settingsPanel' },
   '/live': { panel: 'livePanel' },
 };
@@ -356,6 +359,12 @@ async function fetchJson(url, options) {
   }
   return payload;
 }
+
+const taskQueue = bindTaskQueue({
+  root: document.getElementById('taskQueue'),
+  fetchJson,
+  Tabulator,
+});
 
 function parseMoney(value) {
   const number = Number.parseFloat(String(value ?? '').replace(/[$,\s]/g, ''));
@@ -2098,6 +2107,11 @@ async function resolveListingItem(item) {
     if (els.recommendationsMeta) {
       els.recommendationsMeta.textContent = `${label} started for ${payload.listingCount || 1} listing(s)`;
     }
+    const taskId = payload.task?.task?.taskId || '';
+    if (taskId) {
+      watchRecommendationTask(item, taskId);
+      window.marketplaceFollowListingInLive?.(item.listing_id);
+    }
     const processId = payload.process?.id || payload.process?.run_id || '';
     if (processId) {
       const nextItem = {
@@ -2163,6 +2177,43 @@ async function refreshRecommendationAfterResolution(item, process = null) {
   if (!isMatchMode()) {
     store.recommendationsTable?.replaceData?.('/api/purchase-history-match-queue').catch?.(() => {});
   }
+}
+
+// Ask the Live tab (same origin, so it sees localStorage) to show the page where a
+// worker opens this listing. The worker leaves it on screen afterwards, so Live can
+// still jump to it when you look later; the request lapses after 15 minutes.
+const LIVE_FOLLOW_KEY = 'marketplaceLiveFollow';
+window.marketplaceFollowListingInLive = (listingId) => {
+  try { localStorage.setItem(LIVE_FOLLOW_KEY, JSON.stringify({ listingId: String(listingId), at: Date.now() })); } catch (_error) {}
+};
+
+// A single-listing resolve is a queued task: refresh the item once it is done.
+function watchRecommendationTask(item, taskId) {
+  const key = recommendationMatchKey(item);
+  if (!key || !taskId) return;
+  const existing = store.recommendationResolutionTimers.get(key);
+  if (existing) clearTimeout(existing);
+  const startedAt = Date.now();
+  let failures = 0;
+  const poll = async () => {
+    try {
+      const { task } = await fetchJson(`/api/tasks/${encodeURIComponent(taskId)}`);
+      failures = 0;
+      if (['succeeded', 'failed', 'cancelled'].includes(task?.status)) {
+        store.recommendationResolutionTimers.delete(key);
+        await refreshRecommendationAfterResolution(item);
+        return;
+      }
+    } catch (_error) {
+      failures += 1;
+    }
+    if (failures >= 5 || Date.now() - startedAt > 60 * 60_000) {
+      store.recommendationResolutionTimers.delete(key);
+      return;
+    }
+    store.recommendationResolutionTimers.set(key, setTimeout(poll, document.hidden ? 8000 : 1000));
+  };
+  store.recommendationResolutionTimers.set(key, setTimeout(poll, 1000));
 }
 
 function watchRecommendationResolution(item, processId) {
@@ -2362,7 +2413,7 @@ function openRecommendationDetail(item) {
     item.listing_id ? `<button type="button" class="secondary recommendation-detail-resolve-button" data-listing-id="${html(item.listing_id)}">${html(listingResolveActionLabel(item))}</button>` : '',
     '<button type="button" class="secondary recommendation-detail-save-button">Save</button>',
     '<button type="button" class="secondary recommendation-detail-dismiss-button">Dismiss</button>',
-    item.href ? `<a class="button-link" href="${html(item.href)}" target="_blank" rel="noreferrer">Facebook</a>` : '',
+    listingSiteLink(item.href, html),
     snapshotUrl ? `<a class="button-link" href="${html(snapshotUrl)}" target="_blank" rel="noreferrer">Snapshot</a>` : '',
     screenshotUrl ? `<a class="button-link" href="${html(screenshotUrl)}" target="_blank" rel="noreferrer">Screenshot</a>` : '',
   ].filter(Boolean).join('');
@@ -2955,7 +3006,7 @@ function isPanelActive(panelId) {
 
 function workflowsPollDelayMs() {
   if (document.hidden) return WORKFLOW_HIDDEN_POLL_MS;
-  return isPanelActive('opsPanel') ? WORKFLOW_ACTIVE_POLL_MS : WORKFLOW_IDLE_POLL_MS;
+  return isPanelActive('opsPanel') || isPanelActive('workersPanel') ? WORKFLOW_ACTIVE_POLL_MS : WORKFLOW_IDLE_POLL_MS;
 }
 
 function summaryPollDelayMs() {
@@ -3038,7 +3089,7 @@ function hasExecutionTargetChoice(workflow) {
 
 function remoteWorkerSupportsTaskProtocol(worker = {}) {
   const capabilities = worker.capabilities && typeof worker.capabilities === 'object' ? worker.capabilities : {};
-  return capabilities.commands === true
+  return capabilities.commands === true && capabilities.leasedFacebookResolve !== true
     && (capabilities.apiVersion === 'v2' || capabilities.taskEnvelope === true || capabilities.localOutbox === true);
 }
 
@@ -3070,7 +3121,9 @@ function selectedWorkflowExecutionTarget(workflow = selectedWorkflow()) {
   if (!hasExecutionTargetChoice(workflow)) return 'local';
   const saved = String(store.workflowExecutionTargets?.[workflow.id] || '').trim();
   if (saved === 'local' || saved === 'remote') return saved;
-  return assignableRemoteWorkers().length > 0 ? 'remote' : 'local';
+  // Remote unless you chose otherwise: a busy remote worker must not quietly turn the next
+  // click into a same-server (deprecated) run.
+  return 'remote';
 }
 
 function setWorkflowExecutionTarget(workflowId, target) {
@@ -3115,7 +3168,8 @@ function workerSourceLabel(value) {
   return value === 'facebook' ? 'Facebook'
     : value === 'ebay' ? 'eBay'
       : value === 'internal' ? 'Internal'
-        : value || 'Source';
+        : value === 'goofish' ? 'Goofish'
+          : value || 'Source';
 }
 
 function workflowSources() {
@@ -3179,7 +3233,7 @@ function buildWorkflowArgs(workflow = selectedWorkflow()) {
   const draft = ensureWorkflowDraft(workflow);
   const args = [];
   for (const field of workflow?.fields || []) {
-    if (!workflowFieldActive(field, draft)) {
+    if (!workflowFieldActive(field, draft) || workflowFieldIgnored(field, workflow)) {
       continue;
     }
     const value = draft[field.id];
@@ -4055,12 +4109,60 @@ function renderField(field, draft) {
     + '</tr>';
 }
 
+// The task form shows what a run needs first, a few everyday options next, and folds the
+// rest (timings, jitter, browser and auth details from earlier development) into
+// "Fine-tuning", which says how many of its values differ from the defaults.
+const WORKFLOW_NEEDED_FIELDS = new Set(['query', 'queryTargets', 'keywordTargets']);
+const WORKFLOW_COMMON_FIELDS = new Set([
+  'queryMode', 'collectionMode', 'minPrice', 'maxPrice', 'maxPages', 'location', 'radiusMiles',
+  'limit', 'batchSize', 'statusFilter', 'sourceFilter', 'keywordFilter', 'drain', 'once',
+]);
+// A remote worker does one pass per assigned task, so these do nothing there.
+const WORKFLOW_REMOTE_IGNORED_FIELDS = new Set(['refreshSeconds', 'refreshJitterMin', 'refreshJitterMax', 'once']);
+
+function workflowFieldTier(field) {
+  if (WORKFLOW_NEEDED_FIELDS.has(field.id)) return 'needed';
+  if (WORKFLOW_COMMON_FIELDS.has(field.id)) return 'common';
+  return 'fine';
+}
+
+function workflowFieldIgnored(field, workflow = selectedWorkflow()) {
+  return WORKFLOW_REMOTE_IGNORED_FIELDS.has(field.id)
+    && hasExecutionTargetChoice(workflow)
+    && selectedWorkflowExecutionTarget(workflow) === 'remote';
+}
+
+function workflowFieldChanged(field, draft) {
+  const value = draft[field.id];
+  const fallback = field.defaultValue;
+  if (field.kind === 'boolean') return Boolean(value) !== Boolean(fallback);
+  return String(value ?? '').trim() !== String(fallback ?? '').trim();
+}
+
+const WORKFLOW_FINETUNE_OPEN_KEY = 'marketplace-monitor-workflow-finetune-open';
+
 function renderWorkflowRows(workflow, draft) {
-  const fields = (workflow?.fields || []).filter((field) => workflowFieldActive(field, draft));
+  const fields = (workflow?.fields || [])
+    .filter((field) => workflowFieldActive(field, draft) && !workflowFieldIgnored(field, workflow));
   if (!fields.length) {
     return '<tr><td colspan="2" class="empty-state">This workflow has no editable fields.</td></tr>';
   }
-  return fields.map((field) => renderField(field, draft)).join('');
+  const needed = fields.filter((field) => workflowFieldTier(field) === 'needed');
+  const common = fields.filter((field) => workflowFieldTier(field) === 'common');
+  const fine = fields.filter((field) => workflowFieldTier(field) === 'fine');
+  const changed = fine.filter((field) => workflowFieldChanged(field, draft)).length;
+  const open = localStorage.getItem(WORKFLOW_FINETUNE_OPEN_KEY) === '1';
+  return needed.map((field) => renderField(field, draft).replace('<tr', '<tr class="worker-field-needed"')).join('')
+    + common.map((field) => renderField(field, draft)).join('')
+    + (fine.length
+      ? '</tbody></table>'
+        + `<details class="worker-finetune" id="workerFinetune"${open ? ' open' : ''}>`
+        + `<summary>Fine-tuning <span class="process-meta">${fine.length} settings${changed ? ` · <strong>${changed} changed from default</strong>` : ' · all default'}</span></summary>`
+        + '<table class="worker-control-table"><tbody>'
+        + fine.map((field) => renderField(field, draft)).join('')
+        + '</tbody></table></details>'
+        + '<table class="worker-control-table"><tbody>'
+      : '');
 }
 
 function credentialProfiles() {
@@ -4468,6 +4570,9 @@ function renderWorkerControl() {
   const executionTargetChoice = hasExecutionTargetChoice(workflow);
   const executionTarget = selectedWorkflowExecutionTarget(workflow);
   const remoteExecution = isRemoteExecutionWorkflow(workflow);
+  const remoteWaiting = remoteExecution
+    && !(remoteProvisioningWorkflow && !remoteAssignableWorkflow)
+    && assignableRemoteWorkers().length === 0;
   const executionTargetOptions = [
     `<option value="remote"${executionTarget === 'remote' ? ' selected' : ''}>Remote worker</option>`,
     `<option value="local"${executionTarget === 'local' ? ' selected' : ''}>Same server (deprecated)</option>`,
@@ -4482,7 +4587,7 @@ function renderWorkerControl() {
         ? '<div class="settings-note workflow-remote-note">Remote worker execution is preferred for browser jobs. Same-server execution is kept for compatibility during rollout.</div>'
         : '';
   els.workerControl.innerHTML = '<div class="worker-control-title">'
-    + '<div><div class="label">Task setup</div><div class="process-meta">Profiles save task parameters and image capture defaults.</div></div>'
+    + '<div><div class="label">Task setup</div><div class="process-meta">Fill in what is marked needed, then assign. Everything else has a working default.</div></div>'
     + '<label class="worker-type-select-label" for="workerControlSourceSelect">Source'
     + `<select id="workerControlSourceSelect">${sourceOptions}</select>`
     + '</label>'
@@ -4502,36 +4607,40 @@ function renderWorkerControl() {
     + '</tbody></table></div>'
     + '</section>'
     + '<section class="worker-control-column worker-control-right">'
-    + '<div class="worker-control-section-title">Capture defaults</div>'
-    + renderCaptureSettingsFields('worker')
-    + '<div class="settings-note worker-settings-note">Saved automatically. Detail image quality is used by resolver jobs; live image quality is used for task preview screenshots.</div>'
-    + '<div class="worker-control-section-title">Command</div>'
+    + '<div class="worker-control-section-title">Run</div>'
     + '<div class="tablewrap worker-control-tablewrap worker-command-tablewrap" tabindex="0"><table class="worker-control-table"><tbody>'
-    + '<tr><th><label for="workerProfileSelect">Profile</label></th><td>'
-    + '<div class="worker-profile-actions">'
-    + '<div class="worker-control-actions">'
-    + `<select id="workerProfileSelect"><option value="">Saved profiles</option>${profileOptions}</select>`
-    + '<input id="workerProfileNameInput" type="text" placeholder="Profile name">'
-    + '</div>'
-    + '<div class="worker-control-actions">'
-    + '<button type="button" class="secondary" id="workerProfileSaveButton">Save profile</button>'
-    + '<button type="button" class="secondary" id="workerProfileLoadButton">Load</button>'
-    + '<button type="button" class="secondary" id="workerProfileDeleteButton">Delete</button>'
-    + '</div>'
-    + '</div>'
-    + '</td></tr>'
-    + `<tr><th>Command</th><td><textarea id="workerControlArgsPreview" readonly>${html(els.workflowArgsPreview.value)}</textarea></td></tr>`
+    + (remoteExecution && !(remoteProvisioningWorkflow && !remoteAssignableWorkflow)
+      ? '<tr><th>Schedule</th><td>Run once on assignment</td></tr>'
+      : '')
     + (executionTargetChoice
       ? `<tr><th><label for="workerExecutionTargetSelect">Execution</label></th><td><select id="workerExecutionTargetSelect">${executionTargetOptions}</select></td></tr>`
       : '')
     + (remoteExecution
-      ? `<tr><th><label for="remoteWorkerAssignmentSelect">Remote target</label></th><td><select id="remoteWorkerAssignmentSelect">${remoteWorkerAssignmentOptions()}</select></td></tr>`
+      ? `<tr><th><label for="remoteWorkerAssignmentSelect">Worker assignment</label></th><td><select id="remoteWorkerAssignmentSelect">${remoteWorkerAssignmentOptions()}</select>`
+        + (remoteWaiting ? '<div class="process-meta worker-remote-waiting">No remote worker is on standby right now (busy or offline). Assign again once one is free.</div>' : '')
+        + '</td></tr>'
       : '')
-    + '<tr><th>Actions</th><td><div class="worker-control-actions">'
+    + '<tr><th></th><td><div class="worker-control-actions worker-control-primary">'
     + (remoteProvisioningWorkflow && !remoteAssignableWorkflow
       ? '<button type="button" id="workerControlStartButton" disabled title="Remote workers are started by a sysadmin on the worker host.">Sysadmin-managed</button>'
-      : `<button type="button" id="workerControlStartButton">${html(workerControlStartLabel(workflow))}</button>`)
-    + '<button type="button" class="secondary" id="workerControlResetButton">Reset params</button>'
+      : `<button type="button" class="worker-start-button" id="workerControlStartButton"${remoteWaiting ? ' disabled title="No remote worker is on standby"' : ''}>${html(workerControlStartLabel(workflow))}</button>`)
+    + '</div></td></tr>'
+    + `<tr><th>Command</th><td><textarea id="workerControlArgsPreview" readonly>${html(els.workflowArgsPreview.value)}</textarea></td></tr>`
+    + '<tr><th><label for="workerProfileSelect">Settings</label></th><td>'
+    + '<div class="worker-profile-actions">'
+    + '<div class="worker-control-actions">'
+    + `<select id="workerProfileSelect"><option value="">Saved settings</option>${profileOptions}</select>`
+    + '<input id="workerProfileNameInput" type="text" placeholder="Name for these settings">'
+    + '</div>'
+    + '<div class="worker-control-actions">'
+    + '<button type="button" class="secondary" id="workerProfileSaveButton">Save</button>'
+    + '<button type="button" class="secondary" id="workerProfileLoadButton">Load</button>'
+    + '<button type="button" class="secondary" id="workerProfileDeleteButton">Delete</button>'
+    + '<button type="button" class="secondary" id="workerControlResetButton">Reset to defaults</button>'
+    + '</div>'
+    + '</div>'
+    + '</td></tr>'
+    + '<tr><th>Page</th><td><div class="worker-control-actions">'
     + '<button type="button" class="secondary" id="workerControlRefreshButton">Refresh</button>'
     + '<button type="button" class="secondary" id="workerControlReconcileButton">Check OS state</button>'
     + '</div></td></tr>'
@@ -4540,6 +4649,10 @@ function renderWorkerControl() {
     + '</label></td></tr>'
     + '<tr><th>Saved</th><td><div class="process-meta" id="workerConfigStatus">Using saved params for this mode.</div></td></tr>'
     + '</tbody></table></div>'
+    + '<details class="worker-finetune worker-capture-defaults"><summary>Image capture defaults</summary>'
+    + renderCaptureSettingsFields('worker')
+    + '<div class="settings-note worker-settings-note">Saved automatically. Detail image quality is used by resolver jobs; live image quality is used for task preview screenshots.</div>'
+    + '</details>'
     + '</section>'
     + '</div>';
 
@@ -4573,6 +4686,9 @@ function renderWorkerControl() {
     input.addEventListener('input', handleWorkflowFieldChange);
     input.addEventListener('change', handleWorkflowFieldChange);
   }
+  document.getElementById('workerFinetune')?.addEventListener('toggle', (event) => {
+    localStorage.setItem(WORKFLOW_FINETUNE_OPEN_KEY, event.target.open ? '1' : '0');
+  });
   bindCaptureSettings(els.workerControl);
   bindWorkflowListEditors(els.workerControl);
   bindKeywordTargetEditors(els.workerControl);
@@ -4856,6 +4972,7 @@ function remoteWorkerDisplayLabel(worker = {}) {
 
 function remoteWorkerStateLabel(worker = {}) {
   const state = worker.displayState || worker.runtimeState || worker.livenessState || 'unknown';
+  if (state === 'profile_in_use') return 'profile in use';
   return state === 'standby' ? 'standby'
     : state === 'syncing' ? 'syncing'
       : state === 'working' ? 'working'
@@ -4890,6 +5007,9 @@ function remoteWorkerRenderSignature(workers = store.remoteWorkers) {
     eventCount: worker.eventCount,
     latestEventType: worker.latestEventType,
     lastSeenAt: worker.lastSeenAt,
+    leasedGoofish: worker.capabilities?.leasedGoofish === true,
+    leasedFacebookResolve: worker.capabilities?.leasedFacebookResolve === true,
+    resumeControl: worker.capabilities?.resumeControl === true,
     selected: worker.sessionId === store.selectedRemoteWorkerSessionId,
   })));
 }
@@ -4901,6 +5021,8 @@ function remoteWorkerRows(workers = store.remoteWorkers) {
     label: remoteWorkerDisplayLabel(worker),
     workerType: worker.workerType || '',
     strategy: worker.strategy || '',
+    tasks: worker.capabilities?.leasedGoofish === true ? 'Goofish Explore / Resolve'
+      : worker.capabilities?.leasedFacebookResolve === true ? 'Facebook Resolve' : '—',
     state: remoteWorkerStateLabel(worker),
     runtimeState: worker.runtimeState || '',
     livenessState: worker.livenessState || '',
@@ -4937,6 +5059,7 @@ function renderRemoteWorkerHealthTable(rows) {
       width: 104,
       formatter: (cell) => `<span class="status ${html(cell.getValue())}">${html(cell.getValue())}</span>`,
     },
+    { title: 'Accepts', field: 'tasks', minWidth: 118, formatter: 'plaintext' },
     { title: 'Runtime', field: 'runtimeState', minWidth: 96, formatter: 'plaintext' },
     { title: 'Liveness', field: 'livenessState', width: 96, formatter: 'plaintext' },
     { title: 'Pending', field: 'pending', width: 82, hozAlign: 'right', headerHozAlign: 'right' },
@@ -4959,7 +5082,7 @@ function renderRemoteWorkerHealthTable(rows) {
     });
     store.remoteWorkerTable.on('rowClick', (_event, row) => {
       store.selectedRemoteWorkerSessionId = row.getData().sessionId;
-      renderProcesses({ preserveScroll: true });
+      renderWorkerFleet();
     });
   } else {
     store.remoteWorkerTable.setColumns(columns);
@@ -4991,6 +5114,7 @@ function renderRemoteWorkerHealthCard() {
     + `<div class="process-meta remote-worker-selected">${html(selectedSummary)}</div>`
     + '<div class="worker-control-actions">'
     + `<button type="button" class="secondary remote-worker-command-button" data-command="drain"${selected ? '' : ' disabled'}>Drain</button>`
+    + `<button type="button" class="secondary remote-worker-command-button" data-command="resume" title="Accept new work again, and retry now if the worker is waiting after a sign-in or challenge block"${selected?.capabilities?.resumeControl ? '' : ' disabled'}>Resume</button>`
     + `<button type="button" class="danger remote-worker-command-button" data-command="shutdown"${selected ? '' : ' disabled'}>Shutdown</button>`
     + '<button type="button" class="secondary" id="remoteWorkerRefreshButton">Refresh</button>'
     + '</div>'
@@ -5225,6 +5349,33 @@ function renderWorkerOverviewTable(rows) {
   }
 }
 
+function renderWorkerFleet() {
+  const fleet = document.getElementById('workerFleet');
+  store.remoteWorkerTable?.destroy?.();
+  store.remoteWorkerTable = null;
+  fleet.innerHTML = renderRemoteWorkerHealthCard();
+  renderRemoteWorkerHealthTable(remoteWorkerRows());
+  document.getElementById('remoteWorkerRefreshButton')?.addEventListener('click', async () => {
+    await loadWorkflows({ light: true, force: true });
+  });
+  for (const button of document.querySelectorAll('.remote-worker-command-button')) {
+    button.addEventListener('click', async () => {
+      const worker = selectedRemoteWorker();
+      if (!worker) return;
+      const command = button.dataset.command || '';
+      const label = command === 'shutdown' ? 'shutdown' : command === 'resume' ? 'resume' : 'drain';
+      if (!window.confirm(`Queue ${label} command for ${remoteWorkerDisplayLabel(worker)}?`)) return;
+      button.disabled = true;
+      try {
+        await sendRemoteWorkerCommand(worker.sessionId, command);
+      } catch (error) {
+        alert(error.message || 'Remote worker command could not be queued.');
+        button.disabled = false;
+      }
+    });
+  }
+}
+
 function renderProcesses(options = {}) {
   const scrollState = options.preserveScroll ? captureProcessScrollState() : null;
   if (!store.workflowsLoaded) {
@@ -5240,43 +5391,21 @@ function renderProcesses(options = {}) {
     clearWorkerDetailState();
   }
   const rows = workerOverviewRows();
-  const remoteRows = remoteWorkerRows();
   const selectedProcess = store.selectedProcessId
     ? (store.workerDetailProcess || activeProcess())
     : null;
   document.body.classList.toggle('worker-inspector-open', Boolean(selectedProcess));
   store.workerOverviewTable?.destroy?.();
   store.workerOverviewTable = null;
-  els.processList.innerHTML = renderRemoteWorkerHealthCard()
-    + '<div class="card">'
+  els.processList.innerHTML = '<div class="card">'
     + '<div class="process-header"><div><div class="label">Task Overview</div><div class="process-meta">Task runs and recent workflow activity.</div></div></div>'
     + (store.processes.length
       ? '<div class="tablewrap worker-table-wrap" tabindex="0"><div id="workerOverviewTable" class="utility-table worker-overview-tabulator"></div></div>'
-      : '<div class="empty-state">Task runs appear here after they start. Remote worker OS services are managed outside this web UI.</div>')
+      : '<div class="empty-state">Task runs appear here after they start.</div>')
     + '</div>'
     + (selectedProcess ? renderWorkerDetail(selectedProcess) : '');
-  renderRemoteWorkerHealthTable(remoteRows);
   if (store.processes.length) {
     renderWorkerOverviewTable(rows);
-  }
-  document.getElementById('remoteWorkerRefreshButton')?.addEventListener('click', async () => {
-    await loadWorkflows({ light: true, force: true });
-  });
-  for (const button of document.querySelectorAll('.remote-worker-command-button')) {
-    button.addEventListener('click', async () => {
-      const worker = selectedRemoteWorker();
-      if (!worker) return;
-      const command = button.dataset.command || '';
-      const label = command === 'shutdown' ? 'shutdown' : 'drain';
-      if (!window.confirm(`Queue ${label} command for ${remoteWorkerDisplayLabel(worker)}?`)) return;
-      button.disabled = true;
-      try {
-        await sendRemoteWorkerCommand(worker.sessionId, command);
-      } catch (error) {
-        alert(error.message || 'Remote worker command could not be queued.');
-        button.disabled = false;
-      }
-    });
   }
   for (const button of document.querySelectorAll('.worker-detail-close-button')) {
     button.addEventListener('click', () => {
@@ -5996,7 +6125,7 @@ async function loadWorkflows(options = {}) {
   const payload = await fetchJson(configOnly
     ? '/api/workflows/config'
     : light
-      ? `/api/workflows?reconcile=0&stats=1&config=0${isPanelActive('opsPanel') ? '' : '&remoteWorkers=0'}`
+      ? `/api/workflows?reconcile=0&stats=1&config=0${(isPanelActive('opsPanel') || isPanelActive('workersPanel')) ? '' : '&remoteWorkers=0'}`
       : '/api/workflows?reconcile=1');
   if (requestSeq !== store.workflowRequestSeq) return;
   const hasWorkflowPayload = Array.isArray(payload.workflows);
@@ -6040,6 +6169,9 @@ async function loadWorkflows(options = {}) {
   if (shouldRenderWorkerPanel && (!background || (!store.selectedProcessId && (processDefinitionsChanged || remoteWorkersChanged)))) {
     renderProcesses({ preserveScroll: background });
   }
+  if (isPanelActive('workersPanel') && (!background || remoteWorkersChanged || !document.getElementById('workerFleet').hasChildNodes())) {
+    renderWorkerFleet();
+  }
   if (shouldRenderWorkerPanel && assignableRemoteWorkersChanged && hasExecutionTargetChoice(selectedWorkflow())) {
     renderWorkerControl();
   }
@@ -6053,7 +6185,7 @@ async function loadWorkflows(options = {}) {
 }
 
 function scheduleWorkflowSync(delay = workflowsPollDelayMs()) {
-  if (!store.workflowContinuousRefresh) {
+  if (!store.workflowContinuousRefresh && !isPanelActive('workersPanel')) {
     if (store.workflowPollTimer) {
       clearTimeout(store.workflowPollTimer);
       store.workflowPollTimer = null;
@@ -6188,7 +6320,7 @@ function normalizeRoute(value = window.location.hash) {
   const raw = String(value || '').replace(/^#/, '').trim();
   const pathOnly = raw.split('?')[0].replace(/\/+$/, '') || DEFAULT_ROUTE;
   if (pathOnly === '/backlog') return '/listings/backlog';
-  if (pathOnly === '/ops') return '/workers';
+  if (pathOnly === '/ops') return '/tasks';
   return ROUTES[pathOnly] ? pathOnly : DEFAULT_ROUTE;
 }
 
@@ -6242,6 +6374,8 @@ function activateRouteView(routePath, options = {}) {
     panel.classList.toggle('active', panel.id === route.panel);
   }
   syncLivePanel(route.panel === 'livePanel');
+  // the Live browser tab keeps only the tabs above it, so the live view fits the window
+  document.body.classList.toggle('route-live', route.panel === 'livePanel');
   if (route.listingView) {
     listingsViewer.setListingView(route.listingView, { load: false, notify: false }).catch(() => {});
   }
@@ -6249,6 +6383,7 @@ function activateRouteView(routePath, options = {}) {
     setHistoryView(route.historyView);
   }
   updateLocationRoute(normalized, options);
+  taskQueue.setActive(route.panel === 'opsPanel' && hasApiToken());
   if (route.panel === 'opsPanel') {
     scheduleWorkerLiveSync(0);
   } else {
@@ -6291,6 +6426,10 @@ async function runRouteLoader(routePath) {
     loadWorkflows({ light: true, background: true }).catch((error) => {
       console.warn('Initial worker status load failed:', error.message || error);
     });
+    scheduleWorkflowSync(WORKFLOW_ACTIVE_POLL_MS);
+  } else if (route.panel === 'workersPanel') {
+    renderWorkerFleet();
+    await loadWorkflows({ light: true });
     scheduleWorkflowSync(WORKFLOW_ACTIVE_POLL_MS);
   } else if (route.panel === 'settingsPanel') {
     await loadCredentials({ render: false });
@@ -6636,7 +6775,7 @@ if (hasApiToken()) {
   }
   await runRouteLoader(initialRoute);
   scheduleSummarySync();
-  if (initialRoute !== '/workers') {
+  if (initialRoute !== '/workers' && initialRoute !== '/tasks') {
     scheduleWorkflowSync();
   }
 } else {

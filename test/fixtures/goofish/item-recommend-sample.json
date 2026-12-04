@@ -1,0 +1,117 @@
+{
+ "api": "mtop.taobao.idle.item.web.recommend.list",
+ "v": "1.0",
+ "ret": [
+  "SUCCESS::调用成功"
+ ],
+ "data": {
+  "hasMore": true,
+  "cardList": [
+   {
+    "cardData": {
+     "color": "#FFFC5A54",
+     "height": "56",
+     "iconHeight": "20",
+     "iconUrl": "http://gw.alicdn.com/mt/TB1k.qTgkvoK1RjSZPfXXXPKFXa-64-64.png",
+     "iconWidth": "20",
+     "title": "为你推荐"
+    },
+    "cardType": 61501,
+    "idleAdsTaskId": "null",
+    "mocked": false,
+    "moreTopicId": "null"
+   },
+   {
+    "cardType": 100005,
+    "cardData": {
+     "itemId": "900000000201",
+     "title": "样例 定焦镜头",
+     "desc": "样例描述",
+     "price": "2300",
+     "area": "北京",
+     "image": {
+      "heightSize": 1920,
+      "major": true,
+      "url": "http://img.alicdn.com/bao/uploaded/i1/rec0.jpg",
+      "widthSize": 1080
+     },
+     "user": {
+      "userNick": "样例卖家一"
+     },
+     "targetUrl": "https://www.goofish.com/item?id=900000000201",
+     "clickParam": {
+      "args": {
+       "wantNum": "3",
+       "publishTime": "1787432283000",
+       "item_id": "900000000201"
+      }
+     },
+     "fishTags": {
+      "r2": {
+       "tagList": [
+        {
+         "data": {
+          "content": "卖家信用极好"
+         }
+        }
+       ]
+      }
+     }
+    }
+   },
+   {
+    "cardType": 100005,
+    "cardData": {
+     "itemId": "900000000202",
+     "title": "样例 中画幅相机",
+     "desc": "样例描述",
+     "price": "12800",
+     "area": "上海",
+     "image": {
+      "heightSize": 1920,
+      "major": true,
+      "url": "http://img.alicdn.com/bao/uploaded/i1/rec1.jpg",
+      "widthSize": 1080
+     },
+     "user": {
+      "userNick": "样例卖家二"
+     },
+     "targetUrl": "https://www.goofish.com/item?id=900000000202",
+     "clickParam": {
+      "args": {
+       "wantNum": "11",
+       "publishTime": "1787432283000",
+       "item_id": "900000000202"
+      }
+     },
+     "fishTags": {
+      "r2": {
+       "tagList": [
+        {
+         "data": {
+          "content": "卖家信用极好"
+         }
+        }
+       ]
+      }
+     }
+    }
+   },
+   {
+    "cardType": 100005,
+    "cardData": {
+     "itemId": "900000000001",
+     "title": "样例 胶片相机 T4",
+     "price": "950",
+     "area": "重庆",
+     "image": {
+      "url": "http://img.alicdn.com/x.jpg"
+     },
+     "clickParam": {
+      "args": {}
+     }
+    }
+   }
+  ]
+ }
+}

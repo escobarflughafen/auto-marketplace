@@ -362,6 +362,29 @@ test('extractListingContent parses available localized listing location', () => 
   assert.equal(listing.sellerName, 'Max Ke');
 });
 
+test('extractListingContent reads condition and description from the detail panel alone', () => {
+  // The panel the resolver reads has no "See translation" and no seller section.
+  const panel = (condition, description) => [
+    'Ricoh GR IV + Accessories CA$ 2,000CA$ 2,200 3天前 · Toronto, ON 发消息 详细信息',
+    `商品状况 ${condition} ${description} Toronto, ON · 我们只提供大概位置`,
+  ].join(' ');
+  for (const [condition, description] of [
+    ['二手 - 几乎全新', 'Like New Ricoh GRIV in box, ~700 actuations.'],
+    ['全新', 'Selling a lot of 35mm film. All freezer stored.'],
+    ['二手 - 成色尚可', 'Used condition, film tested.'],
+  ]) {
+    const listing = extractListingContent(panel(condition, description));
+    assert.equal(listing.condition, condition);
+    assert.equal(listing.description, description);
+    assert.equal(listing.location, 'Toronto, ON');
+    assert.equal(listing.previousPrice, 'CA$ 2,200');
+  }
+  const english = extractListingContent('Marketplace Leica M6 CA$ 3,800 2 days ago · Vancouver, BC Message Details '
+    + 'Condition Used - Like New Clean shutter, new seals. Vancouver, BC Location is approximate');
+  assert.equal(english.condition, 'Used - Like New');
+  assert.equal(english.description, 'Clean shutter, new seals.');
+});
+
 test('detectListingAvailability recognizes pending Marketplace listings', () => {
   const availability = detectListingAvailability('Marketplace Pending · Leica M6 CA$ 3,800 Vancouver, BC');
   assert.equal(availability.status, 'pending_sale');

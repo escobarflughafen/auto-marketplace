@@ -326,12 +326,22 @@ async function launchWorkerBrowser(options = {}, deps = {}) {
     if (browserChannel !== 'bundled') launchOptions.channel = browserChannel;
   }
 
+  // internet only: every browser goes through the egress guard (marketplace-egress-guard.js)
+  const egress = require('./marketplace-egress-guard');
+  let egressProxy = null;
+  const finalLaunchOptions = buildChromiumLaunchOptions(launchOptions, env);
+  if (egress.guardEnabled(env)) {
+    egressProxy = await (deps.startEgressProxy || egress.startEgressProxy)({ env, log });
+    delete finalLaunchOptions.proxy;
+    finalLaunchOptions.args = [...egress.withoutProxyArgs(finalLaunchOptions.args), ...egress.egressChromiumArgs(egressProxy.port)];
+    log(`browser_egress_guard on proxy=127.0.0.1:${egressProxy.port} (public internet only)`);
+  } else {
+    log('browser_egress_guard off (AUTO_BROWSER_EGRESS_GUARD=off): this browser can reach private networks');
+  }
+
   let context;
   try {
-    context = await chromium.launchPersistentContext(
-      userDataDir,
-      buildChromiumLaunchOptions(launchOptions, env),
-    );
+    context = await chromium.launchPersistentContext(userDataDir, finalLaunchOptions);
     if (identity && typeof context.newCDPSession === 'function') {
       await installChromeIdentity(context, identity, log);
     }
@@ -341,6 +351,7 @@ async function launchWorkerBrowser(options = {}, deps = {}) {
     }
     if (context) await context.close().catch(() => { });
     await display.stop().catch(() => { });
+    if (egressProxy) await egressProxy.close().catch(() => { });
     throw error;
   }
 
@@ -372,6 +383,8 @@ async function launchWorkerBrowser(options = {}, deps = {}) {
         browserVersion,
         userAgent: identity ? identity.userAgent : (launchOptions.userAgent || 'browser default'),
         userAgentMode: identityMode,
+        egressGuard: egressProxy ? 'on' : 'off',
+        egressStats: egressProxy ? { ...egressProxy.stats } : null,
       };
     },
     async close() {
@@ -379,6 +392,7 @@ async function launchWorkerBrowser(options = {}, deps = {}) {
       closed = true;
       await context.close().catch(() => { });
       await display.stop().catch(() => { });
+      if (egressProxy) await egressProxy.close().catch(() => { });
     },
   };
   return boot;

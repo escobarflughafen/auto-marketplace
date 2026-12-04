@@ -57,9 +57,16 @@ at `artifacts/marketplace-homepage/marketplace-homepage.db`:
 4. **Dashboard** (`serve-marketplace-homepage.js`) serves the API + static frontend and
    manages worker processes.
 
-`scripts/marketplace-homepage-db.js` is the single source of truth for the schema and
-all DB access (claim/upsert/status transitions, purchase-history tables, media). Every
-script and test goes through its exported functions — do not write ad-hoc SQL elsewhere.
+SQL lives only in DB modules; scripts, workers and tests call their exported functions and
+never write ad-hoc SQL themselves:
+- `scripts/marketplace-homepage-db.js` owns the main SQLite schema and access (listings,
+  claim/upsert/status transitions, events, purchase history, media).
+- `scripts/marketplace-*-postgres-store.js` are the PostgreSQL counterparts, one per area;
+  keep them in step with the SQLite functions (`postgres-cutover-inventory.js` tracks this).
+- Self-contained stores own their tables in their own module, for both dialects:
+  `marketplace-task-store.js` (task queue, schedules, leases), `remote-worker-postgres-store.js`
+  (host side of remote workers) and `remote-worker-local-store.js` (a worker's local outbox).
+A new area of storage gets its own `*-store.js` module like these, not SQL in a script.
 
 ### Workers, events, and the dashboard
 - `serve-marketplace-homepage.js` is both the HTTP API and a **process manager**: it

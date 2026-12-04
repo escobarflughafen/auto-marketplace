@@ -1,12 +1,27 @@
 const BACKLOG_STATUSES = new Set(['pending', 'error', 'processing', '']);
 const FETCHED_STATUSES = new Set(['done', 'sold', 'pending_sale']);
 
+export function listingSiteLink(href, escapeHtml) {
+  let url;
+  try {
+    url = new URL(href);
+  } catch {
+    return '';
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+  return `<a class="button-link" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer" title="Open the listing on its site in a new tab">site ↗</a>`;
+}
+
 function isPriceLike(value) {
+  // a price as cards show it: CA$150, $1,200, ¥6.50, ￥88, €20, a range, a sale price next
+  // to the old one, or free. Goofish card text starts with its price (¥…), Facebook's with CA$/$.
   const text = String(value || '').trim();
-  return /^(?:CA\$|\$)\s*[\d,]+(?:\.\d{2})?$/.test(text)
-    || /^(?:CA\$|\$)?\s*[\d,]+\s*(?:-|to|–|—)\s*(?:CA\$|\$)?\s*[\d,]+$/i.test(text)
-    || /^(?:CA\$|\$)\s*[\d,]+(?:CA\$|\$)\s*[\d,]+$/i.test(text)
-    || /^free$/i.test(text);
+  const money = String.raw`(?:CA\$|US\$|CN¥|RMB\s?|\$|¥|￥|€|£)`;
+  const amount = String.raw`[\d,]+(?:\.\d+)?`;
+  return new RegExp(`^${money}\\s*${amount}$`, 'i').test(text)
+    || new RegExp(`^${money}?\\s*${amount}\\s*(?:-|to|–|—|~)\\s*${money}?\\s*${amount}$`, 'i').test(text)
+    || new RegExp(`^${money}\\s*${amount}\\s*${money}\\s*${amount}$`, 'i').test(text)
+    || /^(?:free|免费|免費)$/i.test(text);
 }
 
 function isFreshnessLike(value) {

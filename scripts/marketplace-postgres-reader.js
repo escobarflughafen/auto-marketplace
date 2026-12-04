@@ -1,3 +1,4 @@
+const { summarizeListingPriceCounts, normalizeCountRows } = require('./marketplace-price-review');
 const {
   buildListingsQuery,
   buildCountQuery,
@@ -5,14 +6,9 @@ const {
 } = require('./marketplace-homepage-query-postgres');
 
 function nullableNumber(value) {
+  if (value == null) return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
-}
-
-function normalizeCountRows(rows) {
-  return (rows || [])
-    .map((row) => [String(row.label || 'unknown'), Number.parseInt(row.count, 10) || 0])
-    .filter((item) => item[1] > 0);
 }
 
 function normalizeListingRow(row = {}) {
@@ -22,26 +18,6 @@ function normalizeListingRow(row = {}) {
     last_seen_rank: row.last_seen_rank === null || row.last_seen_rank === undefined ? null : Number.parseInt(row.last_seen_rank, 10),
     detail_attempts: row.detail_attempts === null || row.detail_attempts === undefined ? null : Number.parseInt(row.detail_attempts, 10),
   };
-}
-
-function buildPriceHistogramFromBuckets(bucketRows, histogramQuery, pricedCount) {
-  const min = nullableNumber(histogramQuery.min);
-  const max = nullableNumber(histogramQuery.max);
-  const total = Number.parseInt(pricedCount, 10) || 0;
-  if (!total || min === null || max === null) return [];
-  if (min === max) return [{ min, max, count: total }];
-
-  const binCount = Math.max(2, histogramQuery.binCount || 6);
-  const width = Number(histogramQuery.width) > 0 ? Number(histogramQuery.width) : (max - min) / binCount;
-  const counts = new Map((bucketRows || []).map((row) => [
-    Number.parseInt(row.bucket, 10) || 0,
-    Number.parseInt(row.count, 10) || 0,
-  ]));
-  return Array.from({ length: binCount }, (_item, index) => ({
-    min: min + width * index,
-    max: index === binCount - 1 ? max : min + width * (index + 1),
-    count: counts.get(index) || 0,
-  }));
 }
 
 function requirePgPool() {
@@ -103,30 +79,13 @@ function createMarketplacePostgresReader(options = {}) {
     },
     async readListingsResultStats(options = {}) {
       const queries = buildListingsStatsQueries(options);
-      const summary = await queryOne(queries.priceSummary) || {};
-      const pricedCount = Number.parseInt(summary.pricedCount, 10) || 0;
-      const priceMin = nullableNumber(summary.priceMin);
-      const priceMax = nullableNumber(summary.priceMax);
-      const histogramQuery = queries.priceHistogram({
-        min: priceMin,
-        max: priceMax,
-        binCount: 6,
-      });
-      const [histogramRows, median, statusRows, sourceRows] = await Promise.all([
-        pricedCount > 0 ? queryRows(histogramQuery) : [],
-        pricedCount > 0 ? queryOne(queries.priceMedian) : {},
+      const [prices, statusRows, sourceRows] = await Promise.all([
+        queryRows(queries.priceCounts),
         queryRows(queries.statusCounts),
         queryRows(queries.sourceCounts),
       ]);
-      const totalRows = Number.parseInt(summary.totalRows, 10) || 0;
       return {
-        pricedCount,
-        unpricedCount: Math.max(0, totalRows - pricedCount),
-        priceMin,
-        priceMax,
-        priceAverage: nullableNumber(summary.priceAverage),
-        priceMedian: nullableNumber(median?.priceMedian),
-        priceHistogram: buildPriceHistogramFromBuckets(histogramRows, histogramQuery, pricedCount),
+        ...summarizeListingPriceCounts(prices),
         statusCounts: normalizeCountRows(statusRows),
         sourceCounts: normalizeCountRows(sourceRows),
       };
@@ -140,6 +99,4 @@ function createMarketplacePostgresReader(options = {}) {
 module.exports = {
   createMarketplacePostgresReader,
   normalizeListingRow,
-  buildPriceHistogramFromBuckets,
-  normalizeCountRows,
 };

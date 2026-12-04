@@ -5,8 +5,9 @@ import {
   listingResolverStatusText,
   listingResolveActionLabel,
   listingResolveMode,
+  listingSiteLink,
   mergeResolverStatuses,
-} from './listing-components.js?v=resolver-status-20260528';
+} from './listing-components.js?v=listing-site-link-20261204';
 
 const SORT_BY_FIELD = {
   listing_id: 'id',
@@ -43,6 +44,7 @@ const LOCAL_QUERY_SCHEMA = {
       { name: 'location', label: 'Location', type: 'text', aliases: ['detail_location'], operators: TEXT_OPERATORS },
       { name: 'condition', label: 'Condition', type: 'text', aliases: ['detail_condition'], operators: TEXT_OPERATORS },
       { name: 'price', label: 'Price', type: 'number', operators: NUMBER_OPERATORS },
+      { name: 'currency', label: 'Currency', type: 'text', operators: ['==', '!='] },
       { name: 'rank', label: 'Rank', type: 'number', aliases: ['last_seen_rank'], operators: NUMBER_OPERATORS },
       { name: 'attempts', label: 'Attempts', type: 'number', aliases: ['detail_attempts'], operators: NUMBER_OPERATORS },
       { name: 'last_seen_at', label: 'Last seen', type: 'date', aliases: ['seen', 'recent'], operators: DATE_OPERATORS },
@@ -255,38 +257,35 @@ function titleFormatter(cell) {
 
 function priceFormatter(cell) {
   const row = cell.getData();
-  return escapeHtml(row.detail_price || row.numeric_price || '');
+  return escapeHtml(row.detail_price || (row.numeric_price != null ? formatListingMoney(Number(row.numeric_price), row.price_currency) : ''));
 }
 
-function parseListingPrice(row) {
-  if (!row) return null;
-  const candidates = [
-    row.numeric_price,
-    row.price,
-    row.price_cad,
-    row.detail_price,
-    row.card_price,
-    row.card_text,
-  ];
-  for (const candidate of candidates) {
-    if (candidate === null || candidate === undefined || candidate === '') continue;
-    if (typeof candidate === 'number' && Number.isFinite(candidate)) return candidate;
-    const text = String(candidate).replace(/,/g, '');
-    const match = text.match(/(?:CA\$|\$)?\s*(-?\d+(?:\.\d+)?)/i);
-    if (!match) continue;
-    const parsed = Number.parseFloat(match[1]);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return null;
-}
-
-function formatListingMoney(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '-';
+function formatListingMoney(value, currency) {
+  if (!Number.isFinite(value)) return '—';
+  const options = /^[A-Z]{3}$/.test(currency || '') && currency !== 'UNK'
+    ? { style: 'currency', currency, currencyDisplay: 'code' }
+    : {};
   return new Intl.NumberFormat(undefined, {
-    style: 'currency',
-    currency: 'CAD',
-    maximumFractionDigits: value % 1 === 0 ? 0 : 2,
+    ...options,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
   }).format(value);
+}
+
+function currencyLabel(currency) {
+  return currency && currency !== 'UNK' ? currency : 'Unknown currency';
+}
+
+function priceGroups(stats) {
+  if (stats.priceByCurrency) return stats.priceByCurrency;
+  return stats.pricedCount > 0 ? [stats] : [];
+}
+
+function priceSpan(group) {
+  if (!Number.isFinite(group.priceMin) || !Number.isFinite(group.priceMax)) return '—';
+  const min = formatListingMoney(group.priceMin, group.currency);
+  const max = formatListingMoney(group.priceMax, group.currency);
+  return min === max ? min : `${min} – ${max}`;
 }
 
 function formatQueryNumber(value) {
@@ -360,6 +359,7 @@ function renderBarRows(items) {
       ? ' type="button" class="query-chart-row query-chart-row-button"'
         + ` data-query-price-min="${escapeHtml(formatQueryNumber(item.min))}"`
         + ` data-query-price-max="${escapeHtml(formatQueryNumber(item.max))}"`
+        + ` data-query-price-currency="${escapeHtml(item.currency || '')}"`
         + ` aria-label="Filter to ${escapeHtml(item.label)}"`
       : ' class="query-chart-row"';
     return `<${tag}${buttonAttrs}>`
@@ -373,21 +373,22 @@ function renderBarRows(items) {
 }
 
 function renderQueryResultChartHtml(stats = {}) {
-  const histogram = (stats.priceHistogram || []).map((bin) => ({
-    label: bin.min === bin.max
-      ? formatListingMoney(bin.min)
-      : `${formatListingMoney(bin.min)} - ${formatListingMoney(bin.max)}`,
-    value: bin.count,
-    min: bin.min,
-    max: bin.max,
-  }));
+  const priceCharts = priceGroups(stats).map((group) => {
+    const histogram = (group.priceHistogram || []).map((bin) => ({
+      label: priceSpan({ priceMin: bin.min, priceMax: bin.max, currency: group.currency }),
+      value: bin.count,
+      min: bin.min,
+      max: bin.max,
+      currency: group.currency,
+    }));
+    return '<div class="query-chart-section query-chart-section-wide">'
+      + `<div class="query-chart-title">${escapeHtml(currencyLabel(group.currency))} price distribution</div>`
+      + renderBarRows(histogram)
+      + '</div>';
+  }).join('');
   const statusRows = (stats.statusCounts || []).slice(0, 5).map(([label, count]) => ({ label, value: count }));
   const sourceRows = (stats.sourceCounts || []).slice(0, 5).map(([label, count]) => ({ label, value: count }));
-  return '<div class="query-chart-section query-chart-section-wide">'
-      + '<div class="query-chart-title">Price distribution</div>'
-      + renderBarRows(histogram)
-    + '</div>'
-    + '<div class="query-chart-section">'
+  return priceCharts + '<div class="query-chart-section">'
       + '<div class="query-chart-title">Status</div>'
       + renderBarRows(statusRows)
     + '</div>'
@@ -398,7 +399,15 @@ function renderQueryResultChartHtml(stats = {}) {
 }
 
 function renderCompactPriceDistributionHtml(stats = {}) {
-  const histogram = (stats.priceHistogram || []).filter((bin) => bin && bin.count > 0);
+  const groups = priceGroups(stats);
+  if (groups.length > 1) {
+    const summary = groups.map((group) => currencyLabel(group.currency)).join(' · ');
+    return '<span class="results-price-plot" aria-label="Prices by currency">'
+      + '<span class="results-price-plot-label">Price</span>'
+      + `<span class="results-price-span">${escapeHtml(summary)}</span></span>`;
+  }
+  const [group] = groups;
+  const histogram = (group?.priceHistogram || []).filter((bin) => bin && bin.count > 0);
   if (!histogram.length) {
     return '<span class="results-price-plot results-price-plot-empty" aria-label="No priced rows">'
       + '<span class="results-price-plot-label">Price</span>'
@@ -406,21 +415,17 @@ function renderCompactPriceDistributionHtml(stats = {}) {
     + '</span>';
   }
   const maxCount = Math.max(...histogram.map((bin) => bin.count), 1);
-  const priceSpan = typeof stats.priceMin === 'number' && typeof stats.priceMax === 'number'
-    ? `${formatListingMoney(stats.priceMin)}-${formatListingMoney(stats.priceMax)}`
-    : '';
+  const span = priceSpan(group);
   const bars = histogram.map((bin) => {
     const height = Math.max(16, Math.round((bin.count / maxCount) * 100));
-    const label = bin.min === bin.max
-      ? formatListingMoney(bin.min)
-      : `${formatListingMoney(bin.min)} - ${formatListingMoney(bin.max)}`;
+    const label = priceSpan({ priceMin: bin.min, priceMax: bin.max, currency: group.currency });
     return '<span class="results-price-bar"'
       + ` style="height:${height}%" title="${escapeHtml(`${label}: ${bin.count}`)}"></span>`;
   }).join('');
   return '<span class="results-price-plot" aria-label="Price distribution">'
     + '<span class="results-price-plot-label">Price</span>'
     + `<span class="results-price-bars" aria-hidden="true">${bars}</span>`
-    + `<span class="results-price-span">${escapeHtml(priceSpan)}</span>`
+    + `<span class="results-price-span">${escapeHtml(span)}</span>`
   + '</span>';
 }
 
@@ -471,13 +476,14 @@ function querySourceFromText(query) {
   return QUERY_SOURCES.has(firstWord) ? firstWord : 'listings';
 }
 
-function queryWithPriceRange(query, min, max) {
-  const rangeClause = `where price >= ${formatQueryNumber(min)} and price <= ${formatQueryNumber(max)}`;
+function queryWithPriceRange(query, min, max, currency) {
+  const currencyFilter = currency ? `currency == ${quoteQueryValue(currency)} and ` : '';
+  const rangeClause = `where ${currencyFilter}price >= ${formatQueryNumber(min)} and price <= ${formatQueryNumber(max)}`;
   const text = String(query || '').trim();
   if (!text) return `listings | ${rangeClause}`;
   const parts = text.split('|').map((part) => part.trim()).filter(Boolean);
   if (parts.length === 1 && !/^(listings|where|sort|order|take|limit|skip|offset|summarize|count)\b/i.test(parts[0])) {
-    return `listings | where text contains ${quoteQueryValue(parts[0])} and price >= ${formatQueryNumber(min)} and price <= ${formatQueryNumber(max)}`;
+    return `listings | where text contains ${quoteQueryValue(parts[0])} and ${rangeClause.slice(6)}`;
   }
   const insertBefore = parts.findIndex((part) => /^(sort|order|take|limit|skip|offset|summarize|count)\b/i.test(part));
   if (insertBefore >= 0) {
@@ -1169,6 +1175,19 @@ export function createListingsViewer(config = {}) {
       if (isInteractiveTableTarget(event.target)) return;
       renderSnapshotPanel(row.getData() || null);
     });
+    // ?open=<listing id> (links from the Live browser page): show that listing's details
+    // once it is among the loaded rows, then forget the parameter.
+    state.table.on('dataProcessed', () => {
+      const params = new URLSearchParams(window.location.search);
+      const openId = params.get('open');
+      if (!openId) return;
+      const row = state.table.getRows().find((candidate) => candidate.getData()?.listing_id === openId);
+      if (!row) return;
+      renderSnapshotPanel(row.getData());
+      const next = new URL(window.location.href);
+      next.searchParams.delete('open');
+      window.history.replaceState(null, '', `${next.pathname}${next.search}${next.hash}`);
+    });
     state.table._marketplaceViewer = {
       showSnapshot: renderSnapshotPanel,
       resolveListing: resolveListing,
@@ -1233,19 +1252,29 @@ export function createListingsViewer(config = {}) {
     const offset = stats.offset ?? 0;
     const warnings = payload.parsedQuery?.warnings || [];
     const hiddenQueued = queuedExclusionIds().length;
-    const pricedRows = state.rows
-      .map(parseListingPrice)
-      .filter((value) => typeof value === 'number' && Number.isFinite(value));
-    const priceMin = pricedRows.length ? Math.min(...pricedRows) : null;
-    const priceMax = pricedRows.length ? Math.max(...pricedRows) : null;
+    const amounts = new Map();
+    for (const row of state.rows) {
+      if (row.numeric_price == null || row.numeric_price === '') continue;
+      const value = Number(row.numeric_price);
+      if (!Number.isFinite(value)) continue;
+      const currency = row.price_currency || 'UNK';
+      if (!amounts.has(currency)) amounts.set(currency, []);
+      amounts.get(currency).push(value);
+    }
+    const priceByCurrency = [...amounts].map(([currency, values]) => ({
+      currency,
+      pricedCount: values.length,
+      priceMin: Math.min(...values),
+      priceMax: Math.max(...values),
+      priceAverage: average(values),
+      priceMedian: median(values),
+      priceHistogram: buildHistogram(values),
+    }));
+    const pricedCount = priceByCurrency.reduce((count, group) => count + group.pricedCount, 0);
     const pageResultStats = {
-      pricedCount: pricedRows.length,
-      unpricedCount: Math.max(0, state.rows.length - pricedRows.length),
-      priceMin,
-      priceMax,
-      priceAverage: average(pricedRows),
-      priceMedian: median(pricedRows),
-      priceHistogram: buildHistogram(pricedRows),
+      pricedCount,
+      unpricedCount: state.rows.length - pricedCount,
+      priceByCurrency,
       statusCounts: countBy(state.rows, 'detail_status'),
       sourceCounts: countBy(state.rows, 'source'),
     };
@@ -1287,9 +1316,14 @@ export function createListingsViewer(config = {}) {
     }
     if (els.queryResultDetailTableBody) {
       const resultStats = meta.resultStats || {};
-      const priceSpan = typeof resultStats.priceMin === 'number' && typeof resultStats.priceMax === 'number'
-        ? `${formatListingMoney(resultStats.priceMin)} - ${formatListingMoney(resultStats.priceMax)}`
-        : '-';
+      const prices = priceGroups(resultStats).flatMap((group) => {
+        const label = currencyLabel(group.currency);
+        return [
+          [`${label} price span`, priceSpan(group)],
+          [`${label} average`, formatListingMoney(group.priceAverage, group.currency)],
+          [`${label} median`, formatListingMoney(group.priceMedian, group.currency)],
+        ];
+      });
       const rows = [
         ['Rows', `${meta.shown || 0} of ${meta.total || 0}`],
         ['Hidden queued', meta.hiddenQueued || 0],
@@ -1298,9 +1332,7 @@ export function createListingsViewer(config = {}) {
         ['Statistics', meta.resultStatsPending ? 'Loading full result' : (meta.resultStatsError || `${meta.resultStatsElapsedMs || 0}ms`)],
         ['Window', meta.window || '-'],
         ['Priced rows', `${resultStats.pricedCount || 0} priced / ${resultStats.unpricedCount || 0} unpriced`],
-        ['Price span', priceSpan],
-        ['Average price', formatListingMoney(resultStats.priceAverage)],
-        ['Median price', formatListingMoney(resultStats.priceMedian)],
+        ...prices,
         ['Status mix', formatTopCounts(resultStats.statusCounts || [])],
         ['Source mix', formatTopCounts(resultStats.sourceCounts || [])],
       ];
@@ -1505,6 +1537,7 @@ export function createListingsViewer(config = {}) {
     els.snapshotImageWrap.innerHTML = screenshotUrl
       ? `<a href="${escapeHtml(screenshotUrl)}" target="_blank" rel="noreferrer"><img class="snapshot-image" src="${escapeHtml(screenshotUrl)}" alt="Worker screenshot for ${escapeHtml(row.listing_id)}"></a>`
       : '<div class="empty-state">Worker screenshot appears after detail capture. Current row data is shown below.</div>';
+    loadListingPhotos(row.listing_id, Boolean(screenshotUrl));
     const details = [
       resolved ? null : ['Detail capture', 'Available row data is shown until capture completes.'],
       ['Status', row.detail_status, drill.status],
@@ -1514,7 +1547,7 @@ export function createListingsViewer(config = {}) {
       ['Title', displayTitleForRow(row)],
       ['Card title', row.card_title],
       ['Card text', row.card_text],
-      ['Price', row.detail_price || row.numeric_price],
+      ['Price', row.detail_price || (row.numeric_price != null ? formatListingMoney(Number(row.numeric_price), row.price_currency) : '')],
       ['Location', row.detail_location, drill.location],
       ['Condition', row.detail_condition],
       ['Seller', row.detail_seller_name, drill.seller],
@@ -1534,10 +1567,32 @@ export function createListingsViewer(config = {}) {
       row.listing_id ? `<button type="button" class="secondary snapshot-resolve-button" data-listing-id="${escapeHtml(row.listing_id)}">${escapeHtml(listingResolveActionLabel(row))}</button>` : '',
       drill.cheaperSameKeyword ? drillLink('Cheaper, same keyword', drill.cheaperSameKeyword) : '',
       drill.cheaperNearby ? drillLink('Cheaper nearby', drill.cheaperNearby) : '',
-      row.href ? `<a class="button-link" href="${escapeHtml(row.href)}" target="_blank" rel="noreferrer">Facebook</a>` : '',
+      listingSiteLink(row.href, escapeHtml),
       snapshotUrl ? `<a class="button-link" href="${escapeHtml(snapshotUrl)}" target="_blank" rel="noreferrer">Snapshot</a>` : '',
       screenshotUrl ? `<a class="button-link" href="${escapeHtml(screenshotUrl)}" target="_blank" rel="noreferrer">Screenshot</a>` : '',
     ].filter(Boolean).join('');
+  }
+
+  // The listing's own photos, fetched only for the open pane so the table stays light.
+  async function loadListingPhotos(listingId, hasScreenshot) {
+    if (!listingId) return;
+    let items = [];
+    try {
+      items = (await fetchJson(`/api/listings/media?listingId=${encodeURIComponent(listingId)}`)).items || [];
+    } catch (_) {
+      return;
+    }
+    if (state.selectedSnapshotListingId !== listingId || !items.length) return;
+    const photoUrl = (item) => (/^https:\/\//i.test(item.url) ? item.url : apiUrl(item.url));
+    const image = (item, className) => `<a href="${escapeHtml(photoUrl(item))}" target="_blank" rel="noreferrer">`
+      + `<img class="${className}" src="${escapeHtml(photoUrl(item))}" alt="${escapeHtml(item.alt || 'Listing photo')}" loading="lazy" referrerpolicy="no-referrer"></a>`;
+    const main = items.find((item) => item.major) || items[0];
+    const rest = hasScreenshot ? items : items.filter((item) => item !== main);
+    const strip = rest.length
+      ? `<div class="snapshot-photos" aria-label="Listing photos">${rest.map((item) => image(item, 'snapshot-photo')).join('')}</div>`
+      : '';
+    if (hasScreenshot) els.snapshotImageWrap.insertAdjacentHTML('beforeend', strip);
+    else els.snapshotImageWrap.innerHTML = image(main, 'snapshot-image') + strip;
   }
 
   // Drill-downs are expressed in the app's own lite-KQL, so a click lands in the
@@ -1559,6 +1614,8 @@ export function createListingsViewer(config = {}) {
     const status = drillQuoteValue(row.detail_status);
     const source = drillQuoteValue(row.source);
     const price = Number(row.numeric_price);
+    const currency = drillQuoteValue(row.price_currency);
+    const priceCurrency = currency ? ` and currency == ${currency}` : '';
     const hasPrice = Number.isFinite(price) && price > 0;
     return {
       status: status ? `listings | where status == ${status} | sort by last_seen_at desc` : '',
@@ -1567,10 +1624,10 @@ export function createListingsViewer(config = {}) {
       seller: seller ? `listings | where seller == ${seller} | sort by last_seen_at desc` : '',
       location: city ? `listings | where location contains ${city} | sort by price asc` : '',
       cheaperSameKeyword: keyword && hasPrice
-        ? `listings | where keyword == ${keyword} and price < ${price} | sort by price desc`
+        ? `listings | where keyword == ${keyword} and price < ${price}${priceCurrency} | sort by price desc`
         : '',
       cheaperNearby: city && hasPrice
-        ? `listings | where location contains ${city} and price < ${price} | sort by price desc`
+        ? `listings | where location contains ${city} and price < ${price}${priceCurrency} | sort by price desc`
         : '',
     };
   }
@@ -1788,6 +1845,11 @@ export function createListingsViewer(config = {}) {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ ...payload, runtimeArgs: runtimeArgs() }),
       });
+      if (result.task) {
+        renderResolveControls('Listing detail queued for the next available worker.');
+        watchResolveTask(result.task.task?.taskId, payload.listingId);
+        return result;
+      }
       const processId = result.process?.id || '';
       renderResolveControls(`${result.listingCount} listing(s) sent to detail worker${processId ? ' ' + processId : ''}.`);
       watchResolveProcess(processId);
@@ -1933,6 +1995,56 @@ export function createListingsViewer(config = {}) {
         scheduleResolvePoll();
       }
     }, delay);
+  }
+
+  // Single-listing Resolve/Update runs as a queued task: follow it, then reload
+  // the table (same page) so the row and its open detail pane show the result.
+  const RESOLVE_TASK_DONE = ['succeeded', 'failed', 'cancelled'];
+  const resolveTaskTimers = new Map();
+
+  function resolveTaskMessage(task, listingId) {
+    const what = listingId ? `Listing ${listingId}` : 'Listing detail';
+    if (task.status === 'queued') return `${what}: waiting for a worker${task.attempt > 0 ? ` (try ${task.attempt + 1} of ${task.maxAttempts})` : ''}.`;
+    if (task.status === 'succeeded') return `${what}: updated.`;
+    if (task.status === 'cancelled') return `${what}: cancelled.`;
+    if (task.status === 'failed') return `${what}: failed${task.lastError ? ` - ${task.lastError}` : ''}.`;
+    return `${what}: a worker is opening it - the Live tab shows the page.`;
+  }
+
+  function watchResolveTask(taskId, listingId) {
+    if (!taskId || resolveTaskTimers.has(taskId)) return;
+    if (listingId) window.marketplaceFollowListingInLive?.(listingId);
+    const startedAt = Date.now();
+    let lastStatus = '';
+    let failures = 0;
+    const poll = async () => {
+      let task = null;
+      try {
+        task = (await fetchJson(`/api/tasks/${encodeURIComponent(taskId)}`)).task;
+        failures = 0;
+      } catch (_error) {
+        if (++failures >= 5) {   // a short host restart is fine; a missing task is not
+          resolveTaskTimers.delete(taskId);
+          return;
+        }
+      }
+      if (task && task.status !== lastStatus) {
+        lastStatus = task.status;
+        renderResolveControls(resolveTaskMessage(task, listingId));
+      }
+      if (task && RESOLVE_TASK_DONE.includes(task.status)) {
+        resolveTaskTimers.delete(taskId);
+        await state.table?.replaceData?.();
+        return;
+      }
+      if (Date.now() - startedAt > 60 * 60_000) {   // still queued after an hour: stop asking
+        resolveTaskTimers.delete(taskId);
+        return;
+      }
+      // a resolve takes about a second now, so check often while the page is on screen
+      resolveTaskTimers.set(taskId, setTimeout(poll, document.hidden ? 8000 : 1000));
+    };
+    resolveTaskTimers.set(taskId, setTimeout(poll, 500));
   }
 
   function watchResolveProcess(processId) {
@@ -2331,7 +2443,7 @@ export function createListingsViewer(config = {}) {
       if (!Number.isFinite(min) || !Number.isFinite(max)) return;
       els.queryResultDetailDialog?.close();
       try {
-        await applyQuery(queryWithPriceRange(state.q, min, max));
+        await applyQuery(queryWithPriceRange(state.q, min, max, button.dataset.queryPriceCurrency));
       } catch (error) {
         alert(error.message || 'Price range query could not be applied.');
       }

@@ -51,3 +51,12 @@ test('listedAgoToUnixRange handles older-than extraction noise as lower-bound-on
   assert.equal(range.language, 'zh');
   assert.equal(range.unit, 'week');
 });
+
+test('an exact listing time (as Goofish gives) normalizes to that instant', () => {
+  const range = listedAgoToUnixRange('2023-11-21T08:18:07.000Z', '2026-12-04T00:00:00.000Z');
+  assert.equal(range.earliestUnix, Date.parse('2023-11-21T08:18:07.000Z') / 1000);
+  assert.equal(range.latestUnix, range.earliestUnix);
+  assert.equal(range.confidence, 'exact');
+  assert.equal(range.source, 'detail_listed_at');
+  assert.equal(listedAgoToUnixRange('2天前', ''), null, 'relative times still need an anchor');
+});

@@ -25,9 +25,9 @@ class RemoteWorkerApiClient {
     }
   }
 
-  async request(method, pathname, body) {
+  async request(method, pathname, body, { timeoutMs = this.timeoutMs } = {}) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(`${this.hostUrl}${pathname}`, {
         method,
@@ -64,6 +64,14 @@ class RemoteWorkerApiClient {
 
   claim(sessionId, body) {
     return this.request('POST', `/api/v2/remote-workers/sessions/${encodeURIComponent(sessionId)}/claims`, body);
+  }
+
+  taskLease(sessionId, body, taskId = '', action = '') {
+    const path = `/api/v2/remote-workers/sessions/${encodeURIComponent(sessionId)}/task-queue`;
+    const suffix = taskId ? `/${encodeURIComponent(taskId)}/${action}` : '';
+    // a long-polling claim is held by the host for up to waitMs
+    const waitMs = Number(body?.waitMs) || 0;
+    return this.request('POST', path + suffix, body, waitMs ? { timeoutMs: this.timeoutMs + waitMs } : {});
   }
 
   uploadEvents(sessionId, body) {

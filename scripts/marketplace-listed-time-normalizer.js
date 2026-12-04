@@ -133,7 +133,26 @@ function unixSecondsFromIso(value) {
   return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : null;
 }
 
+// Some sites give the exact listing time (Goofish: gmtCreate), stored as an ISO timestamp.
+const EXACT_ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
 function listedAgoToUnixRange(listedAgo, anchorIso) {
+  const exact = String(listedAgo || '').trim();
+  if (EXACT_ISO_TIME.test(exact)) {
+    const unix = unixSecondsFromIso(exact);
+    if (unix === null) return null;
+    return {
+      earliestUnix: unix,
+      latestUnix: unix,
+      anchorUnix: unixSecondsFromIso(anchorIso),
+      language: '',
+      unit: 'instant',
+      value: 0,
+      confidence: 'exact',
+      source: 'detail_listed_at',
+      normalizedAt: new Date().toISOString(),
+    };
+  }
   const parsed = parseListedAgo(listedAgo);
   const anchorUnix = unixSecondsFromIso(anchorIso);
   if (!parsed || anchorUnix === null) return null;

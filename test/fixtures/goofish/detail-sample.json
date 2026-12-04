@@ -1,0 +1,163 @@
+{
+ "api": "mtop.taobao.idle.pc.detail",
+ "ret": [
+  "SUCCESS::调用成功"
+ ],
+ "v": "1.0",
+ "data": {
+  "itemDO": {
+   "itemId": 900000000001,
+   "title": "样例 胶片相机 T4",
+   "desc": "样例 胶片相机 T4\n成色如图，功能正常。\n附带电池一节。",
+   "soldPrice": "950",
+   "originalPrice": "0",
+   "transportFee": "0.00",
+   "quantity": 1,
+   "itemStatus": 0,
+   "itemStatusStr": "在线",
+   "gmtCreate": 1780558727000,
+   "wantCnt": 3,
+   "collectCnt": 8,
+   "browseCnt": 845,
+   "cpvLabels": [
+    {
+     "valueObject": "121366812",
+     "valueId": 121366812,
+     "propertyName": "品牌",
+     "valueName": "雅西卡",
+     "propertyId": 20000
+    },
+    {
+     "valueObject": "1451890569",
+     "valueId": 1451890569,
+     "propertyName": "成色",
+     "valueName": "轻微使用痕迹",
+     "propertyId": 20879
+    },
+    {
+     "valueObject": "20213",
+     "valueId": 20213,
+     "propertyName": "电源方式",
+     "valueName": "其他",
+     "propertyId": 31514
+    },
+    {
+     "valueObject": "43845",
+     "valueId": 43845,
+     "propertyName": "胶卷类型",
+     "valueName": "彩色",
+     "propertyId": 34553
+    },
+    {
+     "valueObject": "11960327418",
+     "valueId": 11960327418,
+     "propertyName": "功能状态",
+     "valueName": "功能完好无维修",
+     "propertyId": 20019
+    }
+   ],
+   "itemLabelExtList": [
+    {
+     "propertyText": "分类",
+     "text": "胶卷相机",
+     "valueText": "胶卷相机"
+    },
+    {
+     "propertyText": "品牌",
+     "text": "雅西卡",
+     "valueText": "雅西卡"
+    },
+    {
+     "propertyText": "成色",
+     "text": "轻微使用痕迹",
+     "valueText": "轻微使用痕迹"
+    },
+    {
+     "propertyText": "电源方式",
+     "text": "其他",
+     "valueText": "其他"
+    },
+    {
+     "propertyText": "胶卷类型",
+     "text": "彩色",
+     "valueText": "彩色"
+    },
+    {
+     "propertyText": "功能状态",
+     "text": "功能完好无维修",
+     "valueText": "功能完好无维修"
+    }
+   ],
+   "itemCatDTO": {
+    "catId": 50025387,
+    "leafId": 45,
+    "rootChannelCatId": 126866998,
+    "sugShow": false,
+    "level3ChannelCatId": 126878468,
+    "tbCatId": 140115,
+    "channelCatId": 126864790,
+    "level2ChannelCatId": 126870030
+   },
+   "categoryId": 50025387,
+   "priceRelativeTags": [
+    {
+     "text": "包邮"
+    }
+   ],
+   "commonTags": [
+    {
+     "text": "包邮"
+    }
+   ],
+   "imageInfos": [
+    {
+     "url": "http://img.alicdn.com/bao/uploaded/i0/sample-0.jpg",
+     "widthSize": 1440,
+     "heightSize": 1920,
+     "major": true
+    },
+    {
+     "url": "http://img.alicdn.com/bao/uploaded/i1/sample-1.jpg",
+     "widthSize": 1440,
+     "heightSize": 1920,
+     "major": false
+    },
+    {
+     "url": "http://img.alicdn.com/bao/uploaded/i2/sample-2.jpg",
+     "widthSize": 1440,
+     "heightSize": 1920,
+     "major": false
+    }
+   ]
+  },
+  "sellerDO": {
+   "sellerId": 123456789,
+   "nick": "样例卖家",
+   "city": "重庆",
+   "publishCity": "重庆",
+   "signature": "样例签名",
+   "userRegDay": 3527,
+   "hasSoldNumInteger": 2,
+   "newGoodRatioRate": "100%",
+   "lastVisitTime": "11天前来过",
+   "idleFishCreditTag": {
+    "trackParams": {
+     "sellerLevel": "4"
+    }
+   }
+  },
+  "buyerDO": {
+   "buyerId": 111,
+   "isCollected": false
+  },
+  "b2cBuyerDO": {
+   "favored": false
+  },
+  "trackParams": {
+   "itemId": "900000000001",
+   "buyerId": "111",
+   "buyerOptions": "x",
+   "sellerId": "123456789"
+  }
+ }
+}

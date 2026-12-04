@@ -47,7 +47,7 @@ function profileRoots(options = {}, env = process.env) {
   return [...new Set(roots)];
 }
 
-async function fetchJson(url, timeoutMs = 800) {
+async function fetchJson(url, timeoutMs = 2000) {
   const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
@@ -278,6 +278,7 @@ function inputCommands(action, viewport) {
       let url;
       try { url = new URL(String(action.url || '')); } catch { throw new Error('url is not valid'); }
       if (!/^https?:$/.test(url.protocol)) throw new Error('Only http and https URLs can be opened');
+      if (!require('./marketplace-egress-guard').isOpenableUrl(url.href)) throw new Error('Only sites on the public internet can be opened (not this server, the local network or other private addresses)');
       return [['Page.navigate', { url: url.href }]];
     }
     case 'back':
@@ -362,7 +363,45 @@ function createLiveViewApi(options = {}, env = process.env) {
     classify: (url) => require('./marketplace-manual-capture').classifyMarketplaceUrl(url),
     log: (line) => log(line),
   });
+  // ---- passive network tap: the API responses each tab loaded, for "Collect this page"
+  // (marketplace-live-network-tap.js); only where collecting is possible.
+  const tap = require('./marketplace-live-network-tap').createNetworkTap({
+    CdpConnection,
+    fetchJson,
+    wants: (url) => require('./marketplace-sites').tapsResponse(url),
+    log: (line) => log(line),
+  });
+  const bookmarks = require('./marketplace-live-bookmarks').createBookmarkStore({ rootDir: path.resolve(options.rootDir || process.cwd()) });
   const sessions = require('./marketplace-live-sessions').createSessionStore({ rootDir: path.resolve(options.rootDir || process.cwd()), log: (line) => log(line) });
+
+  // ---- collect sessions: what a person collects at one browser is one run (a run id on the
+  // listing events, like a worker run), so the page can list it and the dashboard can filter
+  // by it (listings | where collected_in == "<run id>"). A new run starts when a browser is
+  // opened from this page or when asked; after a server restart a run that saw a collect in
+  // the last 30 minutes carries on.
+  const collectRuns = new Map();          // browser id -> run id
+  const RUN_RESUME_MS = 30 * 60 * 1000;
+  const runPrefix = (browserId) => `live-${browserId}-`;
+  const newRunId = (browserId) => `${runPrefix(browserId)}${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}`;
+  const collectDbReady = () => Boolean(options.db) && (!options.dbDialect || options.dbDialect === 'sqlite');
+  function recentRuns(browserId, limit = 20) {
+    if (!collectDbReady()) return [];
+    return require('./marketplace-homepage-db').listListingEventRuns(options.db, { prefix: runPrefix(browserId), limit });
+  }
+  function currentRun(browserId, { create = false } = {}) {
+    if (collectRuns.has(browserId)) return collectRuns.get(browserId);
+    const latest = recentRuns(browserId, 1)[0];
+    let runId = latest && Date.now() - Date.parse(latest.last_event_at) < RUN_RESUME_MS ? latest.run_id : '';
+    if (!runId && create) runId = newRunId(browserId);
+    if (runId) collectRuns.set(browserId, runId);
+    return runId;
+  }
+  function startNewRun(browserId) {
+    const runId = newRunId(browserId);
+    collectRuns.set(browserId, runId);
+    log(`live_view_collect_run_started browser=${browserId} run=${runId}`);
+    return runId;
+  }
 
   // ---- browsers opened by hand (no worker): profile id -> { child, heartbeatFile, startedAt, url }
   const operatorSessions = new Map();
@@ -404,6 +443,7 @@ function createLiveViewApi(options = {}, env = process.env) {
     operatorSessions.set(profileId, session);
     child.on('exit', (code) => {
       if (operatorSessions.get(profileId) === session) operatorSessions.delete(profileId);
+      lastListed.delete(profileId);            // gone for sure: no grace listing
       releaseControl(profileId, 'operator_browser_closed');
       log(`live_view_operator_browser_exited profile=${profileId} code=${code}`);
     });
@@ -417,6 +457,7 @@ function createLiveViewApi(options = {}, env = process.env) {
       }
       if ((await listBrowsers()).some((b) => b.id === profileId)) {
         log(`live_view_operator_browser_opened profile=${profileId} pid=${child.pid}`);
+        if (collectDbReady()) startNewRun(profileId);
         return { id: profileId, pid: child.pid };
       }
     }
@@ -447,8 +488,10 @@ function createLiveViewApi(options = {}, env = process.env) {
         const info = await session.send('Target.getTargetInfo').catch(() => null);
         await session.detach().catch(() => {});
         if (info?.targetInfo?.targetId === page.targetId) {
-          const result = await captureMarketplacePage(candidate, options.db, { rootDir });
-          log(`live_view_page_collected browser=${browser.id} type=${result.type} stored=${result.stored} cards=${result.cards ?? ''} listing=${result.listingId || ''}`);
+          const runId = currentRun(browser.id, { create: true });
+          const tapped = tap.responses(browser.id, page.targetId);
+          const result = await captureMarketplacePage(candidate, options.db, { rootDir, runId, workerId: `live-view:${browser.id}`, browserId: browser.id, tapped });
+          log(`live_view_page_collected browser=${browser.id} run=${runId} type=${result.type} stored=${result.stored} cards=${result.cards ?? ''} listing=${result.listingId || ''} related=${result.relatedCards ?? ''} tapped=${tapped.length} reloaded=${result.reloaded ?? ''}`);
           return result;
         }
       }
@@ -502,6 +545,12 @@ function createLiveViewApi(options = {}, env = process.env) {
     maxFps: Number(env.MARKETPLACE_LIVE_VIEW_MAX_FPS) || DEFAULTS.maxFps,
   };
 
+  // A browser whose DevTools port does not answer once (busy page, a slow moment on the
+  // server) is still listed for a few seconds from its last answer, so the stream, control
+  // and the network tap do not drop it on one missed probe. A browser that has exited loses
+  // its port file or keeps failing, and is gone after the grace period.
+  const lastListed = new Map();   // profile id -> { at, port, version, targets }
+  const PROBE_GRACE_MS = 10000;
   async function listBrowsers() {
     const found = [];
     for (const root of roots) {
@@ -514,10 +563,18 @@ function createLiveViewApi(options = {}, env = process.env) {
         try { port = Number.parseInt(fs.readFileSync(path.join(profileDir, PORT_FILE), 'utf8').split('\n')[0], 10); } catch { continue; }
         if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
         try {
-          const [version, targets] = await Promise.all([
-            fetchJson(`http://127.0.0.1:${port}/json/version`),
-            fetchJson(`http://127.0.0.1:${port}/json/list`),
-          ]);
+          let version, targets;
+          try {
+            [version, targets] = await Promise.all([
+              fetchJson(`http://127.0.0.1:${port}/json/version`),
+              fetchJson(`http://127.0.0.1:${port}/json/list`),
+            ]);
+            lastListed.set(entry.name, { at: Date.now(), port, version, targets });
+          } catch (error) {
+            const last = lastListed.get(entry.name);
+            if (!last || last.port !== port || Date.now() - last.at > PROBE_GRACE_MS) { lastListed.delete(entry.name); throw error; }
+            ({ version, targets } = last);
+          }
           found.push({
             id: entry.name,
             profileDir,
@@ -533,10 +590,15 @@ function createLiveViewApi(options = {}, env = process.env) {
               kind: require('./marketplace-manual-capture').classifyMarketplaceUrl(t.url), // lazy: avoids a require cycle
               webSocketDebuggerUrl: t.webSocketDebuggerUrl,
               streaming: hubs.has(`${entry.name}/${t.id}`) ? hubs.get(`${entry.name}/${t.id}`).viewers.size : 0,
+              tapped: tap.count(entry.name, t.id), // API responses held for "Collect this page" (-1: not tapping)
             })),
           });
         } catch { /* stale port file: the browser has exited */ }
       }
+    }
+    if (collectDbReady()) {
+      for (const browser of found) tap.ensure(browser.id, browser.port);
+      tap.retain(found.map((browser) => browser.id));
     }
     return found;
   }
@@ -566,7 +628,7 @@ function createLiveViewApi(options = {}, env = process.env) {
   // returns true when it handled the request
   async function handle(request, response, requestUrl, access, helpers) {
     const { pathname } = requestUrl;
-    if (!/^\/api\/live-(browsers|recordings|sessions)(\/|$)/.test(pathname)) return false;
+    if (!/^\/api\/live-(browsers|recordings|sessions|collected|bookmarks)(\/|$)/.test(pathname)) return false;
     const { writeJson, writeAuthError } = helpers;
     if (!access.role) { writeAuthError(response, access); return true; }
     if (!enabled) {
@@ -627,6 +689,21 @@ function createLiveViewApi(options = {}, env = process.env) {
       fs.createReadStream(file).pipe(response);
       return true;
     }
+    // bookmarks: the sites' own pages plus saved ones (read tokens may look, admin edits)
+    if (pathname === '/api/live-bookmarks' && request.method === 'GET') {
+      writeJson(response, 200, bookmarks.list());
+      return true;
+    }
+    if (pathname === '/api/live-bookmarks' && request.method === 'POST') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      let body;
+      try { body = await readJsonBody(request); } catch (error) { writeJson(response, 400, { error: error.message }); return true; }
+      try {
+        if (body.action === 'remove') writeJson(response, 200, { removed: bookmarks.remove(String(body.id || '')) });
+        else writeJson(response, 201, { bookmark: bookmarks.add({ label: body.label, url: body.url }) });
+      } catch (error) { writeJson(response, error.status || 500, { error: error.message }); }
+      return true;
+    }
     // saved sessions: admin only; values never leave the server
     if (pathname === '/api/live-sessions' && request.method === 'GET') {
       if (!access.canWrite) { writeAuthError(response, access); return true; }
@@ -638,6 +715,36 @@ function createLiveViewApi(options = {}, env = process.env) {
       if (!access.canWrite) { writeAuthError(response, access); return true; }
       try { writeJson(response, 200, { ok: sessions.remove(decodeURIComponent(sessionDelete[1])) }); }
       catch (error) { writeJson(response, error.status || 500, { error: error.message }); }
+      return true;
+    }
+
+    // collect sessions: the listings collected at a browser, and the events, per run (read-only tokens may look)
+    if (pathname === '/api/live-collected' && request.method === 'GET') {
+      if (!collectDbReady()) { writeJson(response, 501, { error: 'Collected listings need the SQLite deployment' }); return true; }
+      const browserId = String(requestUrl.searchParams.get('browser') || '');
+      if (!SAFE_ID.test(browserId)) { writeJson(response, 400, { error: 'browser is required' }); return true; }
+      const current = currentRun(browserId);
+      const asked = String(requestUrl.searchParams.get('run') || '');
+      const runId = asked && asked.startsWith(runPrefix(browserId)) ? asked : current;
+      const db = require('./marketplace-homepage-db');
+      writeJson(response, 200, {
+        browser: browserId,
+        currentRunId: current,
+        runId,
+        runs: recentRuns(browserId),
+        items: runId ? db.listRunListings(options.db, runId) : [],
+        events: runId ? db.listRunEvents(options.db, runId) : [],
+      });
+      return true;
+    }
+    if (pathname === '/api/live-collected/new' && request.method === 'POST') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      if (!collectDbReady()) { writeJson(response, 501, { error: 'Collected listings need the SQLite deployment' }); return true; }
+      let body;
+      try { body = await readJsonBody(request); } catch (error) { writeJson(response, 400, { error: error.message }); return true; }
+      const browserId = String(body.browser || '');
+      if (!SAFE_ID.test(browserId)) { writeJson(response, 400, { error: 'browser is required' }); return true; }
+      writeJson(response, 201, { runId: startNewRun(browserId) });
       return true;
     }
 
@@ -790,7 +897,7 @@ function createLiveViewApi(options = {}, env = process.env) {
         }
         const commands = inputCommands(body, viewport);
         const point = commands.map(([, params]) => params).find((params) => Number.isFinite(params?.x));
-        await recorder.beforeInput(found.browser.id, body, point);   // no-op unless recording
+        await recorder.beforeInput(found.browser.id, body, point, found.page);   // no-op unless recording; follows the tab
         const started = Date.now();
         for (const [method, params] of commands) await cdp.send(method, params);
         writeJson(response, 200, { ok: true, type: body.type, ms: Date.now() - started });
@@ -812,12 +919,14 @@ function createLiveViewApi(options = {}, env = process.env) {
     for (const id of [...operatorSessions.keys()]) closeOperatorBrowser(id);
     clearInterval(heartbeat);
     for (const hub of hubs.values()) hub.shutdown();
+    tap.shutdown();
   }
 
   return { enabled, settings, roots, listBrowsers, handle, close, operatorSessionForProfile, openOperatorBrowser, closeOperatorBrowser };
 }
 
 module.exports = {
+  CdpConnection,
   LEASE_MS,
   createLiveViewApi,
   findWorkerForProfile,

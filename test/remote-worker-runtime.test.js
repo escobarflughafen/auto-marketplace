@@ -23,6 +23,7 @@ const {
 } = require('../scripts/remote-worker-runtime');
 const {
   openRemoteWorkerLocalStore,
+  getState,
   setState,
   appendOutboxEvent,
 } = require('../scripts/remote-worker-local-store');
@@ -723,4 +724,118 @@ test('parseArgs forwards collector-specific flags to the adapter runtime', () =>
     '--query', 'ricoh gr1',
     '--homepage-search',
   ]);
+});
+
+test('a drain received during a task prevents the next command from starting', { timeout: 2000 }, async (t) => {
+  const root = createTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = new RemoteWorkerRuntime({
+    localDbPath: path.join(root, 'worker.db'),
+    workerId: 'worker',
+    workerToken: 'test-token',
+    hostUrl: 'http://127.0.0.1',
+    heartbeatIntervalMs: 5,
+    pollIntervalMs: 20,
+  });
+  t.after(() => runtime.close());
+  runtime.sessionId = 'session';
+  runtime.syncPendingUploads = async () => {};
+  runtime.syncPendingCommandAcks = async () => {};
+  const heartbeats = [];
+  runtime.sendHeartbeat = async (state) => heartbeats.push(state);
+  const first = { commandId: 'first', commandType: 'execute_task' };
+  const second = { commandId: 'second', commandType: 'execute_task' };
+  const drain = { commandId: 'drain', commandType: 'drain' };
+  let polls = 0;
+  let drainAck;
+  const drained = new Promise((resolve) => { drainAck = resolve; });
+  runtime.api.pollCommands = async () => ({
+    commands: polls++ === 0 ? [first, second] : [first, second, drain],
+  });
+  runtime.api.ackCommand = async (sessionId, commandId) => {
+    assert.equal(commandId, drain.commandId);
+    drainAck();
+  };
+  const executed = [];
+  runtime.executeTaskCommand = async (command) => {
+    executed.push(command.commandId);
+    await drained;
+  };
+  const result = await runtime.runOnce();
+  assert.deepEqual(executed, ['first']);
+  assert.equal(result.drainRequested, true);
+  assert.ok(heartbeats.filter((state) => state === 'working').length >= 2);
+  assert.equal(heartbeats.at(-1), 'draining');
+});
+
+test('a blocked browser profile waits longer each time, and Resume retries at once', async (t) => {
+  const { blockedWaitMs } = require('../scripts/remote-worker-runtime');
+  assert.deepEqual([1, 2, 3, 4, 7, 8, 20].map((n) => blockedWaitMs(n) / 60_000), [1, 2, 4, 8, 60, 60, 60]);
+
+  const root = createTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = new RemoteWorkerRuntime({
+    localDbPath: path.join(root, 'worker.db'), workerId: 'worker', workerToken: 'test-token', hostUrl: 'http://127.0.0.1',
+  });
+  t.after(() => runtime.close());
+  runtime.goofishProfileId = 'profile-a';
+  runtime.goofish = { profileBusy: () => false };
+  const wait = () => getState(runtime.db, 'goofishReadiness').validUntil - Date.now();
+
+  runtime.rememberBrowserReadiness('blocked');
+  assert.equal(runtime.browserReadiness(), 'blocked');
+  assert.ok(wait() > 55_000 && wait() <= 60_000, 'first block: one minute');
+  runtime.rememberBrowserReadiness('blocked');
+  runtime.rememberBrowserReadiness('blocked');
+  assert.ok(wait() > 235_000 && wait() <= 240_000, 'third block in a row: four minutes');
+
+  // Resume from the dashboard is the manual override
+  runtime.sessionId = 'session';
+  runtime.api.pollCommands = async () => ({ commands: [{ commandId: 'resume-1', commandType: 'resume' }] });
+  runtime.api.ackCommand = async () => ({});
+  await runtime.pollCommands();
+  assert.equal(runtime.browserReadiness(), 'unknown', 'Resume makes the worker try again now');
+  runtime.rememberBrowserReadiness('blocked');
+  assert.ok(wait() > 475_000 && wait() <= 480_000, 'a block right after the manual retry keeps backing off');
+
+  runtime.rememberBrowserReadiness('ready');
+  runtime.rememberBrowserReadiness('blocked');
+  assert.ok(wait() <= 60_000, 'success starts the wait over');
+});
+
+test('Facebook feed and search tasks run in the Facebook browser, and idle claims wait on the host', async (t) => {
+  const root = createTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = new RemoteWorkerRuntime({
+    localDbPath: path.join(root, 'worker.db'), workerId: 'worker', workerToken: 'test-token', hostUrl: 'http://127.0.0.1',
+  });
+  t.after(() => runtime.close());
+  const runs = [];
+  runtime.facebook = {
+    profileBusy: () => false,
+    run: async (args) => {
+      runs.push(args);
+      return { cycleSummary: { totalCollected: 0, collectionStats: { stopReason: 'max_items' } } };
+    },
+  };
+  const task = {
+    taskType: 'collect_search_results', strategy: 'facebook_search',
+    payload: { adapterArgs: ['--keyword-targets', '[{"keyword":"Pentax 67"}]', '--max-items', '20'] },
+  };
+  const output = await runtime.executeLeasedBrowserTask(task, 'lease-1');
+  assert.deepEqual(output.result, { count: 0, stopReason: 'max_items' });
+  assert.deepEqual(runs[0].slice(0, 4), ['--keyword-targets', '[{"keyword":"Pentax 67"}]', '--max-items', '20']);
+  assert.ok(runs[0].includes('--once'));
+  assert.equal(runs[0][runs[0].indexOf('--worker-id') + 1], 'leased-facebook:lease-1');
+  await assert.rejects(runtime.executeLeasedBrowserTask({ ...task, strategy: 'goofish_search' }, 'lease-2'), /cannot run goofish_search/);
+
+  // the API client gives a held claim time to come back
+  const timeouts = [];
+  runtime.api.request = async (_method, _path, body, options = {}) => {
+    timeouts.push([body?.waitMs || 0, options.timeoutMs || runtime.api.timeoutMs]);
+    return { attempt: null, waited: true };
+  };
+  await runtime.api.taskLease('session', { workerId: 'worker', waitMs: 20_000 });
+  await runtime.api.taskLease('session', { workerId: 'worker' });
+  assert.deepEqual(timeouts, [[20_000, 30_000], [0, 10_000]]);
 });

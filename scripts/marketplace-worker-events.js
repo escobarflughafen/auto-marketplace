@@ -3,6 +3,8 @@ const WORKER_TYPES = Object.freeze({
   RESOLVER: 'resolver',
   BACKLOG_INDEXER: 'backlog_indexer',
   PROFILE_ONBOARDER: 'profile_onboarder',
+  // a person collecting pages by hand in the Live browser view (marketplace-manual-capture.js)
+  OPERATOR: 'operator',
 });
 
 const WORKER_STRATEGIES = Object.freeze({
@@ -10,6 +12,7 @@ const WORKER_STRATEGIES = Object.freeze({
   resolver: Object.freeze(['queue', 'selected', 'filtered']),
   backlog_indexer: Object.freeze(['resolved_metadata']),
   profile_onboarder: Object.freeze(['guided_login']),
+  operator: Object.freeze(['live_view']),
 });
 
 const EVENT_SCOPES = Object.freeze({
@@ -172,10 +175,10 @@ const EVENT_DEFINITIONS = Object.freeze([
     eventType: 'listing_observed',
     scope: EVENT_SCOPES.LISTING,
     table: 'listing_events',
-    workerTypes: [WORKER_TYPES.COLLECTOR],
-    strategies: WORKER_STRATEGIES.collector,
+    workerTypes: [WORKER_TYPES.COLLECTOR, WORKER_TYPES.OPERATOR],
+    strategies: [...WORKER_STRATEGIES.collector, ...WORKER_STRATEGIES.operator],
     requiredPayloadKeys: ['listingId', 'href', 'source', 'outcome'],
-    optionalPayloadKeys: ['sourceKeyword', 'rank', 'cardTitle', 'cardText'],
+    optionalPayloadKeys: ['sourceKeyword', 'rank', 'cardTitle', 'cardText', 'site', 'origin', 'pageUrl'],
   }),
   freezeDefinition({
     eventType: 'collector_cycle_completed',
@@ -342,8 +345,8 @@ const EVENT_DEFINITIONS = Object.freeze([
     eventType: 'detail_capture_succeeded',
     scope: EVENT_SCOPES.LISTING,
     table: 'listing_events',
-    workerTypes: [WORKER_TYPES.RESOLVER],
-    strategies: WORKER_STRATEGIES.resolver,
+    workerTypes: [WORKER_TYPES.RESOLVER, WORKER_TYPES.OPERATOR],
+    strategies: [...WORKER_STRATEGIES.resolver, ...WORKER_STRATEGIES.operator],
     requiredPayloadKeys: ['listingId', 'attempt'],
     optionalPayloadKeys: ['claimId', 'title', 'price', 'screenshotPath', 'snapshotPath', 'contentHash'],
   }),
@@ -351,8 +354,8 @@ const EVENT_DEFINITIONS = Object.freeze([
     eventType: 'detail_capture_bypassed',
     scope: EVENT_SCOPES.LISTING,
     table: 'listing_events',
-    workerTypes: [WORKER_TYPES.RESOLVER],
-    strategies: WORKER_STRATEGIES.resolver,
+    workerTypes: [WORKER_TYPES.RESOLVER, WORKER_TYPES.OPERATOR],
+    strategies: [...WORKER_STRATEGIES.resolver, ...WORKER_STRATEGIES.operator],
     requiredPayloadKeys: ['listingId', 'attempt', 'reason'],
     optionalPayloadKeys: ['claimId', 'availabilityStatus', 'screenshotPath', 'snapshotPath'],
   }),
@@ -387,8 +390,8 @@ const EVENT_DEFINITIONS = Object.freeze([
     eventType: 'listing_unavailable',
     scope: EVENT_SCOPES.LISTING,
     table: 'listing_events',
-    workerTypes: [WORKER_TYPES.RESOLVER],
-    strategies: WORKER_STRATEGIES.resolver,
+    workerTypes: [WORKER_TYPES.RESOLVER, WORKER_TYPES.OPERATOR],
+    strategies: [...WORKER_STRATEGIES.resolver, ...WORKER_STRATEGIES.operator],
     requiredPayloadKeys: ['listingId', 'attempt', 'reason'],
     optionalPayloadKeys: ['claimId', 'unavailableSignal'],
   }),

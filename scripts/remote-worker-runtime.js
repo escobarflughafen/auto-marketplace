@@ -3,6 +3,9 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const { setTimeout: delay } = require('node:timers/promises');
+const { browserProfileId } = require('./marketplace-task-profile');
+const { createMarketplaceBrowserTaskExecutor } = require('./goofish-task-executor');
 const { DatabaseSync } = require('node:sqlite');
 const { listedAgoToUnixRange } = require('./marketplace-listed-time-normalizer');
 const { RemoteWorkerApiClient } = require('./remote-worker-api-client');
@@ -44,6 +47,8 @@ Options:
   --strategy STRATEGY        Default: resolved_metadata
   --source-id ID             Default: installable-runtime
   --once                     Run one claim/sync cycle and exit.
+  REMOTE_WORKER_GOOFISH_PROFILE  Use this local Chrome profile for Goofish tasks.
+  REMOTE_WORKER_FACEBOOK_PROFILE Use this local Chrome profile for Facebook Resolve.
   --capacity N               Claim capacity. Default: 1
   --batch-size N             Listing batch size per claim. Default: 10
   --artifact-batch-size N    Artifact manifests per upload. Default: 25
@@ -86,6 +91,8 @@ function parseArgs(argv) {
     eventsFile: '',
     json: false,
     adapterArgs: [],
+    persistentGoofishProfile: process.env.REMOTE_WORKER_GOOFISH_PROFILE || '',
+    persistentFacebookProfile: process.env.REMOTE_WORKER_FACEBOOK_PROFILE || '',
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -459,8 +466,16 @@ function readCollectorRunEvents(dbPath, adapterRunId) {
   }
 }
 
+const BLOCKED_WAIT_MAX_MS = 60 * 60_000;
+function blockedWaitMs(streak) {
+  return Math.min(60_000 * 2 ** Math.max(0, streak - 1), BLOCKED_WAIT_MAX_MS);
+}
+
 class RemoteWorkerRuntime {
   constructor(options = {}) {
+    if (options.persistentGoofishProfile && options.persistentFacebookProfile) {
+      throw new Error('Configure one marketplace profile per worker. Start separate workers for Goofish and Facebook.');
+    }
     this.options = {
       ...options,
       workerToken: loadWorkerToken(options),
@@ -472,9 +487,30 @@ class RemoteWorkerRuntime {
       workerToken: this.options.workerToken,
       timeoutMs: this.options.timeoutMs,
     });
-    this.sessionId = getState(this.db, 'session', {})?.sessionId || '';
+    this.goofishProfileId = options.persistentGoofishProfile
+      ? browserProfileId(options.persistentGoofishProfile)
+      : '';
+    this.facebookProfileId = options.persistentFacebookProfile
+      ? browserProfileId(options.persistentFacebookProfile)
+      : '';
+    this.savedSession = getState(this.db, 'session', {}) || {};
+    this.sessionId = this.savedSession.sessionId || '';
     this.shutdownRequested = false;
-    this.drainRequested = false;
+    this.shutdownSignal = new AbortController();
+    this.drainRequested = getState(this.db, 'workerControl', {}).drained === true;
+    this.goofish = options.persistentGoofishProfile
+      ? createMarketplaceBrowserTaskExecutor({ profile: options.persistentGoofishProfile })
+      : null;
+    this.facebook = options.persistentFacebookProfile
+      ? createMarketplaceBrowserTaskExecutor({ profile: options.persistentFacebookProfile, site: 'facebook' })
+      : null;
+  }
+
+  get browserExecutor() { return this.goofish || this.facebook; }
+
+  requestShutdown() {
+    this.shutdownRequested = true;
+    this.shutdownSignal.abort();
   }
 
   close() {
@@ -498,20 +534,40 @@ class RemoteWorkerRuntime {
         claims: true,
         artifactManifests: true,
         taskEnvelope: true,
+        resumeControl: true,
+        leasedGoofish: Boolean(this.goofish),
+        leasedGoofishResolve: Boolean(this.goofish),
+        goofishProfileId: this.goofishProfileId,
+        leasedFacebookResolve: Boolean(this.facebook),
+        leasedFacebookCollect: Boolean(this.facebook),
+        facebookProfileId: this.facebookProfileId,
       },
       lastCheckpoint: {
         lastAckedSequence: getState(this.db, 'checkpoint', { lastAckedSequence: 0 })?.lastAckedSequence || 0,
       },
     });
     this.sessionId = registered.sessionId;
-    setState(this.db, 'session', {
+    this.savedSession = {
       sessionId: this.sessionId,
       registeredAt: new Date().toISOString(),
-    });
+      resumeControl: true,
+      leasedGoofish: Boolean(this.goofish),
+      leasedGoofishResolve: Boolean(this.goofish),
+      goofishProfileId: this.goofishProfileId,
+      leasedFacebookResolve: Boolean(this.facebook),
+      leasedFacebookCollect: Boolean(this.facebook),
+      facebookProfileId: this.facebookProfileId,
+    };
+    setState(this.db, 'session', this.savedSession);
     return registered;
   }
 
   async sendHeartbeat(runtimeState = 'working') {
+    if (runtimeState === 'idle' && this.browserExecutor) {
+      const readiness = this.browserReadiness();
+      if (readiness === 'blocked') runtimeState = 'needs_sign_in';
+      if (readiness === 'profile_busy') runtimeState = 'profile_in_use';
+    }
     const pendingEventCount = countPendingOutboxEvents(this.db);
     const pendingArtifacts = countPendingArtifacts(this.db);
     return this.api.heartbeat(this.sessionId, {
@@ -685,23 +741,27 @@ class RemoteWorkerRuntime {
     return { acked: pending.length };
   }
 
-  async pollCommands() {
+  async pollCommands({ controlsOnly = false } = {}) {
     const result = await this.api.pollCommands(this.sessionId, { limit: 25 });
     const commands = result.commands || [];
     const executable = [];
     for (const command of commands) {
+      const executableCommand = ['run_collector_once', 'execute_task'].includes(command.commandType);
+      if (controlsOnly && executableCommand) continue;
       const existing = getLocalCommand(this.db, command.commandId);
       appendLocalCommand(this.db, command);
-      if (command.commandType === 'drain') {
-        this.drainRequested = true;
-      }
-      if (command.commandType === 'shutdown') {
-        this.shutdownRequested = true;
-      }
       if (existing?.completedAt || existing?.ackedAt) {
         continue;
       }
-      if (!['run_collector_once', 'execute_task'].includes(command.commandType)) {
+      if (command.commandType === 'drain' || command.commandType === 'resume') {
+        this.drainRequested = command.commandType === 'drain';
+        setState(this.db, 'workerControl', { drained: this.drainRequested });
+      }
+      if (command.commandType === 'resume') this.retryBlockedNow();   // the manual override
+      if (command.commandType === 'shutdown') {
+        this.requestShutdown();
+      }
+      if (!executableCommand) {
         await this.ackCommandDurably(command, {
           status: 'acked',
           payload: { accepted: true },
@@ -765,7 +825,11 @@ class RemoteWorkerRuntime {
       '--snapshot-file', paths.snapshotFile,
       '--once',
     ];
-    const result = await runNodeScript(args);
+    const result = strategy === 'goofish_search' && this.goofish
+      ? await this.goofish.run(args.slice(1))
+          .then(() => ({ code: 0 }))
+          .catch((error) => ({ code: 1, stderr: error.message || String(error) }))
+      : await runNodeScript(args);
     const replay = await this.replayCollectorAdapterRun(paths.adapterDbPath, adapterRunId, {
       workerType: overrides.workerType || 'collector',
       strategy,
@@ -1020,23 +1084,218 @@ class RemoteWorkerRuntime {
     return result;
   }
 
+  browserReadiness() {
+    if (this.drainRequested || this.shutdownRequested) return 'draining';
+    if (this.browserExecutor?.profileBusy?.()) return 'profile_busy';
+    const check = getState(this.db, 'goofishReadiness');
+    return check?.profileId === (this.goofishProfileId || this.facebookProfileId) && check.validUntil > Date.now()
+      ? check.readiness : 'unknown';
+  }
+
+  // A blocked profile (signed out, challenge, access blocked) waits longer after each
+  // block in a row: 1, 2, 4, 8, 16, 32 minutes, then at most an hour, so a worker does not
+  // keep poking a site that is challenging it. Success starts over; "Resume" from the
+  // dashboard (or retryBlockedNow) clears the wait at once.
+  rememberBrowserReadiness(readiness) {
+    const profileId = this.goofishProfileId || this.facebookProfileId;
+    const previous = getState(this.db, 'goofishReadiness');
+    const streak = readiness === 'blocked'
+      ? (previous?.profileId === profileId ? (previous.blockedStreak || 0) + 1 : 1)
+      : 0;
+    setState(this.db, 'goofishReadiness', {
+      profileId,
+      readiness,
+      blockedStreak: streak,
+      validUntil: Date.now() + (readiness === 'ready' ? 30 * 60_000 : blockedWaitMs(streak)),
+    });
+  }
+
+  retryBlockedNow() {
+    const check = getState(this.db, 'goofishReadiness');
+    if (check?.readiness !== 'blocked') return false;
+    // keep the streak, so a block right after the manual retry continues the backoff
+    setState(this.db, 'goofishReadiness', { ...check, readiness: 'unknown', validUntil: 0 });
+    return true;
+  }
+
+  // An idle worker's claim waits on the host (a long poll) up to this long, and is
+  // answered the moment there is a task or a command for it.
+  get taskWaitMs() {
+    return Number.isFinite(this.options.taskWaitMs) ? this.options.taskWaitMs : 20_000;
+  }
+
+  taskLease(attempt, action, input = {}) {
+    return this.api.taskLease(this.sessionId, {
+      workerId: this.options.workerId, leaseId: attempt?.leaseId,
+      ...(!attempt && { readiness: this.browserReadiness() }), ...input,
+    }, attempt?.task?.taskId, action);
+  }
+
+  async publishTaskCompletion(completion) {
+    const { attempt, output } = completion;
+    try {
+      if (output.defer) {
+        const result = await this.taskLease(attempt, 'defer', { reason: output.defer });
+        setState(this.db, 'goofishTaskCompletion', null);
+        return result.attempt;
+      }
+      if (output.error == null && !completion.syncing) {
+        await this.taskLease(attempt, 'sync');
+        completion.syncing = true;
+        setState(this.db, 'goofishTaskCompletion', completion);
+      }
+      let result;
+      try {
+        result = await this.taskLease(attempt, 'finish', output);
+      } catch (error) {
+        if (output.error != null || ![400, 413].includes(error.status)) throw error;
+        result = await this.taskLease(attempt, 'finish', { error: error.message });
+      }
+      setState(this.db, 'goofishTaskCompletion', null);
+      return result.attempt;
+    } catch (error) {
+      if (error.body?.error?.code === 'stale_task_lease') {
+        setState(this.db, 'goofishTaskCompletion', null);
+        return { status: 'lease_lost', task: attempt.task };
+      }
+      throw error;
+    }
+  }
+
+  async executeLeasedBrowserTask(task, leaseId) {
+    if (task.taskType === 'resolve_backlog_listing') {
+      const detail = await this.browserExecutor.resolve(task.payload.listing);
+      return { detail, result: { listingId: task.entityId, availability: detail.listingContent.availabilityStatus } };
+    }
+    if (task.taskType !== 'collect_search_results') throw new Error('Unsupported task type.');
+    const facebook = ['facebook_homepage', 'facebook_search'].includes(task.strategy);
+    const executor = facebook ? this.facebook : this.goofish;
+    if (!executor) throw new Error(`This worker cannot run ${task.strategy || 'this'} tasks.`);
+    const paths = this.collectorAdapterPaths(facebook ? task.strategy : 'goofish_search');
+    const adapterRunId = `leased-${facebook ? 'facebook' : 'goofish'}:${leaseId}`;
+    await fs.promises.mkdir(path.dirname(paths.adapterDbPath), { recursive: true });
+    const { cycleSummary } = await executor.run([
+      ...task.payload.adapterArgs,
+      '--db-path', paths.adapterDbPath,
+      '--worker-id', adapterRunId,
+      '--log-file', paths.logFile,
+      '--snapshot-file', paths.snapshotFile,
+      '--once',
+    ]);
+    const { listingEvents } = readCollectorRunEvents(paths.adapterDbPath, adapterRunId);
+    const observations = listingEvents.map((event) => ({
+      listingId: event.listingId,
+      query: String(event.payload.sourceKeyword || '').slice(0, 300),
+      title: String(event.payload.cardTitle || '').slice(0, 500),
+      text: String(event.payload.cardText || '').slice(0, 1200),
+      price: String(event.payload.price || '').slice(0, 100),
+      rank: event.payload.rank,
+    }));
+    if (observations.length !== cycleSummary.totalCollected) {
+      throw new Error('Collected listings are missing from the worker event store.');
+    }
+    return { observations, result: { count: observations.length, stopReason: cycleSummary.collectionStats.stopReason } };
+  }
+
+  async runLeasedBrowserTask(attempt) {
+    const task = normalizeTaskEnvelope(attempt.task);
+    if (this.drainRequested || this.shutdownRequested) {
+      const completion = { attempt, output: { defer: 'draining' } };
+      setState(this.db, 'goofishTaskCompletion', completion);
+      return this.publishTaskCompletion(completion);
+    }
+    try {
+      await this.taskLease(attempt, 'start');
+    } catch (error) {
+      if (error.body?.error?.code === 'stale_task_lease') return { status: 'lease_lost', task };
+      throw error;
+    }
+    let renewal;
+    let leaseLost = false;
+    const timer = setInterval(() => {
+      if (renewal || leaseLost) return;
+      renewal = this.taskLease(attempt, 'renew').catch((error) => {
+        if (error.body?.error?.code === 'stale_task_lease') leaseLost = true;
+      }).finally(() => { renewal = null; });
+    }, 30_000);
+    try {
+      let output;
+      try {
+        output = await this.executeLeasedBrowserTask(task, attempt.leaseId);
+        if (output.detail || output.observations?.length) this.rememberBrowserReadiness('ready');
+      } catch (error) {
+        const blocked = error.stopsRun || ['auth_required', 'no_results_signed_out', 'challenge', 'access_blocked'].includes(error.collectorStopReason);
+        if (blocked) this.rememberBrowserReadiness('blocked');
+        output = error.code === 'CHROME_PROFILE_BUSY' ? { defer: 'profile_busy' } : {
+          error: error.message || String(error),
+          retryable: error.code !== 'LISTING_UNAVAILABLE',
+        };
+      }
+      if (leaseLost) return { status: 'lease_lost', task };
+      const completion = { attempt, output };
+      setState(this.db, 'goofishTaskCompletion', completion);
+      return await this.publishTaskCompletion(completion);
+    } finally {
+      clearInterval(timer);
+      await renewal;
+    }
+  }
+
+  async whileWorking(execute) {
+    let heartbeat;
+    let controls;
+    const tick = () => {
+      if (!heartbeat) {
+        heartbeat = this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'working')
+          .catch(() => null).finally(() => { heartbeat = null; });
+      }
+    };
+    const poll = () => {
+      if (!controls) {
+        controls = this.pollCommands({ controlsOnly: true })
+          .catch(() => null).finally(() => { controls = null; });
+      }
+    };
+    tick();
+    const heartbeatTimer = setInterval(tick, this.options.heartbeatIntervalMs || 30000);
+    const controlTimer = setInterval(poll, this.options.pollIntervalMs || 5000);
+    try {
+      return await execute();
+    } finally {
+      clearInterval(heartbeatTimer);
+      clearInterval(controlTimer);
+      await Promise.all([heartbeat, controls]);
+    }
+  }
+
   async runOnce() {
-    await this.registerSession();
-    await this.sendHeartbeat('starting');
+    const registration = await this.registerSession();
+    await this.sendHeartbeat(this.shutdownRequested ? 'stopping'
+      : this.drainRequested ? 'draining' : registration.resumed ? 'idle' : 'starting');
     await this.syncPendingUploads({ drainAll: true });
     await this.syncPendingCommandAcks();
-    const commands = await this.pollCommands();
-    const executableCommands = commands.filter((command) => ['run_collector_once', 'execute_task'].includes(command.commandType));
+    const pendingTask = this.browserExecutor && getState(this.db, 'goofishTaskCompletion');
+    if (pendingTask?.attempt && pendingTask.output) await this.publishTaskCompletion(pendingTask);
+    if ((this.browserExecutor && !this.savedSession.resumeControl)
+      || (this.goofish && (!this.savedSession.leasedGoofishResolve || this.savedSession.goofishProfileId !== this.goofishProfileId))
+      || (this.facebook && (!this.savedSession.leasedFacebookResolve || !this.savedSession.leasedFacebookCollect
+        || this.savedSession.facebookProfileId !== this.facebookProfileId))) {
+      // Finish syncing the old protocol session before registering its replacement.
+      this.sessionId = '';
+      await this.registerSession();
+    }
+    const commands = await this.pollCommands({ controlsOnly: Boolean(this.facebook) });
+    const executableCommands = commands;
     const commandResults = [];
     for (const command of executableCommands) {
-      if (command.commandType === 'execute_task') {
-        commandResults.push(await this.executeTaskCommand(command));
-      } else {
-        commandResults.push(await this.executeCollectorCommand(command));
-      }
+      if (this.drainRequested || this.shutdownRequested || this.browserExecutor?.profileBusy?.()) break;
+      commandResults.push(await this.whileWorking(() => command.commandType === 'execute_task'
+        ? this.executeTaskCommand(command)
+        : this.executeCollectorCommand(command)));
     }
     if (executableCommands.length > 0) {
-      await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : 'idle');
+      if (this.browserExecutor && ['draining', 'profile_busy'].includes(this.browserReadiness())) await this.taskLease();
+      await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
       return {
         sessionId: this.sessionId,
         commands,
@@ -1047,9 +1306,9 @@ class RemoteWorkerRuntime {
         backpressure: null,
       };
     }
-    if (isCollectorRuntime(this.options)) {
-      const collectorResult = await this.executeCollectorAdapterRun();
-      await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : 'idle');
+    if (isCollectorRuntime(this.options) && !this.drainRequested && !this.shutdownRequested && !this.browserExecutor) {
+      const collectorResult = await this.whileWorking(() => this.executeCollectorAdapterRun());
+      await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
       return {
         sessionId: this.sessionId,
         commands,
@@ -1061,12 +1320,27 @@ class RemoteWorkerRuntime {
         backpressure: null,
       };
     }
+    if (this.browserExecutor) {
+      let taskResult = null;
+      const waitMs = this.options.once || this.drainRequested ? 0 : this.taskWaitMs;
+      const { attempt, waited } = await this.taskLease(null, undefined, waitMs ? { waitMs } : {});
+      // The host held the claim until there was work or a command (or the wait ran out), so
+      // go straight round again; after a task, too, so queued work runs back to back. A host
+      // that does not hold claims answers without "waited", and the usual pause applies.
+      this.skipPause = Boolean(attempt || waited);
+      if (attempt) taskResult = await this.whileWorking(() => this.runLeasedBrowserTask(attempt));
+      if (this.browserReadiness() === 'draining' || (attempt && ['blocked', 'profile_busy'].includes(this.browserReadiness()))) {
+        await this.taskLease();
+      }
+      await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
+      return { sessionId: this.sessionId, taskResult, drainRequested: this.drainRequested };
+    }
     const claimsResult = await this.claimWork();
     const claimResults = [];
     for (const claim of claimsResult.claims || []) {
       claimResults.push(await this.executeClaim(claim));
     }
-    await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : 'idle');
+    await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
     return {
       sessionId: this.sessionId,
       commands,
@@ -1097,8 +1371,15 @@ class RemoteWorkerRuntime {
           lastError: error.message || String(error),
         });
       }
-      if (this.options.once) break;
-      await new Promise((resolve) => setTimeout(resolve, this.options.pollIntervalMs));
+      if (this.options.once || this.shutdownRequested) break;
+      const skipPause = this.skipPause;
+      this.skipPause = false;
+      if (skipPause) continue;
+      try {
+        await delay(this.options.pollIntervalMs, undefined, { signal: this.shutdownSignal.signal });
+      } catch (error) {
+        if (error.name !== 'AbortError' || !this.shutdownRequested) throw error;
+      }
     }
     return {
       sessionId: this.sessionId,
@@ -1107,18 +1388,31 @@ class RemoteWorkerRuntime {
   }
 }
 
-async function run(options) {
+async function run(options, { handleSignals = false } = {}) {
   const runtime = new RemoteWorkerRuntime(options);
+  const stop = () => runtime.requestShutdown();
+  if (handleSignals) {
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
+  }
   try {
     return await (options.once ? runtime.runOnce() : runtime.runContinuous());
   } finally {
-    runtime.close();
+    if (handleSignals) {
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+    }
+    try {
+      await runtime.browserExecutor?.close();
+    } finally {
+      runtime.close();
+    }
   }
 }
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  const result = await run(options);
+  const result = await run(options, { handleSignals: true });
   if (options.json) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } else {
@@ -1142,4 +1436,5 @@ module.exports = {
   isCollectorRuntime,
   isTransientRemoteError,
   run,
+  blockedWaitMs,
 };

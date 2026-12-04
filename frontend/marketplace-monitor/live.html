@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="live-page">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -22,23 +22,96 @@
       document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', colorScheme);
     })();
   </script>
-  <link rel="stylesheet" href="/app/styles.css?v=ui-consistency-20261204">
+  <link rel="stylesheet" href="/app/styles.css?v=listing-photos-1-20261204">
   <link rel="stylesheet" href="/app/terminal.css?v=ui-consistency-20261204">
   <style>
     /* Live-browser-only layout. Colours, type and controls come from styles.css; the sizes
-       below repeat the dashboard's own values (measured on the Workers panel) so both pages
-       read as one app: 13px controls, 30px compact buttons, bold 12px muted labels, 12px mono
-       meta text, 12px sans tables. */
-    .live-toolbar, .live-navbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 10px; background: var(--fill); font-size: 13px; }
-    .live-toolbar button, .live-navbar button { padding: 6px 8px; }
-    .live-toolbar label { display: flex; align-items: center; gap: 6px; flex: 1 1 260px; min-width: 0; color: var(--muted); font-size: 12px; font-weight: 700; }
-    .live-toolbar label select { flex: 1 1 auto; font-size: 13px; font-weight: 600; color: var(--ink); }
-    .live-toolbar input[type="text"], .live-navbar input[type="text"] { font-size: 13px; background: var(--field-bg); color: var(--ink); }
-    .live-navbar input[type="text"] { flex: 1 1 300px; width: auto; font-family: var(--mono); }
-    .live-navbar button { min-width: 34px; }
+       repeat the dashboard's own values (13px controls, bold 12px muted labels, 12px mono
+       meta text, 12px sans tables) so both pages read as one app.
+       Three columns that fill the window: controls on the left, the browser in the middle
+       (as large as fits), collected listings / events / recording / sign-in on the right.
+       The page itself never scrolls; each side panel scrolls on its own, so a wheel over
+       the picture always goes to the browser. */
+    html.live-page, html.live-page body { height: 100%; }
+    html.live-page body { overflow: hidden; }
+    /* scrolling passes on: a pane that reaches its end hands the wheel to the page around it
+       (the dashboard, when embedded). Only the picture keeps it, and only while you are in
+       control, because then the wheel scrolls the remote browser. */
+    .live-app [hidden] { display: none !important; }
+    html.live-page .shell { max-width: none; min-height: 0; height: 100%; display: flex; flex-direction: column; padding-bottom: 0; }
+    html.live-page .workspace-surface { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+    /* side panes slide: their column animates to 0 when collapsed; drag the bar between a
+       pane and the picture to resize it (double-click the bar or use ◧ / ◨ to collapse) */
+    .live-app { --live-left: 280px; --live-right: 420px; flex: 1 1 auto; min-height: 0; display: grid;
+      grid-template-columns: var(--live-left-now, var(--live-left)) 6px minmax(0, 1fr) 6px var(--live-right-now, var(--live-right));
+      transition: grid-template-columns 0.22s ease; }
+    .live-app.resizing { transition: none; user-select: none; cursor: col-resize; }
+    .live-app.resizing .live-stage { pointer-events: none; }
+    .live-app.left-off { --live-left-now: 0px; }
+    .live-app.right-off { --live-right-now: 0px; }
+    .live-left { grid-column: 1; } .live-center { grid-column: 3; } .live-right { grid-column: 5; }   /* fixed columns: a collapsed pane keeps its (0px) column */
+    .live-app.left-off .live-left, .live-app.right-off .live-right { visibility: hidden; transition: visibility 0s 0.22s; }
+    .live-grip { grid-row: 1; position: relative; background: var(--line-soft); cursor: col-resize; touch-action: none; }
+    .live-grip:hover, .live-app.resizing .live-grip.active { background: var(--accent); }
+    .live-grip::after { content: ''; position: absolute; top: 50%; left: 1px; right: 1px; height: 36px; margin-top: -18px; border-radius: 2px; background: var(--muted); opacity: 0.5; }
+    #leftGrip { grid-column: 2; } #rightGrip { grid-column: 4; }
+    .live-side { min-height: 0; overflow: auto; background: var(--fill); font-size: 13px; }
+    .live-side { min-width: 0; }
+    .live-right { display: flex; flex-direction: column; overflow: hidden; }
+    .live-center { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+    .live-card { padding: 10px; border-bottom: 1px solid var(--line-soft); display: flex; flex-direction: column; gap: 8px; }
+    .live-card h2 { margin: 0; font-size: 12px; font-weight: 700; color: var(--muted); }
+    .live-field { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; font-weight: 700; }
+    .live-field select, .live-field input[type="text"] { width: 100%; font-size: 13px; font-weight: 600; color: var(--ink); background: var(--field-bg); }
+    .live-field input[type="text"] { font-family: var(--mono); font-weight: 400; }
+    .live-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    /* one button size everywhere in the panes: same height and border, whatever the colour */
+    .live-side button:not(.live-subtab) { min-height: 32px; padding: 6px 10px; border-width: 1px; border-style: solid; }
+    .live-row > button { flex: 1 1 auto; }
+    /* browser card: Take control is the one wide action, the other two share a row below */
+    .live-control-row { display: grid; grid-template-columns: 1fr; gap: 6px; }
+    /* cards share one padding: the tips are text, not a second box inside the card */
+    .live-card .tips { padding: 0; background: none; }
+    /* the buttons that matter stand out: taking control is red (it pauses a worker and sends
+       your input to a real browser), releasing stays loud while you hold it, collecting and
+       opening a browser are the accent colour, recording is a red outline until it runs */
+    .live-strong { font-weight: 800; letter-spacing: 0.01em; }
+    #controlBtn.live-release { background: var(--panel); color: var(--bad); border: 2px solid var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 25%, transparent); }
+    #controlBtn.live-release:not(:disabled):hover { background: var(--bad); color: #fff; }
+    .live-primary { background: var(--accent); color: #fff; border-color: transparent; }
+    .live-primary:not(:disabled):hover { background: var(--accent); color: #fff; filter: brightness(1.12); }
+    .live-rec-btn:not(.danger) { background: var(--panel); color: var(--bad); border: 1px solid var(--bad); }
+    .live-rec-btn:not(.danger):not(:disabled):hover { background: var(--bad); color: #fff; }
+    .live-hint { font: 12px/1.45 var(--mono); color: var(--muted); }
+    .live-bookmarks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+    .live-bookmark { display: flex; gap: 4px; align-items: center; }
+    .live-bookmark > button.go { flex: 1 1 auto; min-width: 0; display: flex; justify-content: space-between; gap: 6px; padding: 5px 8px; text-align: left; font-size: 12.5px; }
+    .live-bookmark > button.go span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .live-bookmark > button.go small { flex: 0 0 auto; color: var(--muted); font-weight: 400; font-size: 11px; }
+    .live-bookmark form { flex: 1 1 auto; display: flex; gap: 4px; min-width: 0; }
+    .live-bookmark form input { flex: 1 1 auto; min-width: 0; width: auto; padding: 4px 6px; font-size: 12.5px; background: var(--field-bg); color: var(--ink); }
+    .live-bookmark form button { padding: 4px 8px; font-size: 12px; }
+    .live-bookmark > button.remove { flex: 0 0 auto; padding: 4px 7px; min-width: 0; }
+    .live-bookmarks .group { margin-top: 4px; font-size: 11px; font-weight: 700; color: var(--muted); }
+    .live-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--muted); }
+    .live-collected { margin: 0; padding: 0 0 0 18px; font: 12px/1.5 var(--mono); color: var(--muted); }
+    .live-collected li.ok { color: var(--ink); }
+    .live-collected li.bad { color: var(--bad); }
     .status { line-height: 1.35; }
-    .live-stage { position: relative; display: flex; justify-content: center; min-height: 240px; background: #000; line-height: 0; outline: none; }
-    .live-stage img { display: block; max-width: 100%; max-height: calc(100vh - 230px); width: auto; height: auto; user-select: none; -webkit-user-drag: none; }
+    .live-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; padding: 0; border: 0; background: none; }
+    .live-meta .status.live { color: var(--good); }
+    .live-meta .status.on { color: var(--bad); }
+    .live-navbar { display: flex; gap: 6px; align-items: center; padding: 6px 8px; background: var(--fill); border-bottom: 1px solid var(--line); font-size: 13px; }
+    .live-navbar button { padding: 6px 8px; min-width: 34px; }
+    .live-navbar input[type="text"] { flex: 1 1 auto; width: auto; min-width: 0; font: 13px var(--mono); background: var(--field-bg); color: var(--ink); }
+    .live-navbar .live-toggle { min-width: 30px; padding: 6px; }
+    .live-navbar .live-toggle[aria-pressed="false"] { opacity: 0.55; }
+    .live-warning { margin: 0; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 12px; }
+    .live-stage { position: relative; flex: 1 1 auto; min-height: 200px; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #000; line-height: 0; outline: none; }
+    /* the whole browser view, always: the picture fills the stage and is letterboxed
+       (object-fit: contain), whatever the window, the panes or the browser's own size */
+    .live-stage img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; object-position: center; user-select: none; -webkit-user-drag: none; }
+    .live-stage.control { overscroll-behavior: contain; }
     .live-stage.control { cursor: default; box-shadow: inset 0 0 0 3px var(--bad); }
     .live-stage.control img { touch-action: none; }
     .live-stage:focus-visible { box-shadow: inset 0 0 0 3px var(--accent); }
@@ -46,40 +119,58 @@
     .live-msg[hidden] { display: none; }
     /* the message never blocks the picture's mouse input, even while it is showing */
     .live-msg { pointer-events: none; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; color: #b8b8b8; font: 13px/1.5 var(--sans); text-align: center; white-space: pre-line; }
-    .live-meta { padding: 7px 10px; gap: 6px 12px; }
-    .live-meta .status.live { color: var(--good); }
-    .live-meta .status.on { color: var(--bad); }
-    .live-warning { margin: 0; border-bottom: 1px solid var(--line); }
-    .live-open .live-open-url { flex: 2 1 360px; }
-    .live-open input[type="text"] { flex: 1 1 auto; width: auto; font-family: var(--mono); }
-    .live-hint { flex: 1 1 100%; font: 12px var(--mono); color: var(--muted); }
-    .live-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--muted); }
-    .live-collected { flex: 1 1 100%; margin: 0; padding: 0 0 0 18px; font: 12px/1.5 var(--mono); color: var(--muted); }
-    .live-collected li.ok { color: var(--ink); }
-    .live-collected li.bad { color: var(--bad); }
-    .live-rec input[type="text"] { width: auto; flex: 1 1 200px; }
-    .live-rec #sessionName { flex: 0 1 150px; }
-    .live-rec select { width: auto; flex: 0 1 180px; font-size: 13px; font-weight: 600; }
-    .live-sep { flex: 0 0 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
+    /* right panel: tabs on top, the chosen one scrolls below */
+    .live-subtabs { flex: 0 0 auto; display: flex; gap: 2px; padding: 0 6px; border-bottom: 1px solid var(--line); background: var(--fill); }
+    .live-subtab { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); font-weight: 700; font-size: 12px; padding: 8px 8px 6px; cursor: pointer; white-space: nowrap; }
+    .live-subtab.active { color: var(--ink); border-bottom-color: var(--accent); }
+    .live-subpanel { flex: 1 1 auto; min-height: 0; overflow: auto; }
+    .live-subpanel[hidden] { display: none; }
+    .live-count { font-weight: 400; color: var(--muted); }
+    .live-link, .live-list a { color: var(--accent); }
+    /* listing titles open in the live browser; details ↗ / site ↗ open new tabs */
+    .live-list a.live-item-title[data-live-url] { color: var(--ink); text-decoration: none; }
+    .live-list a.live-item-title[data-live-url]:hover { color: var(--accent); text-decoration: underline; }
+    .live-session-hint { flex: 0 0 auto; padding: 6px 10px; border-bottom: 1px solid var(--line-soft); color: var(--bad); }
     .live-rec .status.rec { color: var(--bad); font-weight: 700; }
-    .live-section-title { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: none; }
-    /* tables follow the dashboard's Tabulator look */
+    /* listing / event lists in the right panel */
+    .live-list { list-style: none; margin: 0; padding: 0; font: 12px/1.4 var(--sans); font-variant-numeric: tabular-nums; }
+    .live-list > li { padding: 7px 10px; border-bottom: 1px solid var(--line-soft); background: var(--panel); }
+    .live-list > li.empty { color: var(--muted); background: none; }
+    .live-item-title { display: block; font-weight: 600; overflow-wrap: anywhere; }
+    .live-item.detail .live-item-title { font-weight: 700; }
+    .live-item-line { display: flex; flex-wrap: wrap; gap: 2px 8px; color: var(--muted); font-size: 11.5px; }
+    .live-item-line .price { color: var(--ink); font-weight: 600; }
+    .live-item-line .status { font-size: 11.5px; }
+    .live-item-line .grow { flex: 1 1 auto; }
+    .live-event summary { cursor: pointer; list-style: none; }
+    .live-event summary::-webkit-details-marker { display: none; }
+    .live-event summary::before { content: '▸ '; color: var(--muted); }
+    .live-event[open] summary::before { content: '▾ '; }
+    .live-event ol { margin: 6px 0 0; padding-left: 20px; color: var(--muted); }
+    .live-event ol a { color: var(--ink); }
+    .live-event-time { color: var(--muted); font: 11.5px var(--mono); margin-right: 6px; }
     .live-rec-table { width: 100%; border-collapse: collapse; font: 12px/1.35 var(--sans); font-variant-numeric: tabular-nums; background: var(--panel); }
     .live-rec-table th { text-align: left; padding: 6px 8px; font-weight: 700; color: var(--ink); background: var(--fill-strong); border-bottom: 1px solid var(--line); }
     .live-rec-table td { text-align: left; padding: 6px 8px; border-top: 1px solid var(--line-soft); }
     .live-recordings a { color: var(--accent); }
     :root[data-theme="terminal"] .live-rec-table th { font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; }
-    :root[data-theme="terminal"] .live-rec-table td { padding-top: 3px; padding-bottom: 3px; }
-    :root[data-theme="terminal"] .live-toolbar label, :root[data-theme="terminal"] .live-check { font-family: var(--mono); }
+    :root[data-theme="terminal"] .live-field, :root[data-theme="terminal"] .live-check, :root[data-theme="terminal"] .live-card h2 { font-family: var(--mono); }
     /* embedded in the dashboard's Live browser tab: the dashboard already shows the banner and tabs */
     html.embedded .hero, html.embedded nav.tabs, html.embedded #tokenWarning { display: none !important; }
-    html.embedded .shell { padding: 0; min-height: 0; }
+    html.embedded .shell { padding: 0; }
     html.embedded .workspace-surface { margin-top: 0; border: 0; }
-    html.embedded .live-stage img { max-height: calc(100vh - 170px); }
-    @media (max-width: 640px) {
-      .live-toolbar label { flex-basis: 100%; }
-      .live-navbar input[type="text"] { flex-basis: 100%; order: -1; }
-      .live-stage img { max-height: none; }
+    @media (max-width: 1400px) { .live-app { --live-left: 240px; --live-right: 340px; } }
+    /* narrow windows: one column, the page scrolls again, the picture keeps a usable height */
+    @media (max-width: 1000px) {
+      html.live-page body { overflow: auto; }
+      html.live-page .shell { height: auto; }
+      .live-app { display: flex; flex-direction: column; }
+      .live-left, .live-right { border: 0; border-bottom: 1px solid var(--line); }
+      .live-right { max-height: 70vh; }
+      .live-center { order: -1; }
+      .live-stage { flex: 0 0 auto; height: auto; aspect-ratio: var(--live-ratio, 4 / 3); max-height: 75vh; min-height: 160px; }   /* the picture's own shape */
+      .live-app.left-off .live-left, .live-app.right-off .live-right { display: none; }
+      .live-grip { display: none; }
     }
   </style>
 </head>
@@ -111,78 +202,144 @@
         <a class="tab active" href="/app/live.html" aria-current="page">Live browser</a>
       </nav>
 
-      <div class="live-toolbar workspace-row">
-        <label for="browserSel">Browser <select id="browserSel"></select></label>
-        <label for="pageSel">Page <select id="pageSel"></select></label>
-        <button type="button" id="controlBtn" aria-pressed="false" title="Send your clicks, scrolling and typing to this browser">Take control</button>
-        <button type="button" class="secondary" id="closeBrowserBtn" hidden title="Close this browser and give the profile back to the workers">Close browser</button>
-        <button type="button" class="secondary" id="openToggle" title="Open a browser yourself, without a worker">Open browser…</button>
+      <div class="live-app" id="liveApp">
+        <aside class="live-side live-left" id="leftPanel" aria-label="Browser and collecting">
+          <section class="live-card">
+            <h2>Browser</h2>
+            <label class="live-field" for="browserSel">Running <select id="browserSel"></select></label>
+            <label class="live-field" for="pageSel">Page <select id="pageSel"></select></label>
+            <div class="live-control-row">
+              <button type="button" class="danger live-strong" id="controlBtn" aria-pressed="false" title="Send your clicks, scrolling and typing to this browser">● Take control</button>
+              <button type="button" class="secondary" id="closeBrowserBtn" hidden title="Close this browser and give the profile back to the workers">Close browser</button>
+            </div>
+            <form class="live-card live-open" id="openForm" hidden style="padding:0;border:0">
+              <label class="live-field" for="openProfile">Profile <select id="openProfile"></select></label>
+              <label class="live-field" for="openUrl">Start at <input type="text" id="openUrl" value="https://www.facebook.com/marketplace/" spellcheck="false"></label>
+              <div class="live-row"><button type="submit" class="live-primary live-strong" id="openBtn">Open browser</button><button type="button" class="secondary" id="openCancel" style="flex:0 0 auto">Cancel</button></div>
+              <span class="live-hint" id="openHint">Uses the workers' profile, so a login you do here is kept for them. It closes by itself after 10 minutes unused.</span>
+            </form>
+          </section>
+
+          <section class="live-card" id="bookmarkCard">
+            <h2>Bookmarks</h2>
+            <ul class="live-bookmarks" id="bookmarkList"><li class="live-hint">–</li></ul>
+            <div class="live-row"><button type="button" class="secondary" id="bookmarkAdd" title="Save the page on screen as a bookmark for everyone using this dashboard">☆ Bookmark this page</button></div>
+            <span class="live-hint" id="bookmarkHint" hidden></span>
+          </section>
+
+          <section class="live-card" id="collectBar">
+            <h2>Collect</h2>
+            <span class="status" id="pageKind">page: –</span>
+            <div class="live-row"><button type="button" class="live-primary live-strong" id="collectBtn" title="Save the listings on this page (or this listing's details) like a worker would">Collect this page</button></div>
+            <label class="live-check" for="autoCollect"><input type="checkbox" id="autoCollect"> Auto-collect every listing page I open</label>
+            <span class="live-hint" id="tapHint"></span>
+            <ol class="live-collected" id="collected" aria-live="polite"></ol>
+          </section>
+
+          <section class="live-card">
+            <h2>Status</h2>
+            <div class="results-meta live-meta" id="status" aria-live="polite"></div>
+          </section>
+
+          <section class="live-card">
+            <p class="tips live-hint" style="margin:0">
+              The picture streams only while this page is open, and only when the page in the browser changes, so watching an idle browser costs almost nothing.
+              Start a worker from <a href="/#/workers" data-route="/workers" target="_blank" rel="noopener">Workers ↗</a> to see it here. Read-only tokens can watch; taking control needs the admin token and pauses the worker until you release it.
+            </p>
+          </section>
+        </aside>
+
+        <div class="live-grip" id="leftGrip" role="separator" aria-orientation="vertical" aria-controls="leftPanel" title="Drag to resize · double-click to collapse or open the left pane"></div>
+
+        <main class="live-center">
+          <div class="access-warning live-warning" id="controlWarn" hidden>
+            <div>
+              <strong>You are controlling this browser.</strong>
+              Its worker waits until you release. Scrolling over the picture scrolls the browser; keys go to it while the picture has focus.
+              Esc twice quickly or <em>Release</em> hands control back.
+            </div>
+          </div>
+          <div class="live-navbar">
+            <button type="button" class="secondary live-toggle" id="leftToggle" aria-pressed="true" aria-controls="leftPanel" title="Show or hide the controls on the left">◧</button>
+            <button type="button" class="secondary" id="navBack" aria-label="Back" title="Back">◀</button>
+            <button type="button" class="secondary" id="navFwd" aria-label="Forward" title="Forward">▶</button>
+            <button type="button" class="secondary" id="navReload" aria-label="Reload" title="Reload">⟳</button>
+            <input type="text" id="urlBox" aria-label="Address" spellcheck="false" autocomplete="off">
+            <button type="button" class="live-primary" id="navGo">Open</button>
+            <button type="button" class="secondary live-toggle" id="rightToggle" aria-pressed="true" aria-controls="rightPanel" title="Show or hide the panel on the right">◨</button>
+          </div>
+          <div class="live-stage" id="stage" tabindex="0" aria-label="Live picture of the browser">
+            <img id="screen" alt="">
+            <div class="live-msg" id="msg">Looking for running browsers…</div>
+          </div>
+        </main>
+
+        <div class="live-grip" id="rightGrip" role="separator" aria-orientation="vertical" aria-controls="rightPanel" title="Drag to resize · double-click to collapse or open the right pane"></div>
+
+        <aside class="live-side live-right" id="rightPanel" aria-label="Collected listings, events, recording and sign-in">
+          <div class="live-subtabs" role="tablist">
+            <button type="button" role="tab" class="live-subtab active" id="collectedTab" data-subtab="collectedPanel" aria-selected="true">Collected <span class="live-count" id="collectedCount"></span></button>
+            <button type="button" role="tab" class="live-subtab" id="eventsTab" data-subtab="eventsPanel" aria-selected="false">Events <span class="live-count" id="eventsCount"></span></button>
+            <button type="button" role="tab" class="live-subtab" id="recordingsTab" data-subtab="recordingsPanel" aria-selected="false">Recording <span class="live-count" id="recDot"></span></button>
+            <button type="button" role="tab" class="live-subtab" id="signinTab" data-subtab="signinPanel" aria-selected="false">Sign-in</button>
+          </div>
+
+          <div class="live-card" id="sessionBar" style="flex:0 0 auto">
+            <label class="live-field" for="runSel">Session <select id="runSel"></select></label>
+            <div class="live-row">
+              <a class="live-link" id="runFilterLink" href="/" target="_blank" rel="noopener">Open in Listings ↗</a>
+              <span style="flex:1 1 auto"></span>
+              <button type="button" class="secondary" id="newRunBtn" style="flex:0 0 auto" title="Start a new session: what you collect next is listed on its own">New session</button>
+            </div>
+            <span class="live-hint" id="collectedHint">Everything collected at this browser in this session. A title opens it in the browser; details ↗ in the dashboard; site ↗ on its site.</span>
+          </div>
+          <span class="live-hint live-session-hint" id="sessionHint" role="status" hidden></span>
+
+          <div class="live-subpanel" id="collectedPanel" role="tabpanel" aria-labelledby="collectedTab">
+            <div class="live-card" style="padding-top:6px;padding-bottom:6px">
+              <label class="live-field" for="collectedShow">Show <select id="collectedShow">
+                <option value="">everything</option>
+                <option value="detail">listings opened (details)</option>
+                <option value="observed">cards seen on pages</option>
+              </select></label>
+            </div>
+            <ul class="live-list" id="collectedList"><li class="empty">–</li></ul>
+          </div>
+
+          <div class="live-subpanel" id="eventsPanel" role="tabpanel" aria-labelledby="eventsTab" hidden>
+            <ul class="live-list" id="eventsList"><li class="empty">–</li></ul>
+          </div>
+
+          <div class="live-subpanel live-recordings" id="recordingsPanel" role="tabpanel" aria-labelledby="recordingsTab" hidden>
+            <section class="live-card live-rec" id="recBar">
+              <span class="status" id="recChip">not recording</span>
+              <input type="text" id="recLabel" placeholder="What are you recording? (e.g. log in, search pentax)" aria-label="Recording label" maxlength="120">
+              <div class="live-row">
+                <button type="button" class="live-rec-btn live-strong" id="recBtn" title="Keep every page, click and key as a reference for building workers">● Start recording</button>
+                <button type="button" class="secondary" id="recSnapBtn" hidden title="Save this page into the recording now">Snapshot now</button>
+              </div>
+              <span class="live-hint" id="recHint">Each recording keeps every page visited (picture, HTML, text) and every click and key with the element it hit. Never what you type into password, email/phone or code fields.</span>
+            </section>
+            <table class="live-rec-table"><thead><tr><th>Started</th><th>Label</th><th>Pages</th><th></th></tr></thead><tbody id="recList"><tr><td colspan="4">–</td></tr></tbody></table>
+          </div>
+
+          <div class="live-subpanel" id="signinPanel" role="tabpanel" aria-labelledby="signinTab" hidden>
+            <section class="live-card">
+              <span class="status" id="authChip" title="Whether this browser is signed in to Facebook">Facebook: –</span>
+              <label class="live-field" for="sessionName">Save this browser's sign-in as <input type="text" id="sessionName" placeholder="session name" maxlength="64"></label>
+              <div class="live-row"><button type="button" class="secondary" id="sessionSave" title="Keep this browser's sign-in (cookies) so it can be put back later">Save session</button></div>
+              <label class="live-field" for="sessionSel">Saved sessions <select id="sessionSel"></select></label>
+              <div class="live-row">
+                <button type="button" class="secondary" id="sessionRestore" title="Put the chosen saved sign-in into this browser">Restore</button>
+                <button type="button" class="secondary" id="sessionDelete" title="Delete the chosen saved session">Delete</button>
+              </div>
+              <span class="live-hint" id="sessionHint">Saved sessions work like a password and stay on the server.</span>
+            </section>
+          </div>
+        </aside>
       </div>
-
-      <form class="live-toolbar live-open workspace-row" id="openForm" hidden>
-        <label for="openProfile">Profile <select id="openProfile"></select></label>
-        <label for="openUrl" class="live-open-url">Start at <input type="text" id="openUrl" value="https://www.facebook.com/marketplace/" spellcheck="false"></label>
-        <button type="submit" id="openBtn">Open browser</button>
-        <span class="live-hint" id="openHint">Uses the workers' profile, so a Facebook login you do here is kept for them. It closes by itself after 10 minutes unused.</span>
-      </form>
-
-      <div class="access-warning live-warning" id="controlWarn" hidden>
-        <div>
-          <strong>You are controlling this browser.</strong>
-          The worker using this browser is paused where it was and carries on when you release control
-          (or within a minute if this page is closed). Keys go to the browser while the picture has focus;
-          press Esc twice quickly or click <em>Release</em> to hand control back.
-        </div>
-      </div>
-
-      <div class="live-navbar workspace-row">
-        <button type="button" class="secondary" id="navBack" aria-label="Back" title="Back">◀</button>
-        <button type="button" class="secondary" id="navFwd" aria-label="Forward" title="Forward">▶</button>
-        <button type="button" class="secondary" id="navReload" aria-label="Reload" title="Reload">⟳</button>
-        <input type="text" id="urlBox" aria-label="Address" spellcheck="false" autocomplete="off">
-        <button type="button" id="navGo">Open</button>
-      </div>
-
-      <div class="live-stage workspace-row" id="stage" tabindex="0" aria-label="Live picture of the browser">
-        <img id="screen" alt="">
-        <div class="live-msg" id="msg">Looking for running browsers…</div>
-      </div>
-
-      <div class="live-toolbar live-collect workspace-row" id="collectBar">
-        <span class="status" id="pageKind">page: –</span>
-        <button type="button" id="collectBtn" title="Save the listings on this page (or this listing's details) like a worker would">Collect this page</button>
-        <label class="live-check" for="autoCollect"><input type="checkbox" id="autoCollect"> Auto-collect every Marketplace page I open</label>
-        <ol class="live-collected" id="collected" aria-live="polite"></ol>
-      </div>
-
-      <div class="live-toolbar live-rec workspace-row" id="recBar">
-        <span class="status" id="recChip">not recording</span>
-        <input type="text" id="recLabel" placeholder="What are you recording? (e.g. log in, search pentax)" aria-label="Recording label" maxlength="120">
-        <button type="button" id="recBtn" title="Keep every page, click and key as a reference for building workers">● Start recording</button>
-        <button type="button" class="secondary" id="recSnapBtn" hidden title="Save this page into the recording now">Snapshot now</button>
-        <span class="live-sep" aria-hidden="true"></span>
-        <span class="status" id="authChip" title="Whether this browser is signed in to Facebook">Facebook: –</span>
-        <input type="text" id="sessionName" placeholder="session name" aria-label="Session name" maxlength="64">
-        <button type="button" class="secondary" id="sessionSave" title="Keep this browser's sign-in (cookies) so it can be put back later">Save session</button>
-        <select id="sessionSel" aria-label="Saved sessions"></select>
-        <button type="button" class="secondary" id="sessionRestore" title="Put the chosen saved sign-in into this browser">Restore</button>
-        <button type="button" class="secondary" id="sessionDelete" title="Delete the chosen saved session">Delete</button>
-        <span class="live-hint" id="recHint">Recordings never keep what you type into password, email/phone or code fields. Saved sessions work like a password and stay on the server.</span>
-      </div>
-
-      <div class="results-meta live-meta workspace-row" id="status" aria-live="polite"></div>
-
-      <div class="workspace-row live-recordings">
-        <div class="live-toolbar"><span class="live-section-title">Recordings</span><span class="live-hint" style="flex:1 1 auto">Each recording keeps every page visited (picture, HTML, text) and every click and key with the element it hit.</span></div>
-        <table class="live-rec-table"><thead><tr><th>Started</th><th>Label</th><th>Pages</th><th>Events</th><th>Sign-in</th><th></th></tr></thead><tbody id="recList"><tr><td colspan="6">–</td></tr></tbody></table>
-      </div>
-
-      <p class="tips live-tips workspace-row">
-        The picture streams only while this page is open, and only when the page in the browser changes, so watching an idle browser costs almost nothing.
-        Start a worker from <a href="/#/workers" data-route="/workers">Workers</a> to see it here. Read-only tokens can watch; taking control needs the admin token and pauses the worker until you release it.
-      </p>
     </section>
   </div>
-  <script src="/app/live.js?v=live-browser-20261203b"></script>
+  <script src="/app/live.js?v=resolve-follow-20261204"></script>
 </body>
 </html>

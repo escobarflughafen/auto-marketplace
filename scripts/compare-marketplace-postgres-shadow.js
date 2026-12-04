@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+const { summarizeListingPriceCounts } = require('./marketplace-price-review');
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -299,8 +300,8 @@ function compareProbe(source, probe, runner) {
   const postgresIds = postgresRows.map((row) => row.listing_id);
   const sqliteCount = sqliteGet(source, sqliteCountQuery, runner);
   const postgresCount = postgresGet(source, postgresCountQuery, runner);
-  const sqliteSummary = sqliteGet(source, sqliteStatsQueries.priceSummary, runner);
-  const postgresSummary = postgresGet(source, postgresStatsQueries.priceSummary, runner);
+  const sqliteSummary = summarizeListingPriceCounts(sqliteAll(source, sqliteStatsQueries.priceCounts, runner));
+  const postgresSummary = summarizeListingPriceCounts(postgresAll(source, postgresStatsQueries.priceCounts, runner));
 
   const checks = [
     { name: 'listing_ids', diff: diffValues(sqliteIds, postgresIds) },

@@ -1,86 +1,4 @@
-const LISTING_PRICE_SQL = `
-  COALESCE(
-    CAST(NULLIF(REPLACE(REPLACE(REPLACE(detail_price, 'CA$', ''), '$', ''), ',', ''), '') AS INTEGER),
-    CAST(NULLIF((
-      CASE
-        WHEN INSTR((
-          TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE((
-            CASE
-              WHEN detail_price LIKE '%CA$%' THEN SUBSTR(detail_price, INSTR(detail_price, 'CA$') + 3)
-              WHEN detail_price LIKE '%$%' THEN SUBSTR(detail_price, INSTR(detail_price, '$') + 1)
-              ELSE ''
-            END
-          ), ',', ''), '|', ' '), '。', ' '), '，', ' '), ':', ' '))
-        ), ' ') > 0
-          THEN SUBSTR((
-            TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE((
-              CASE
-                WHEN detail_price LIKE '%CA$%' THEN SUBSTR(detail_price, INSTR(detail_price, 'CA$') + 3)
-                WHEN detail_price LIKE '%$%' THEN SUBSTR(detail_price, INSTR(detail_price, '$') + 1)
-                ELSE ''
-              END
-            ), ',', ''), '|', ' '), '。', ' '), '，', ' '), ':', ' '))
-          ), 1, INSTR((
-            TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE((
-              CASE
-                WHEN detail_price LIKE '%CA$%' THEN SUBSTR(detail_price, INSTR(detail_price, 'CA$') + 3)
-                WHEN detail_price LIKE '%$%' THEN SUBSTR(detail_price, INSTR(detail_price, '$') + 1)
-                ELSE ''
-              END
-            ), ',', ''), '|', ' '), '。', ' '), '，', ' '), ':', ' '))
-          ), ' ') - 1)
-        ELSE (
-          TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE((
-            CASE
-              WHEN detail_price LIKE '%CA$%' THEN SUBSTR(detail_price, INSTR(detail_price, 'CA$') + 3)
-              WHEN detail_price LIKE '%$%' THEN SUBSTR(detail_price, INSTR(detail_price, '$') + 1)
-              ELSE ''
-            END
-          ), ',', ''), '|', ' '), '。', ' '), '，', ' '), ':', ' '))
-        )
-      END
-    ), '') AS INTEGER),
-    CAST(NULLIF((
-      CASE
-        WHEN INSTR((
-          TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE((
-            CASE
-              WHEN card_text LIKE '%CA$%' THEN SUBSTR(card_text, INSTR(card_text, 'CA$') + 3)
-              WHEN card_text LIKE '%$%' THEN SUBSTR(card_text, INSTR(card_text, '$') + 1)
-              ELSE ''
-            END
-          ), ',', ''), '|', ' '), '。', ' '), '，', ' '), ':', ' '))
-        ), ' ') > 0
-          THEN SUBSTR((
-            TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE((
-              CASE
-                WHEN card_text LIKE '%CA$%' THEN SUBSTR(card_text, INSTR(card_text, 'CA$') + 3)
-                WHEN card_text LIKE '%$%' THEN SUBSTR(card_text, INSTR(card_text, '$') + 1)
-                ELSE ''
-              END
-            ), ',', ''), '|', ' '), '。', ' '), '，', ' '), ':', ' '))
-          ), 1, INSTR((
-            TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE((
-              CASE
-                WHEN card_text LIKE '%CA$%' THEN SUBSTR(card_text, INSTR(card_text, 'CA$') + 3)
-                WHEN card_text LIKE '%$%' THEN SUBSTR(card_text, INSTR(card_text, '$') + 1)
-                ELSE ''
-              END
-            ), ',', ''), '|', ' '), '。', ' '), '，', ' '), ':', ' '))
-          ), ' ') - 1)
-        ELSE (
-          TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE((
-            CASE
-              WHEN card_text LIKE '%CA$%' THEN SUBSTR(card_text, INSTR(card_text, 'CA$') + 3)
-              WHEN card_text LIKE '%$%' THEN SUBSTR(card_text, INSTR(card_text, '$') + 1)
-              ELSE ''
-            END
-          ), ',', ''), '|', ' '), '。', ' '), '，', ' '), ':', ' '))
-        )
-      END
-    ), '') AS INTEGER)
-  )
-`;
+const { sqlite: { amount: LISTING_PRICE_SQL, currency: LISTING_CURRENCY_SQL } } = require('./marketplace-price-review');
 
 const COMMON_TEXT_OPERATORS = ['contains', '!contains', '==', '!=', '=~', '!~', 'startswith', '!startswith', 'endswith', '!endswith', 'in', '!in'];
 const COMMON_ENUM_OPERATORS = ['==', '!=', '=~', '!~', 'in', '!in'];
@@ -95,7 +13,7 @@ const SOURCES = {
     fields: [
       { name: 'id', label: 'Listing ID', type: 'text', column: 'listing_id', aliases: ['listing_id'], indexed: true, operators: COMMON_TEXT_OPERATORS },
       { name: 'status', label: 'Status', type: 'enum', column: 'detail_status', aliases: ['detail_status', 'outcome'], indexed: true, values: ['pending', 'processing', 'done', 'error', 'sold', 'pending_sale'], operators: COMMON_ENUM_OPERATORS },
-      { name: 'source', label: 'Source', type: 'enum', column: 'source', indexed: true, values: ['homepage', 'search', 'manual', 'ebay'], operators: COMMON_ENUM_OPERATORS },
+      { name: 'source', label: 'Source', type: 'enum', column: 'source', indexed: true, values: ['homepage', 'search', 'manual', 'ebay', 'goofish'], operators: COMMON_ENUM_OPERATORS },
       { name: 'keyword', label: 'Source keyword', type: 'text', column: 'source_keyword', aliases: ['source_keyword'], indexed: true, operators: COMMON_TEXT_OPERATORS },
       { name: 'title', label: 'Title', type: 'text', columns: ['card_title', 'detail_title'], aliases: ['card_title', 'detail_title'], operators: COMMON_TEXT_OPERATORS },
       { name: 'text', label: 'Card/detail text', type: 'text', columns: ['card_text', 'detail_json'], aliases: ['card_text', 'detail_text', 'description'], operators: COMMON_TEXT_OPERATORS },
@@ -103,11 +21,14 @@ const SOURCES = {
       { name: 'location', label: 'Location', type: 'text', column: 'detail_location', aliases: ['detail_location'], operators: COMMON_TEXT_OPERATORS },
       { name: 'condition', label: 'Condition', type: 'text', column: 'detail_condition', aliases: ['detail_condition'], operators: COMMON_TEXT_OPERATORS },
       { name: 'price', label: 'Price', type: 'number', expression: LISTING_PRICE_SQL, sortable: true, operators: COMMON_NUMBER_OPERATORS },
+      { name: 'currency', label: 'Currency', type: 'text', expression: LISTING_CURRENCY_SQL, operators: COMMON_ENUM_OPERATORS },
       { name: 'rank', label: 'Rank', type: 'number', column: 'last_seen_rank', aliases: ['last_seen_rank'], indexed: true, operators: COMMON_NUMBER_OPERATORS },
       { name: 'attempts', label: 'Attempts', type: 'number', column: 'detail_attempts', aliases: ['detail_attempts'], operators: COMMON_NUMBER_OPERATORS },
       { name: 'last_seen_at', label: 'Last seen', type: 'date', column: 'last_seen_at', aliases: ['seen', 'recent'], indexed: true, operators: COMMON_DATE_OPERATORS },
       { name: 'first_seen_at', label: 'First seen', type: 'date', column: 'first_seen_at', aliases: ['first_seen'], indexed: true, operators: COMMON_DATE_OPERATORS },
       { name: 'completed_at', label: 'Completed', type: 'date', column: 'detail_completed_at', aliases: ['completed', 'detail_completed_at'], operators: COMMON_DATE_OPERATORS },
+      // listings with an event in that collect run (a worker run or a Live browser session)
+      { name: 'collected_in', label: 'Collected in run', type: 'text', eventRun: true, aliases: ['run', 'workflow_run_id'], operators: ['==', '!=', 'in', '!in'] },
     ],
   },
   events: {

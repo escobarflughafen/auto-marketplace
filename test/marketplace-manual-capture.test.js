@@ -12,11 +12,11 @@ const { openMarketplaceHomepageDatabase, getHomepageListing, closeMarketplaceHom
 test('classifyMarketplaceUrl recognises feed, search, listing and everything else', () => {
   const c = (u) => classifyMarketplaceUrl(u);
   assert.equal(c('https://www.facebook.com/marketplace/').type, 'homepage');
-  assert.deepEqual(c('https://www.facebook.com/marketplace/vancouver/'), { type: 'homepage', area: 'vancouver', category: '' });
+  assert.deepEqual(c('https://www.facebook.com/marketplace/vancouver/'), { type: 'homepage', site: 'facebook', area: 'vancouver', category: '' });
   assert.equal(c('https://www.facebook.com/marketplace/category/electronics').category, 'electronics');
-  assert.deepEqual(c('https://www.facebook.com/marketplace/vancouver/search?query=pentax%2067&exact=false'), { type: 'search', query: 'pentax 67', area: 'vancouver' });
+  assert.deepEqual(c('https://www.facebook.com/marketplace/vancouver/search?query=pentax%2067&exact=false'), { type: 'search', site: 'facebook', query: 'pentax 67', area: 'vancouver' });
   assert.equal(c('https://m.facebook.com/marketplace/search/?query=leica').query, 'leica');
-  assert.deepEqual(c('https://www.facebook.com/marketplace/item/1234567890/?ref=feed'), { type: 'detail', listingId: '1234567890', href: 'https://www.facebook.com/marketplace/item/1234567890/' });
+  assert.deepEqual(c('https://www.facebook.com/marketplace/item/1234567890/?ref=feed'), { type: 'detail', site: 'facebook', itemId: '1234567890', listingId: '1234567890', href: 'https://www.facebook.com/marketplace/item/1234567890/' });
   assert.equal(c('https://www.facebook.com/marketplace/search/').type, 'other', 'search without words has nothing to record');
   assert.equal(c('https://www.facebook.com/marketplace/you/selling').type, 'other');
   assert.equal(c('https://www.facebook.com/groups/123').type, 'other');
@@ -47,9 +47,26 @@ test('collecting a search page stores its cards as search results with the searc
   assert.equal(row.detail_status, 'pending', 'cards wait for the resolver like any collected listing');
   assert.equal(row.href, 'https://www.facebook.com/marketplace/item/111/');
 
-  const again = await captureMarketplacePage(fakePage('https://www.facebook.com/marketplace/vancouver/search?query=pentax%2067', cards), db, { rootDir: dir });
+  const again = await captureMarketplacePage(fakePage('https://www.facebook.com/marketplace/vancouver/search?query=pentax%2067', cards), db, { rootDir: dir, runId: 'live-fb-2', workerId: 'live-view:fb' });
   assert.equal(Object.values(again.outcomes).reduce((a, b) => a + b, 0), 2);
   assert.ok(!again.outcomes.inserted && !again.outcomes.new, 'collecting the same page twice does not duplicate listings');
+
+  // each collect is recorded as the events a collector writes, under the session's run id
+  const events = db.prepare("SELECT event_type, workflow_run_id, worker_id, content_json FROM listing_events WHERE listing_id = '111' ORDER BY event_at").all();
+  assert.deepEqual(events.map((e) => [e.event_type, e.workflow_run_id]), [['listing_observed', ''], ['listing_observed', 'live-fb-2']]);
+  const content = JSON.parse(events[1].content_json);
+  assert.deepEqual([content.listingId, content.source, content.sourceKeyword, content.site, content.origin, content.capture.by], ['111', 'search', 'pentax 67', 'facebook', 'facebook_search', 'operator']);
+  assert.equal(events[1].worker_id, 'live-view:fb');
+  const { listListingEventRuns, listRunEvents, listRunListings } = require('../scripts/marketplace-homepage-db');
+  assert.deepEqual(listListingEventRuns(db, { prefix: 'live-fb-' }).map((run) => [run.run_id, run.listings]), [['live-fb-2', 2]]);
+  assert.deepEqual(listListingEventRuns(db, { prefix: 'live-f_-' }), [], 'the prefix is matched literally');
+  assert.deepEqual(listRunListings(db, 'live-fb-2').map((row) => row.origin), ['facebook_search', 'facebook_search']);
+  const feed = listRunEvents(db, 'live-fb-2');
+  assert.equal(feed.length, 2, 'the events feed: one event per stored card');
+  assert.equal(new Set(feed.map((e) => e.event_at)).size, 1, 'cards of one collect share a time, so they group back together');
+  assert.deepEqual(feed.map((e) => [e.event_type, e.origin, e.page_url]).sort()[0], ['listing_observed', 'facebook_search', 'https://www.facebook.com/marketplace/vancouver/search?query=pentax%2067']);
+  assert.deepEqual(feed.map((e) => e.rank).sort(), [0, 1]);
+  assert.deepEqual(listRunEvents(db, ''), []);
 });
 
 test('collecting the feed stores cards as homepage listings; other pages store nothing', async (t) => {
@@ -77,4 +94,21 @@ test('readListingTitle reads headings without waiting for missing elements', asy
   assert.ok(Date.now() - started < 1000, 'returns at once');
   assert.equal(locatorCalls, 0, 'no waiting locators');
   assert.equal(await readListingTitle({ evaluate: async () => ['Marketplace', '', ''] }, '', 'Canon AE-1'), 'Canon AE-1', 'generic headings fall through');
+});
+
+test('session queries read one run through the run index, not the whole event table', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-plan-'));
+  const { db } = openMarketplaceHomepageDatabase(path.join(dir, 'm.db'));
+  t.after(() => { closeMarketplaceHomepageDatabase(db); fs.rmSync(dir, { recursive: true, force: true }); });
+  const prepare = db.prepare.bind(db);
+  const plans = [];
+  db.prepare = (sql) => { if (/listing_events/.test(sql) && /workflow_run_id/.test(sql)) plans.push(prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(sql.match(/\?/g) || []).map(() => 'x')).map((r) => r.detail).join(' | ')); return prepare(sql); };
+  const { listListingEventRuns, listRunEvents, listRunListings } = require('../scripts/marketplace-homepage-db');
+  listRunListings(db, 'live-a-1'); listRunEvents(db, 'live-a-1'); listListingEventRuns(db, { prefix: 'live-a-' });
+  db.prepare = prepare;
+  assert.equal(plans.length, 3);
+  for (const plan of plans) {
+    assert.match(plan, /idx_listing_events_workflow_time/, plan);
+    assert.doesNotMatch(plan, /SCAN listing_events(?! USING)/, plan);
+  }
 });

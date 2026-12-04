@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=ui-consistency-20261204">
+  <link rel="stylesheet" href="/app/styles.css?v=listing-photos-1-20261204">
   <link rel="stylesheet" href="/app/terminal.css?v=ui-consistency-20261204">
 </head>
 <body>
@@ -88,7 +88,8 @@
         <button type="button" class="tab active" data-panel="listingsPanel">Listings</button>
         <button type="button" class="tab" data-panel="historyPanel">Trade & Match</button>
         <button type="button" class="tab" data-panel="reviewPanel">Review</button>
-        <button type="button" class="tab" data-panel="opsPanel">Workers</button>
+        <button type="button" class="tab" data-panel="opsPanel">Tasks</button>
+        <button type="button" class="tab" data-panel="workersPanel">Workers</button>
         <button type="button" class="tab" data-panel="settingsPanel">Settings</button>
         <button type="button" class="tab" data-panel="livePanel" title="Watch and control a running worker browser">Live browser</button>
       </nav>
@@ -384,6 +385,39 @@
 
       <section class="panel" id="opsPanel">
       <div class="ops-grid">
+        <section class="card task-queue-card" id="taskQueue" aria-label="Marketplace tasks">
+          <h2 data-task-form-title>New task</h2>
+          <form class="task-queue-form">
+            <label class="settings-field">Kind
+              <select name="kind" disabled>
+                <option value="goofish_search">Goofish search</option>
+                <option value="facebook_homepage">Facebook homepage</option>
+                <option value="facebook_search">Facebook search</option>
+              </select>
+            </label>
+            <label class="settings-field task-query-field">Search keywords<input type="text" name="query" required maxlength="300" placeholder="e.g. Pentax 67" disabled></label>
+            <label class="settings-field">Max listings<input type="number" name="maxItems" min="1" step="1" inputmode="numeric" disabled></label>
+            <label class="settings-field"><span id="taskScheduleLabel">Schedule</span>
+              <select name="frequency" aria-labelledby="taskScheduleLabel" disabled></select>
+            </label>
+            <button type="submit" disabled>Queue task</button>
+            <button type="button" class="secondary" data-task-cancel-edit hidden>Cancel edit</button>
+          </form>
+          <p class="process-meta" data-task-readiness>Checking worker availability…</p>
+          <p class="process-meta" data-facebook-readiness>Checking Facebook worker availability…</p>
+          <p class="process-meta" data-task-status role="status"></p>
+
+          <h3>Worker timeline</h3>
+          <p class="process-meta">The last and next 6 hours. Each worker’s bars are its runs (click one for its details). Each schedule’s yellow marks are the runs it will start (click to edit the schedule).</p>
+          <div class="task-timeline" data-task-timeline></div>
+          <h3>Schedules</h3>
+          <div class="utility-table" data-task-schedules aria-label="Schedules"></div>
+          <h3>Recent tasks</h3>
+          <p class="process-meta">Click a task for its attempts and the listings it found. Resolve on a listing also queues a task here.</p>
+          <div class="utility-table" data-task-runs aria-label="Recent queued tasks"></div>
+        </section>
+        <details class="task-legacy" id="legacyTaskSetup">
+        <summary>Other task options and legacy runs</summary>
         <div id="workerControl" class="worker-control"></div>
         <select id="workflowSelect" hidden></select>
         <div id="workflowForm" hidden></div>
@@ -392,7 +426,12 @@
         <button type="button" class="secondary" id="refreshWorkflowsButton" hidden>Refresh</button>
         <button type="button" class="secondary" id="reconcileWorkflowsButton" hidden>OS Check</button>
         <div id="processList" class="process-list"></div>
+        </details>
       </div>
+      </section>
+
+      <section class="panel" id="workersPanel">
+        <div id="workerFleet" class="process-list"></div>
       </section>
 
       <section class="panel" id="settingsPanel">
@@ -678,6 +717,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=search-query-targets-20260615"></script>
+  <script type="module" src="/app/app.js?v=listing-photos-1-20261204"></script>
 </body>
 </html>
