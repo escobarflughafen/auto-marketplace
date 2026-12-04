@@ -96,19 +96,23 @@
     state.streamKey = key;
     showMsg('Connecting…');
     const img = $('screen');
+    img.src = BLANK;                           // end the previous stream before opening the next
     img.onload = () => { state.frames += 1; showMsg(''); };
     // Chrome does not reliably fire load for each part of a live (MJPEG) stream: hide the
     // "Connecting…" message as soon as the first picture has arrived
     clearInterval(state.firstFrameTimer);
     state.firstFrameTimer = setInterval(() => {
-      if (img.naturalWidth > 0) { clearInterval(state.firstFrameTimer); showMsg(''); }
+      if (img.naturalWidth > 1) { clearInterval(state.firstFrameTimer); showMsg(''); }
     }, 150);
     img.onerror = () => { if (state.streamKey === key) { showMsg('The stream stopped. Retrying…'); state.streamKey = ''; } };
     img.src = withToken(`/api/live-browsers/${encodeURIComponent(state.browserId)}/stream?target=${encodeURIComponent(state.targetId)}&_=${Date.now()}`);
     img.alt = `Live picture of browser ${state.browserId}`;
   }
 
-  function stopStream() { state.streamKey = ''; $('screen').removeAttribute('src'); }
+  // Removing an <img> src does not reliably close a running MJPEG response in Chrome, so
+  // point it at a blank picture first: that aborts the stream and the server sees the viewer go.
+  const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+  function stopStream() { state.streamKey = ''; clearInterval(state.firstFrameTimer); $('screen').src = BLANK; }
 
   function renderStatus() {                 // same .status chips the dashboard uses for worker state
     const { browser, page } = current();
