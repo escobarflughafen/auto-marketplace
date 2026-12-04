@@ -64,3 +64,17 @@ test('collecting the feed stores cards as homepage listings; other pages store n
   const other = await captureMarketplacePage(fakePage('https://www.google.com/', []), db, { rootDir: dir });
   assert.deepEqual([other.type, other.stored], ['other', false]);
 });
+
+test('readListingTitle reads headings without waiting for missing elements', async () => {
+  const { readListingTitle } = require('../scripts/marketplace-utils');
+  let locatorCalls = 0;
+  const page = {
+    evaluate: async () => ['', '', 'Pentax 67ii + 75mm lens'],   // no div[role=main] h1 on this layout
+    locator: () => { locatorCalls += 1; return { first: () => ({ innerText: () => new Promise(() => {}) }) }; },
+  };
+  const started = Date.now();
+  assert.equal(await readListingTitle(page, '', 'fallback'), 'Pentax 67ii + 75mm lens');
+  assert.ok(Date.now() - started < 1000, 'returns at once');
+  assert.equal(locatorCalls, 0, 'no waiting locators');
+  assert.equal(await readListingTitle({ evaluate: async () => ['Marketplace', '', ''] }, '', 'Canon AE-1'), 'Canon AE-1', 'generic headings fall through');
+});

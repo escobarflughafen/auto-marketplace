@@ -662,7 +662,8 @@ function createLiveViewApi(options = {}, env = process.env) {
           return true;
         }
         if (!current) {
-          const worker = findWorker(found.browser.profileDir);
+          // a hand-opened browser has no worker; its helper process must not be "paused"
+          const worker = operatorSessions.has(id) ? null : findWorker(found.browser.profileDir);
           controls.set(id, { holder, since: Date.now(), worker });
           log(`live_view_control_taken browser=${id} worker_pid=${worker?.workerPid || ''} worker=${worker ? 'pause_requested' : 'none'}`);
         }

@@ -1071,10 +1071,14 @@ function extractTitleFromPageText(pageText) {
 }
 
 async function readListingTitle(page, pageText, fallbackTitle) {
+  // Read the headings in one pass without waiting: locator.innerText() waits up to the
+  // default 30 s for an element that is not there, which cost 30-60 s per listing on
+  // layouts without div[role="main"] h1.
+  const headings = await page.evaluate(() => ['div[role="main"] h1', 'main h1', 'h1']
+    .map((selector) => document.querySelector(selector)?.innerText || ''))
+    .catch(() => ['', '', '']);
   const candidates = [
-    await page.locator('div[role="main"] h1').first().innerText().catch(() => ''),
-    await page.locator('main h1').first().innerText().catch(() => ''),
-    await page.locator('h1').first().innerText().catch(() => ''),
+    ...headings,
     extractTitleFromPageText(pageText),
     fallbackTitle,
   ];
