@@ -161,3 +161,70 @@ test('a held Chrome profile and a launch race do not exhaust task retries', asyn
   await host.sync(credentials(replacement));
   assert.equal((await host.finish(credentials(replacement))).status, 'succeeded');
 });
+
+test('schedules can be edited, run now and deleted; tasks carry short stable references', async (t) => {
+  const env = setup(t);
+  const store = await env.open();
+  await store.createSchedule({ id: 'leica', task: envelope('leica', 'Leica M3'), intervalMs: 3_600_000 });
+  const [first] = await store.materializeDue();
+  assert.match(first.ref, /^GS-[0-9A-Z]{6}$/);
+  assert.equal((await store.get(first.task.taskId)).ref, first.ref, 'the same task keeps its reference');
+  assert.equal(first.label, 'Leica M3');
+
+  await assert.rejects(store.runScheduleNow('leica'), { code: 'schedule_run_active' }, 'one run at a time');
+  await store.cancel(first.task.taskId);
+  const now = await store.runScheduleNow('leica');
+  assert.equal(now.scheduleId, 'leica');
+  assert.equal(now.status, 'queued');
+
+  const edited = await store.updateSchedule('leica', { task: envelope('leica', 'Leica M6'), intervalMs: 600_000 });
+  assert.equal(edited.label, 'Leica M6');
+  assert.equal(edited.intervalMs, 600_000);
+  assert.ok(Date.parse(edited.nextRunAt) <= Date.parse('2026-12-04T12:10:00Z'), 'a shorter interval brings the next run closer');
+  assert.match(edited.ref, /^S-/);
+  assert.equal(await store.updateSchedule('missing', { task: envelope('missing'), intervalMs: 600_000 }), null);
+
+  assert.equal(await store.deleteSchedule('leica'), true);
+  const view = await store.list();
+  assert.equal(view.schedules.length, 0);
+  assert.equal(view.tasks.find((task) => task.task.taskId === now.task.taskId).status, 'cancelled', 'its queued run goes too');
+  assert.ok(view.tasks.every((task) => task.scheduleId === null), 'history stays, detached');
+  assert.equal(await store.deleteSchedule('leica'), false);
+});
+
+test('attempts are listed per task and on the worker timeline', async (t) => {
+  const env = setup(t);
+  const store = await env.open();
+  await store.submit(envelope('t1'));
+  const attempt = await store.claim(worker('session-1'));
+  await store.start(credentials(attempt));
+  await store.sync(credentials(attempt));
+  const attempts = await store.attempts('t1');
+  assert.equal(attempts.length, 1);
+  assert.equal(attempts[0].sessionId, 'session-1');
+  const { timeline } = await store.list();
+  assert.equal(timeline.attempts.length, 1);
+  assert.equal(timeline.attempts[0].taskId, 't1');
+  assert.equal(timeline.attempts[0].label, 'Pentax 67');
+  assert.match(timeline.attempts[0].ref, /^GS-/);
+});
+
+test('an idle claim wait ends when work arrives, or when a schedule falls due', async (t) => {
+  const env = setup(t);
+  const store = await env.open();
+  let started = Date.now();
+  const waiting = store.waitForWork(5_000);
+  setTimeout(() => store.submit(envelope('wake')), 30);
+  await waiting;
+  assert.ok(Date.now() - started < 2_000, 'a new task ends the wait');
+
+  started = Date.now();
+  await store.waitForWork(60);
+  assert.ok(Date.now() - started >= 50, 'with nothing coming it waits the whole time');
+
+  // the store clock says a schedule is due in 40ms: the wait stops then, not at 5s
+  await store.createSchedule({ id: 'soon', task: envelope('soon'), intervalMs: 60_000, firstRunAt: new Date(Date.parse('2026-12-04T12:00:00Z') + 40).toISOString() });
+  started = Date.now();
+  await store.waitForWork(5_000);
+  assert.ok(Date.now() - started < 2_000, 'a schedule falling due ends the wait');
+});

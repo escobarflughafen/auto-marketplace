@@ -20,6 +20,7 @@
 //                                options.tapped: API responses the tab already loaded
 //                                ([{ url, status, body, at }], see marketplace-live-network-tap.js)
 //   tapsResponse(url)            optional: keep this response for options.tapped
+//   quickPages                   [{ label, url }] pages worth a bookmark; {query} in url asks for search words
 //
 // Shared listing fields (detailRecord.listingContent), filled by every site as far as
 // it can; '' / null / [] when the site does not show it:

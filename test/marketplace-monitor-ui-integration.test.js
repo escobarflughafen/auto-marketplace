@@ -35,6 +35,7 @@ test('worker config query mode submits mutually exclusive search explorer args',
     await page.locator('input[data-search-target-name="keyword"]').nth(1).fill('nikon');
     await page.locator('input[data-search-target-name="minPrice"]').nth(1).fill('200');
     await page.locator('input[data-search-target-name="maxPrice"]').nth(1).fill('1200');
+    await page.locator('#workerFinetune > summary').click();   // fine-tuning settings are folded away
     await page.locator('#workflowField-randomWalksBetweenSeeds').fill('2');
     await page.locator('#workflowField-daysSinceListed').fill('30');
     await page.locator('#workflowField-itemCondition').fill('used_like_new');
@@ -317,6 +318,33 @@ test('listing table freezes title and opens detail from visible row content', as
   }
 });
 
+test('Resolve follows its task, asks Live to show the page, and refreshes the listing when done', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+
+  try {
+    await page.goto(`${baseUrl}/?token=test-token`);
+    await page.locator('#listingsTable .title-cell').first().click();
+    await page.locator('#snapshotPanel:not([hidden])').waitFor({ timeout: 5_000 });
+    await expectTextIncludes(page, '#snapshotMeta', 'pending');
+
+    await page.locator('#snapshotPanel .snapshot-resolve-button').click();
+    await page.waitForFunction(() => localStorage.getItem('marketplaceLiveFollow'), null, { timeout: 5_000 });
+    assert.equal(mockServer.state.resolveRequests[0].listingId, 'mock-listing-01');
+    const follow = JSON.parse(await page.evaluate(() => localStorage.getItem('marketplaceLiveFollow')));
+    assert.equal(follow.listingId, 'mock-listing-01');
+
+    Object.assign(mockServer.listings[0], { detail_status: 'done' });
+    mockServer.state.taskStatus = 'succeeded';
+    await page.waitForFunction(() => document.querySelector('#snapshotMeta')?.textContent.includes('done'), null, { timeout: 10_000 });
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
 async function expectTextIncludes(page, selector, expected) {
   const text = await page.locator(selector).innerText();
   assert.match(text, new RegExp(expected));
@@ -349,54 +377,129 @@ test('Tasks and Workers separate task setup from worker lifecycle controls', asy
   }
 });
 
-test('Explore scheduling does not require choosing or waiting for a worker', async () => {
+test('Tasks page queues and schedules every kind, edits and deletes schedules, and opens a task', async () => {
   const mockServer = createMockMarketplaceMonitorServer();
   const baseUrl = await mockServer.start();
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
   const schedules = [];
   const submissions = [];
+  const queued = [];
+  const edits = [];
   try {
     await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
     const tasks = [{
+      ref: 'FD-ABC123', label: 'Resolve Facebook camera',
       task: { taskId: 'facebook-task', taskType: 'resolve_backlog_listing', strategy: 'facebook_detail', payload: { listingTitle: 'Facebook camera' } },
       status: 'queued',
     }];
-    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks, schedules, canWrite: true } }));
+    const timeline = { attempts: [{
+      taskId: 'facebook-task', ref: 'FD-ABC123', label: 'Resolve Facebook camera', strategy: 'facebook_detail', sessionId: 's1',
+      workerId: 'fb-worker', marketplace: 'facebook', startedAt: new Date(Date.now() - 600_000).toISOString(),
+      endedAt: new Date(Date.now() - 590_000).toISOString(), outcome: 'failed',
+    }] };
+    await page.route(/\/api\/tasks\?/, (route) => {
+      if (route.request().method() === 'POST') {
+        queued.push(route.request().postDataJSON());
+        return route.fulfill({ status: 201, json: { task: {} } });
+      }
+      return route.fulfill({ json: { tasks, schedules, timeline, workers: [], canWrite: true } });
+    });
     await page.route(/\/api\/tasks\/facebook-task\/cancel\?/, (route) => {
       tasks[0].status = 'cancelled';
       return route.fulfill({ json: { task: tasks[0] } });
     });
+    await page.route(/\/api\/tasks\/facebook-task\?/, (route) => route.fulfill({ json: {
+      task: { ...tasks[0], createdAt: '2026-12-04T20:00:00Z' },
+      attempts: [{ attempt: 1, workerId: 'fb-worker', startedAt: '2026-12-04T20:00:01Z', endedAt: '2026-12-04T20:00:03Z', outcome: 'succeeded' }],
+      events: [{ event_type: 'detail_capture_succeeded', listing_id: '1234567890', detail_title: 'Facebook camera body', detail_price: '$900', event_at: '2026-12-04T20:00:03Z' }],
+    } }));
     await page.route(/\/api\/task-schedules(?:\/[^?]+)?\?/, (route) => {
+      const method = route.request().method();
+      const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/')[3] || '');
+      if (method === 'DELETE') {
+        schedules.splice(schedules.findIndex((schedule) => schedule.id === id), 1);
+        return route.fulfill({ json: { deleted: true } });
+      }
       const body = route.request().postDataJSON();
-      if (route.request().method() === 'PATCH') {
-        schedules[0].enabled = body.enabled;
+      if (method === 'PATCH') {
+        const schedule = schedules.find((entry) => entry.id === id);
+        if (typeof body.enabled === 'boolean') schedule.enabled = body.enabled;
+        else {
+          edits.push(body);
+          Object.assign(schedule, { intervalMs: body.intervalSeconds * 1000, label: body.query, task: { strategy: body.kind, payload: { query: body.query } } });
+        }
         return route.fulfill({ json: { updated: true } });
       }
       submissions.push(body);
       schedules.push({
-        id: body.id, task: { payload: { adapterArgs: body.args } }, intervalMs: body.intervalSeconds * 1000,
-        nextRunAt: '2026-12-04T20:00:00Z', enabled: true, latestTask: { status: 'queued' },
+        id: body.id, ref: 'S-XYZ789', label: body.query || 'Facebook homepage', task: { strategy: body.kind, payload: { query: body.query || '' } },
+        intervalMs: body.intervalSeconds * 1000, nextRunAt: new Date(Date.now() + 3_600_000).toISOString(), enabled: true, latestTask: { status: 'queued' },
       });
-      return route.fulfill({ status: 201, json: { schedule: schedules[0] } });
+      return route.fulfill({ status: 201, json: { schedule: schedules.at(-1) } });
     });
     await page.goto(`${baseUrl}/?token=test-token#/tasks`);
     await page.getByText('No Goofish worker ready. Work will wait in the queue.').waitFor();
     assert.equal(await page.locator('#workerControl').isVisible(), false);
+
+    // a scheduled Goofish search
     await page.getByLabel('Search keywords').fill('Pentax 67');
     await page.getByLabel('Schedule', { exact: true }).selectOption('300');
     await page.getByRole('button', { name: 'Save schedule' }).click();
-    const row = page.getByRole('table', { name: 'Explore schedules' }).getByRole('row').filter({ hasText: 'Pentax 67' });
+    const row = page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'Pentax 67' });
     await row.waitFor();
     assert.match(await row.innerText(), /Every 5 min/);
-    assert.match(await row.innerText(), /Queued/);
-    assert.deepEqual(submissions.map(({ args, intervalSeconds }) => ({ args, intervalSeconds })),
-      [{ args: ['--query', 'Pentax 67'], intervalSeconds: 300 }]);
+    assert.match(await row.innerText(), /Goofish search/);
+    assert.match(await row.innerText(), /S-XYZ789/);
+    assert.deepEqual(submissions.map(({ kind, query, intervalSeconds }) => ({ kind, query, intervalSeconds })),
+      [{ kind: 'goofish_search', query: 'Pentax 67', intervalSeconds: 300 }]);
     await row.getByRole('button', { name: 'Pause schedule' }).click();
     await row.getByText('Paused', { exact: true }).waitFor();
     await row.getByRole('button', { name: 'Resume schedule' }).waitFor();
+
+    // edit it into a Facebook search every 15 minutes
+    await row.getByRole('button', { name: 'Edit' }).click();
+    await page.getByRole('heading', { name: 'Edit schedule S-XYZ789' }).waitFor();
+    assert.equal(await page.getByLabel('Search keywords').inputValue(), 'Pentax 67');
+    await page.locator('#taskQueue form').getByLabel('Kind').selectOption('facebook_search');
+    await page.getByLabel('Search keywords').fill('Mamiya 7');
+    await page.getByLabel('Schedule', { exact: true }).selectOption('900');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    const edited = page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'Mamiya 7' });
+    await edited.waitFor();
+    assert.match(await edited.innerText(), /Facebook search/);
+    assert.deepEqual(edits, [{ kind: 'facebook_search', query: 'Mamiya 7', intervalSeconds: 900 }]);
+    await page.getByRole('heading', { name: 'New task' }).waitFor();
+
+    // a Facebook homepage run, queued once: no keywords needed
+    await page.locator('#taskQueue form').getByLabel('Kind').selectOption('facebook_homepage');
+    assert.equal(await page.getByLabel('Search keywords').isVisible(), false);
+    await page.getByLabel('Max listings').fill('40');
+    await page.getByRole('button', { name: 'Queue task' }).click();
+    await page.getByText('Task queued.').waitFor();
+    assert.deepEqual(queued.map(({ kind, maxItems }) => ({ kind, maxItems })), [{ kind: 'facebook_homepage', maxItems: 40 }]);
+
+    // delete the schedule
+    page.once('dialog', (dialog) => dialog.accept());
+    await edited.getByRole('button', { name: 'Delete' }).click();
+    await page.getByText('Schedule deleted.').waitFor();
+    assert.equal(schedules.length, 0);
+
+    // the timeline shows the worker and its run
+    await page.locator('[data-task-timeline] svg').getByText('Facebook · fb-worker').waitFor();
+    assert.equal(await page.locator('[data-task-timeline] .timeline-run').count(), 1);
+
+    // a task opens with its attempts and the listings it touched
     const facebookTask = page.getByRole('table', { name: 'Recent queued tasks' }).getByRole('row').filter({ hasText: 'Facebook camera' });
     await facebookTask.getByText('Next available Facebook worker').waitFor();
+    assert.match(await facebookTask.innerText(), /FD-ABC123/);
+    await facebookTask.getByText('Resolve Facebook camera').click();
+    const details = page.getByRole('dialog', { name: 'Task details' });
+    await details.getByText('FD-ABC123 Resolve Facebook camera').waitFor();
+    await details.getByText('fb-worker').waitFor();
+    assert.match(await details.getByRole('link', { name: 'Facebook camera body' }).getAttribute('href'), /open=1234567890/);
+    await details.getByRole('button', { name: 'Close' }).click();
+
     await facebookTask.getByRole('button', { name: 'Cancel task' }).click();
     await facebookTask.getByText('Cancelled', { exact: true }).waitFor();
   } finally {

@@ -167,6 +167,8 @@ function createMockMarketplaceMonitorServer() {
   const state = {
     startRequests: [],
     workflowRequests: 0,
+    resolveRequests: [],
+    taskStatus: 'queued',
   };
   const workflowConfig = mockWorkflowConfig();
   const listings = mockListings();
@@ -245,6 +247,17 @@ function createMockMarketplaceMonitorServer() {
       });
       return;
     }
+    if (requestUrl.pathname === '/api/listings/resolve' && request.method === 'POST') {
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      state.resolveRequests.push(JSON.parse(body || '{}'));
+      sendJson(response, 202, { task: { task: { taskId: 'mock-resolve-task' }, status: 'queued' }, listingCount: 1 });
+      return;
+    }
+    if (requestUrl.pathname === '/api/tasks/mock-resolve-task') {
+      sendJson(response, 200, { task: { task: { taskId: 'mock-resolve-task' }, status: state.taskStatus, attempt: 0, maxAttempts: 3 } });
+      return;
+    }
     if (requestUrl.pathname === '/api/listings/resolver-status') {
       sendJson(response, 200, { items: [] });
       return;
@@ -292,6 +305,7 @@ function createMockMarketplaceMonitorServer() {
 
   return {
     state,
+    listings,
     async start() {
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       const { port } = server.address();

@@ -22,7 +22,7 @@
       document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', colorScheme);
     })();
   </script>
-  <link rel="stylesheet" href="/app/styles.css?v=ui-consistency-20261204">
+  <link rel="stylesheet" href="/app/styles.css?v=listing-photos-1-20261204">
   <link rel="stylesheet" href="/app/terminal.css?v=ui-consistency-20261204">
   <style>
     /* Live-browser-only layout. Colours, type and controls come from styles.css; the sizes
@@ -34,7 +34,9 @@
        the picture always goes to the browser. */
     html.live-page, html.live-page body { height: 100%; }
     html.live-page body { overflow: hidden; }
-    html.live-page { overscroll-behavior: none; }
+    /* scrolling passes on: a pane that reaches its end hands the wheel to the page around it
+       (the dashboard, when embedded). Only the picture keeps it, and only while you are in
+       control, because then the wheel scrolls the remote browser. */
     .live-app [hidden] { display: none !important; }
     html.live-page .shell { max-width: none; min-height: 0; height: 100%; display: flex; flex-direction: column; padding-bottom: 0; }
     html.live-page .workspace-surface { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
@@ -53,7 +55,7 @@
     .live-grip:hover, .live-app.resizing .live-grip.active { background: var(--accent); }
     .live-grip::after { content: ''; position: absolute; top: 50%; left: 1px; right: 1px; height: 36px; margin-top: -18px; border-radius: 2px; background: var(--muted); opacity: 0.5; }
     #leftGrip { grid-column: 2; } #rightGrip { grid-column: 4; }
-    .live-side { min-height: 0; overflow: auto; overscroll-behavior: contain; background: var(--fill); font-size: 13px; }
+    .live-side { min-height: 0; overflow: auto; background: var(--fill); font-size: 13px; }
     .live-side { min-width: 0; }
     .live-right { display: flex; flex-direction: column; overflow: hidden; }
     .live-center { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
@@ -63,12 +65,17 @@
     .live-field select, .live-field input[type="text"] { width: 100%; font-size: 13px; font-weight: 600; color: var(--ink); background: var(--field-bg); }
     .live-field input[type="text"] { font-family: var(--mono); font-weight: 400; }
     .live-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-    .live-row > button { flex: 1 1 auto; padding: 6px 8px; }
+    /* one button size everywhere in the panes: same height and border, whatever the colour */
+    .live-side button:not(.live-subtab) { min-height: 32px; padding: 6px 10px; border-width: 1px; border-style: solid; }
+    .live-row > button { flex: 1 1 auto; }
+    /* browser card: Take control is the one wide action, the other two share a row below */
+    .live-control-row { display: grid; grid-template-columns: 1fr; gap: 6px; }
+    /* cards share one padding: the tips are text, not a second box inside the card */
+    .live-card .tips { padding: 0; background: none; }
     /* the buttons that matter stand out: taking control is red (it pauses a worker and sends
        your input to a real browser), releasing stays loud while you hold it, collecting and
        opening a browser are the accent colour, recording is a red outline until it runs */
     .live-strong { font-weight: 800; letter-spacing: 0.01em; }
-    #controlBtn { min-height: 34px; }
     #controlBtn.live-release { background: var(--panel); color: var(--bad); border: 2px solid var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 25%, transparent); }
     #controlBtn.live-release:not(:disabled):hover { background: var(--bad); color: #fff; }
     .live-primary { background: var(--accent); color: #fff; border-color: transparent; }
@@ -76,6 +83,16 @@
     .live-rec-btn:not(.danger) { background: var(--panel); color: var(--bad); border: 1px solid var(--bad); }
     .live-rec-btn:not(.danger):not(:disabled):hover { background: var(--bad); color: #fff; }
     .live-hint { font: 12px/1.45 var(--mono); color: var(--muted); }
+    .live-bookmarks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+    .live-bookmark { display: flex; gap: 4px; align-items: center; }
+    .live-bookmark > button.go { flex: 1 1 auto; min-width: 0; display: flex; justify-content: space-between; gap: 6px; padding: 5px 8px; text-align: left; font-size: 12.5px; }
+    .live-bookmark > button.go span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .live-bookmark > button.go small { flex: 0 0 auto; color: var(--muted); font-weight: 400; font-size: 11px; }
+    .live-bookmark form { flex: 1 1 auto; display: flex; gap: 4px; min-width: 0; }
+    .live-bookmark form input { flex: 1 1 auto; min-width: 0; width: auto; padding: 4px 6px; font-size: 12.5px; background: var(--field-bg); color: var(--ink); }
+    .live-bookmark form button { padding: 4px 8px; font-size: 12px; }
+    .live-bookmark > button.remove { flex: 0 0 auto; padding: 4px 7px; min-width: 0; }
+    .live-bookmarks .group { margin-top: 4px; font-size: 11px; font-weight: 700; color: var(--muted); }
     .live-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--muted); }
     .live-collected { margin: 0; padding: 0 0 0 18px; font: 12px/1.5 var(--mono); color: var(--muted); }
     .live-collected li.ok { color: var(--ink); }
@@ -90,10 +107,11 @@
     .live-navbar .live-toggle { min-width: 30px; padding: 6px; }
     .live-navbar .live-toggle[aria-pressed="false"] { opacity: 0.55; }
     .live-warning { margin: 0; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 12px; }
-    .live-stage { position: relative; flex: 1 1 auto; min-height: 200px; display: flex; align-items: center; justify-content: center; overflow: hidden; overscroll-behavior: contain; background: #000; line-height: 0; outline: none; }
+    .live-stage { position: relative; flex: 1 1 auto; min-height: 200px; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #000; line-height: 0; outline: none; }
     /* the whole browser view, always: the picture fills the stage and is letterboxed
        (object-fit: contain), whatever the window, the panes or the browser's own size */
     .live-stage img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; object-position: center; user-select: none; -webkit-user-drag: none; }
+    .live-stage.control { overscroll-behavior: contain; }
     .live-stage.control { cursor: default; box-shadow: inset 0 0 0 3px var(--bad); }
     .live-stage.control img { touch-action: none; }
     .live-stage:focus-visible { box-shadow: inset 0 0 0 3px var(--accent); }
@@ -105,10 +123,14 @@
     .live-subtabs { flex: 0 0 auto; display: flex; gap: 2px; padding: 0 6px; border-bottom: 1px solid var(--line); background: var(--fill); }
     .live-subtab { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); font-weight: 700; font-size: 12px; padding: 8px 8px 6px; cursor: pointer; white-space: nowrap; }
     .live-subtab.active { color: var(--ink); border-bottom-color: var(--accent); }
-    .live-subpanel { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+    .live-subpanel { flex: 1 1 auto; min-height: 0; overflow: auto; }
     .live-subpanel[hidden] { display: none; }
     .live-count { font-weight: 400; color: var(--muted); }
     .live-link, .live-list a { color: var(--accent); }
+    /* listing titles open in the live browser; details ↗ / site ↗ open new tabs */
+    .live-list a.live-item-title[data-live-url] { color: var(--ink); text-decoration: none; }
+    .live-list a.live-item-title[data-live-url]:hover { color: var(--accent); text-decoration: underline; }
+    .live-session-hint { flex: 0 0 auto; padding: 6px 10px; border-bottom: 1px solid var(--line-soft); color: var(--bad); }
     .live-rec .status.rec { color: var(--bad); font-weight: 700; }
     /* listing / event lists in the right panel */
     .live-list { list-style: none; margin: 0; padding: 0; font: 12px/1.4 var(--sans); font-variant-numeric: tabular-nums; }
@@ -183,19 +205,26 @@
       <div class="live-app" id="liveApp">
         <aside class="live-side live-left" id="leftPanel" aria-label="Browser and collecting">
           <section class="live-card">
-            <label class="live-field" for="browserSel">Browser <select id="browserSel"></select></label>
+            <h2>Browser</h2>
+            <label class="live-field" for="browserSel">Running <select id="browserSel"></select></label>
             <label class="live-field" for="pageSel">Page <select id="pageSel"></select></label>
-            <div class="live-row">
+            <div class="live-control-row">
               <button type="button" class="danger live-strong" id="controlBtn" aria-pressed="false" title="Send your clicks, scrolling and typing to this browser">● Take control</button>
               <button type="button" class="secondary" id="closeBrowserBtn" hidden title="Close this browser and give the profile back to the workers">Close browser</button>
-              <button type="button" class="secondary" id="openToggle" title="Open a browser yourself, without a worker">Open browser…</button>
             </div>
             <form class="live-card live-open" id="openForm" hidden style="padding:0;border:0">
               <label class="live-field" for="openProfile">Profile <select id="openProfile"></select></label>
               <label class="live-field" for="openUrl">Start at <input type="text" id="openUrl" value="https://www.facebook.com/marketplace/" spellcheck="false"></label>
-              <div class="live-row"><button type="submit" class="live-primary live-strong" id="openBtn">Open browser</button></div>
+              <div class="live-row"><button type="submit" class="live-primary live-strong" id="openBtn">Open browser</button><button type="button" class="secondary" id="openCancel" style="flex:0 0 auto">Cancel</button></div>
               <span class="live-hint" id="openHint">Uses the workers' profile, so a login you do here is kept for them. It closes by itself after 10 minutes unused.</span>
             </form>
+          </section>
+
+          <section class="live-card" id="bookmarkCard">
+            <h2>Bookmarks</h2>
+            <ul class="live-bookmarks" id="bookmarkList"><li class="live-hint">–</li></ul>
+            <div class="live-row"><button type="button" class="secondary" id="bookmarkAdd" title="Save the page on screen as a bookmark for everyone using this dashboard">☆ Bookmark this page</button></div>
+            <span class="live-hint" id="bookmarkHint" hidden></span>
           </section>
 
           <section class="live-card" id="collectBar">
@@ -262,8 +291,9 @@
               <span style="flex:1 1 auto"></span>
               <button type="button" class="secondary" id="newRunBtn" style="flex:0 0 auto" title="Start a new session: what you collect next is listed on its own">New session</button>
             </div>
-            <span class="live-hint" id="collectedHint">Everything collected at this browser in this session, as the same events the workers write.</span>
+            <span class="live-hint" id="collectedHint">Everything collected at this browser in this session. A title opens it in the browser; details ↗ in the dashboard; site ↗ on its site.</span>
           </div>
+          <span class="live-hint live-session-hint" id="sessionHint" role="status" hidden></span>
 
           <div class="live-subpanel" id="collectedPanel" role="tabpanel" aria-labelledby="collectedTab">
             <div class="live-card" style="padding-top:6px;padding-bottom:6px">
@@ -310,6 +340,6 @@
       </div>
     </section>
   </div>
-  <script src="/app/live.js?v=live-fit-20261204"></script>
+  <script src="/app/live.js?v=resolve-follow-20261204"></script>
 </body>
 </html>

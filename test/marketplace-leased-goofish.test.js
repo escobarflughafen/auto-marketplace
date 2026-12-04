@@ -30,6 +30,7 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
     worker.close();
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(path.join('artifacts', 'marketplace-homepage', 'task-screenshots', 'goofish_123456789'), { recursive: true, force: true });
   });
   const schedule = await fetch(base + '/api/task-schedules', {
     method: 'POST',
@@ -119,11 +120,18 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
         site: 'goofish', itemId: '123456789', availabilityStatus: 'available', price: '¥1200',
         photos: [{ url: 'https://img.alicdn.com/sample.jpg', artifactPath: '/private/worker-only.jpg' }],
       },
+      screenshot: { contentType: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString('base64') },
     };
   };
   const resolved = await worker.runOnce();
   assert.equal(resolved.taskResult.status, 'succeeded');
   assert.equal(resolved.taskResult.task.taskId, queued.task.task.taskId);
+
+  // The worker's screenshot is stored here and served; the photos come from the site.
+  const media = await fetch(`${base}/api/listings/media?listingId=${encodeURIComponent(listingId)}`, {
+    headers: { authorization: 'Bearer admin' },
+  }).then((reply) => reply.json());
+  assert.deepEqual(media.items.map((item) => item.url), ['https://img.alicdn.com/sample.jpg']);
 
   // Manual captures predating task provenance identify the local Live View profile.
   const manualId = 'goofish:456789123';
@@ -145,7 +153,9 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
   try {
     assert.equal(db.prepare('SELECT 1 FROM homepage_listings WHERE listing_id = ?').get(cancelledListing), undefined);
     assert.equal(db.prepare('SELECT card_title FROM homepage_listings WHERE listing_id = ?').get(listingId).card_title, 'Pentax 67');
-    const saved = db.prepare('SELECT detail_title, detail_status, detail_json FROM homepage_listings WHERE listing_id = ?').get(listingId);
+    const saved = db.prepare('SELECT detail_title, detail_status, detail_json, screenshot_path FROM homepage_listings WHERE listing_id = ?').get(listingId);
+    assert.match(saved.screenshot_path, /task-screenshots\/goofish_123456789\/.+\.jpg$/);
+    assert.deepEqual([...fs.readFileSync(saved.screenshot_path).subarray(0, 3)], [0xff, 0xd8, 0xff]);
     assert.equal(saved.detail_title, 'Pentax 67 with lens');
     assert.equal(saved.detail_status, 'done');
     assert.equal(JSON.parse(saved.detail_json).listingContent.photos[0].artifactPath, undefined);

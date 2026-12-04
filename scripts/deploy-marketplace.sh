@@ -106,6 +106,9 @@ REMOTE_HOST="${CLI_REMOTE_HOST:-${MARKETPLACE_DEPLOY_HOST:-}}"
 REMOTE_DIR="${CLI_REMOTE_DIR:-${MARKETPLACE_DEPLOY_DIR:-}}"
 CONTAINER="${CLI_CONTAINER:-${MARKETPLACE_CONTAINER:-auto-browser}}"
 PORT="${CLI_PORT:-${MARKETPLACE_PORT:-21435}}"
+# Worker containers that run the synced scripts/ through a bind mount; app and full
+# deploys restart them so they load the new code. Space-separated container names.
+WORKER_CONTAINERS="${MARKETPLACE_WORKER_CONTAINERS:-}"
 
 if [[ -z "$REMOTE_HOST" || -z "$REMOTE_DIR" ]]; then
   echo "Missing deploy target." >&2
@@ -162,6 +165,7 @@ sync_source() {
     --exclude .DS_Store \
     --exclude raw \
     --exclude = \
+    --exclude .claude \
     ./ "$REMOTE_HOST:$REMOTE_DIR/"
 }
 
@@ -182,6 +186,12 @@ deploy_full() {
   ssh "$REMOTE_HOST" "cd '$REMOTE_DIR' && docker compose up -d --build --force-recreate '$CONTAINER'"
 }
 
+restart_workers() {
+  [[ -n "$WORKER_CONTAINERS" ]] || return 0
+  echo "==> Restarting workers: $WORKER_CONTAINERS"
+  ssh "$REMOTE_HOST" "docker restart $WORKER_CONTAINERS >/dev/null"
+}
+
 verify_remote() {
   echo "==> Verifying remote service"
   ssh "$REMOTE_HOST" "curl -fsS 'http://127.0.0.1:$PORT/healthz' >/dev/null"
@@ -199,6 +209,7 @@ case "$MODE" in
 esac
 
 verify_remote
+[[ "$MODE" == "static" ]] || restart_workers
 
 if [[ "$MODE" == "static" ]]; then
   echo "Static deploy complete. Container was not restarted."

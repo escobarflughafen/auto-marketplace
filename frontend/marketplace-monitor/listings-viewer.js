@@ -1537,6 +1537,7 @@ export function createListingsViewer(config = {}) {
     els.snapshotImageWrap.innerHTML = screenshotUrl
       ? `<a href="${escapeHtml(screenshotUrl)}" target="_blank" rel="noreferrer"><img class="snapshot-image" src="${escapeHtml(screenshotUrl)}" alt="Worker screenshot for ${escapeHtml(row.listing_id)}"></a>`
       : '<div class="empty-state">Worker screenshot appears after detail capture. Current row data is shown below.</div>';
+    loadListingPhotos(row.listing_id, Boolean(screenshotUrl));
     const details = [
       resolved ? null : ['Detail capture', 'Available row data is shown until capture completes.'],
       ['Status', row.detail_status, drill.status],
@@ -1570,6 +1571,28 @@ export function createListingsViewer(config = {}) {
       snapshotUrl ? `<a class="button-link" href="${escapeHtml(snapshotUrl)}" target="_blank" rel="noreferrer">Snapshot</a>` : '',
       screenshotUrl ? `<a class="button-link" href="${escapeHtml(screenshotUrl)}" target="_blank" rel="noreferrer">Screenshot</a>` : '',
     ].filter(Boolean).join('');
+  }
+
+  // The listing's own photos, fetched only for the open pane so the table stays light.
+  async function loadListingPhotos(listingId, hasScreenshot) {
+    if (!listingId) return;
+    let items = [];
+    try {
+      items = (await fetchJson(`/api/listings/media?listingId=${encodeURIComponent(listingId)}`)).items || [];
+    } catch (_) {
+      return;
+    }
+    if (state.selectedSnapshotListingId !== listingId || !items.length) return;
+    const photoUrl = (item) => (/^https:\/\//i.test(item.url) ? item.url : apiUrl(item.url));
+    const image = (item, className) => `<a href="${escapeHtml(photoUrl(item))}" target="_blank" rel="noreferrer">`
+      + `<img class="${className}" src="${escapeHtml(photoUrl(item))}" alt="${escapeHtml(item.alt || 'Listing photo')}" loading="lazy" referrerpolicy="no-referrer"></a>`;
+    const main = items.find((item) => item.major) || items[0];
+    const rest = hasScreenshot ? items : items.filter((item) => item !== main);
+    const strip = rest.length
+      ? `<div class="snapshot-photos" aria-label="Listing photos">${rest.map((item) => image(item, 'snapshot-photo')).join('')}</div>`
+      : '';
+    if (hasScreenshot) els.snapshotImageWrap.insertAdjacentHTML('beforeend', strip);
+    else els.snapshotImageWrap.innerHTML = image(main, 'snapshot-image') + strip;
   }
 
   // Drill-downs are expressed in the app's own lite-KQL, so a click lands in the
@@ -1823,7 +1846,8 @@ export function createListingsViewer(config = {}) {
         body: JSON.stringify({ ...payload, runtimeArgs: runtimeArgs() }),
       });
       if (result.task) {
-        renderResolveControls('Listing detail queued for the next available worker. Check Tasks for progress.');
+        renderResolveControls('Listing detail queued for the next available worker.');
+        watchResolveTask(result.task.task?.taskId, payload.listingId);
         return result;
       }
       const processId = result.process?.id || '';
@@ -1971,6 +1995,56 @@ export function createListingsViewer(config = {}) {
         scheduleResolvePoll();
       }
     }, delay);
+  }
+
+  // Single-listing Resolve/Update runs as a queued task: follow it, then reload
+  // the table (same page) so the row and its open detail pane show the result.
+  const RESOLVE_TASK_DONE = ['succeeded', 'failed', 'cancelled'];
+  const resolveTaskTimers = new Map();
+
+  function resolveTaskMessage(task, listingId) {
+    const what = listingId ? `Listing ${listingId}` : 'Listing detail';
+    if (task.status === 'queued') return `${what}: waiting for a worker${task.attempt > 0 ? ` (try ${task.attempt + 1} of ${task.maxAttempts})` : ''}.`;
+    if (task.status === 'succeeded') return `${what}: updated.`;
+    if (task.status === 'cancelled') return `${what}: cancelled.`;
+    if (task.status === 'failed') return `${what}: failed${task.lastError ? ` - ${task.lastError}` : ''}.`;
+    return `${what}: a worker is opening it - the Live tab shows the page.`;
+  }
+
+  function watchResolveTask(taskId, listingId) {
+    if (!taskId || resolveTaskTimers.has(taskId)) return;
+    if (listingId) window.marketplaceFollowListingInLive?.(listingId);
+    const startedAt = Date.now();
+    let lastStatus = '';
+    let failures = 0;
+    const poll = async () => {
+      let task = null;
+      try {
+        task = (await fetchJson(`/api/tasks/${encodeURIComponent(taskId)}`)).task;
+        failures = 0;
+      } catch (_error) {
+        if (++failures >= 5) {   // a short host restart is fine; a missing task is not
+          resolveTaskTimers.delete(taskId);
+          return;
+        }
+      }
+      if (task && task.status !== lastStatus) {
+        lastStatus = task.status;
+        renderResolveControls(resolveTaskMessage(task, listingId));
+      }
+      if (task && RESOLVE_TASK_DONE.includes(task.status)) {
+        resolveTaskTimers.delete(taskId);
+        await state.table?.replaceData?.();
+        return;
+      }
+      if (Date.now() - startedAt > 60 * 60_000) {   // still queued after an hour: stop asking
+        resolveTaskTimers.delete(taskId);
+        return;
+      }
+      // a resolve takes about a second now, so check often while the page is on screen
+      resolveTaskTimers.set(taskId, setTimeout(poll, document.hidden ? 8000 : 1000));
+    };
+    resolveTaskTimers.set(taskId, setTimeout(poll, 500));
   }
 
   function watchResolveProcess(processId) {

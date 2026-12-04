@@ -513,8 +513,8 @@ async function clickLocatorWithFallback(locator, options = {}) {
   }
 }
 
-async function safeGoto(context, page, url) {
-  return safeGotoWithOptions(context, page, url);
+async function safeGoto(context, page, url, options = {}) {
+  return safeGotoWithOptions(context, page, url, options);
 }
 
 function isRetryableNavigationError(error) {
@@ -1733,14 +1733,25 @@ function extractListingContent(pageText, fallbackTitle = '') {
     /(?:CA\$\s?[\d,]+(?:\.\d{2})?(?:CA\$\s?[\d,]+(?:\.\d{2})?)?\s+)([^·]+?)\s+·\s+[^·]+?\s+(?:Meet in a public place|Save|Share)/u,
   ]);
 
-  const conditionBlock = extractByRegex(text, [
+  // The condition and description run until "See translation" when Facebook offers one,
+  // else until the approximate-location note (led by the location), else the panel's end.
+  let conditionBlock = extractByRegex(text, [
     /商品状况\s+((?:.|\n)+?)\s+查看翻译/u,
     /Condition\s+((?:.|\n)+?)\s+See translation/u,
+    /商品状况\s+((?:.|\n)+?)\s+我们只提供大概位置/u,
+    /Condition\s+((?:.|\n)+?)\s+(?:Location is approximate|Approximate location)/u,
+    /商品状况\s+((?:.|\n)+)$/u,
+    /Condition\s+((?:.|\n)+)$/u,
   ]);
+  if (location && conditionBlock.endsWith(location)) {
+    conditionBlock = conditionBlock.slice(0, -location.length).trim();
+  } else if (location && /\s·$/u.test(conditionBlock) && conditionBlock.slice(0, -1).trim().endsWith(location)) {
+    conditionBlock = conditionBlock.slice(0, -1).trim().slice(0, -location.length).trim();
+  }
   const parsedCondition = parseConditionBlock(conditionBlock);
   const condition = parsedCondition.condition || extractByRegex(text, [
-    /商品状况\s+((?:二手|全新|Used|New)\s*-\s*(?:成色好|如新|一般|Good condition|Like new|Fair condition|Poor condition))/u,
-    /Condition\s+((?:Used|New)\s*-\s*(?:Good condition|Like new|Fair condition|Poor condition))/u,
+    new RegExp(`商品状况\\s+(${CONDITION_ZH.source})`, 'u'),
+    new RegExp(`Condition\\s+(${CONDITION_EN.source})`, 'iu'),
   ]);
 
   let description = parsedCondition.description || extractByRegex(text, [
@@ -1782,6 +1793,10 @@ function extractListingContent(pageText, fallbackTitle = '') {
   };
 }
 
+// Facebook's condition labels, in the Chinese and English UI.
+const CONDITION_ZH = /(?:二手|全新)\s*-\s*(?:几乎全新|成色好|成色尚可|成色一般|成色较差|如新|一般|有瑕疵)|全新|二手/u;
+const CONDITION_EN = /(?:Used|New)\s*-\s*(?:Like new|Good|Fair|Poor)(?: condition)?|New|Used/iu;
+
 function parseConditionBlock(value) {
   const block = cleanText(value || '');
   if (!block) {
@@ -1789,8 +1804,8 @@ function parseConditionBlock(value) {
   }
 
   const patterns = [
-    /^((?:二手|全新)\s*-\s*(?:成色好|如新|一般|成色较差))\s*(.*)$/u,
-    /^((?:Used|New)\s*-\s*(?:Good condition|Like new|Fair condition|Poor condition))\s*(.*)$/iu,
+    new RegExp(`^(${CONDITION_ZH.source})(?:\\s+(.*))?$`, 'u'),
+    new RegExp(`^(${CONDITION_EN.source})(?:\\s+(.*))?$`, 'iu'),
   ];
 
   for (const pattern of patterns) {
@@ -1803,10 +1818,8 @@ function parseConditionBlock(value) {
     }
   }
 
-  return {
-    condition: block,
-    description: '',
-  };
+  // An unknown label: a short block is the label itself, a long one is the description.
+  return block.length <= 30 ? { condition: block, description: '' } : { condition: '', description: cleanDescriptionText(block) };
 }
 
 function cleanDescriptionText(value) {

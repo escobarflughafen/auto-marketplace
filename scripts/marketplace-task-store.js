@@ -1,4 +1,5 @@
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
+const { EventEmitter } = require('node:events');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { DatabaseSync } = require('node:sqlite');
@@ -77,10 +78,37 @@ function positiveInteger(value, label) {
   return value;
 }
 
+// Short, stable names people can say and search for: the kind of work, then six
+// characters derived from the full ID (e.g. GS-4K2Q9Z for a Goofish search).
+const REF_PREFIX = {
+  goofish_search: 'GS', goofish_detail: 'GD', facebook_detail: 'FD', facebook_homepage: 'FH', facebook_search: 'FS',
+};
+function shortRef(prefix, id) {
+  const digest = createHash('sha256').update(String(id)).digest();
+  return `${prefix}-${digest.readUIntBE(0, 5).toString(36).toUpperCase().padStart(6, '0').slice(-6)}`;
+}
+function taskRef(strategy, id) { return shortRef(REF_PREFIX[strategy] || 'T', id); }
+function scheduleRef(id) { return shortRef('S', id); }
+
+// What a person would call the task: the search words, the listing, or the workflow.
+function taskLabel(task) {
+  const payload = task?.payload || {};
+  if (task?.taskType === 'resolve_backlog_listing') return `Resolve ${payload.listingTitle || task.entityId || ''}`.trim();
+  if (payload.query) return String(payload.query);
+  const args = Array.isArray(payload.adapterArgs) ? payload.adapterArgs : [];
+  const query = args.indexOf('--query');
+  if (query >= 0 && args[query + 1]) return String(args[query + 1]);
+  return payload.workflowLabel || task?.strategy || 'Task';
+}
+
 function taskFromRow(row) {
   if (!row) return null;
+  const task = JSON.parse(row.envelope_json);
   return {
-    task: JSON.parse(row.envelope_json),
+    ref: taskRef(task.strategy, task.taskId),
+    label: taskLabel(task),
+    createdAt: row.created_at,
+    task,
     scheduleId: row.schedule_id,
     status: row.status,
     attempt: row.attempt,
@@ -88,6 +116,7 @@ function taskFromRow(row) {
     readyAt: row.ready_at,
     leaseId: row.lease_id,
     sessionId: row.lease_owner,
+    ...(row.last_worker_id !== undefined && { workerId: row.last_worker_id || '' }),
     expiresAt: row.lease_expires_at,
     result: row.result_json == null ? null : JSON.parse(row.result_json),
     lastError: row.last_error,
@@ -313,11 +342,101 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
   }
   const leaseFilter = 'id = ? AND lease_owner = ? AND lease_id = ? AND lease_expires_at > ?';
 
+  // Idle workers wait on this (a long poll) so a new task starts at once instead of
+  // at their next poll.
+  const work = new EventEmitter();
+  work.setMaxListeners(0);
+  const announceWork = (result) => { work.emit('work'); return result; };
+  // Wakes early when work is announced (a new task, a schedule run, a command for the
+  // workers), and on time when a schedule or a retry falls due during the wait.
+  async function waitForWork(ms) {
+    const nowMs = clock();
+    // only what falls due later: work already due that this worker could not take must
+    // not end the wait at once, or an idle worker would spin
+    const now = iso(nowMs);
+    const [due] = await transaction((query) => query(`
+      SELECT MIN(due) AS due FROM (
+        SELECT MIN(next_run_at) AS due FROM marketplace_task_schedules WHERE enabled = 1 AND next_run_at > ?
+        UNION ALL SELECT MIN(ready_at) AS due FROM marketplace_tasks WHERE status = 'queued' AND ready_at > ?
+      ) AS upcoming
+    `, now, now));
+    const untilDue = due?.due ? Math.max(0, Date.parse(due.due) - nowMs) : Infinity;
+    const waitMs = Math.min(ms, untilDue);
+    if (waitMs <= 0) return;
+    await new Promise((resolve) => {
+      const done = () => { clearTimeout(timer); work.off('work', done); resolve(); };
+      const timer = setTimeout(done, waitMs);
+      work.on('work', done);
+    });
+  }
+
+  function scheduleFromRow(row) {
+    const task = JSON.parse(row.envelope_json);
+    return {
+      id: row.id,
+      ref: scheduleRef(row.id),
+      label: taskLabel(task),
+      task,
+      intervalMs: Number(row.interval_ms),
+      nextRunAt: row.next_run_at,
+      enabled: row.enabled === 1,
+      latestTask: row.latest_id ? { id: row.latest_id, ref: taskRef(task.strategy, row.latest_id), status: row.latest_status } : null,
+    };
+  }
+
   return {
     submit(task, { maxAttempts, readyAt, activeKey, preferredProfile, preferredWorker } = {}) {
       const envelope = normalizeTaskEnvelope(task);
       if (readyAt != null) readyAt = iso(Date.parse(readyAt));
-      return transaction((query) => insertTask(query, envelope, { maxAttempts, readyAt, activeKey, preferredProfile, preferredWorker }, iso(clock())));
+      return transaction((query) => insertTask(query, envelope, { maxAttempts, readyAt, activeKey, preferredProfile, preferredWorker }, iso(clock())))
+        .then(announceWork);
+    },
+    waitForWork,
+    wake() { work.emit('work'); },
+    attempts(taskId) {
+      return transaction(async (query) => (await query(`
+        SELECT attempt.*, worker.worker_id FROM marketplace_task_attempts AS attempt
+        LEFT JOIN marketplace_task_workers AS worker ON worker.session_id = attempt.session_id
+        WHERE attempt.task_id = ? ORDER BY attempt.attempt
+      `, taskId)).map((row) => ({
+        attempt: row.attempt, leaseId: row.lease_id, sessionId: row.session_id, workerId: row.worker_id || '',
+        startedAt: row.started_at, endedAt: row.ended_at, outcome: row.outcome, error: row.error,
+      })));
+    },
+    updateSchedule(id, { task, intervalMs }) {
+      positiveInteger(intervalMs, 'intervalMs');
+      const envelope = normalizeTaskEnvelope({ ...task, taskId: id });
+      return transaction(async (query) => {
+        const [row] = await query('SELECT * FROM marketplace_task_schedules WHERE id = ?', id);
+        if (!row) return null;
+        // a shorter interval should not leave the next run further away than one interval
+        const soonest = iso(clock() + intervalMs);
+        const nextRunAt = row.next_run_at > soonest ? soonest : row.next_run_at;
+        const [updated] = await query(`
+          UPDATE marketplace_task_schedules SET envelope_json = ?, interval_ms = ?, next_run_at = ?
+          WHERE id = ? RETURNING *
+        `, JSON.stringify(envelope), intervalMs, nextRunAt, id);
+        return scheduleFromRow(updated);
+      });
+    },
+    deleteSchedule(id) {
+      return transaction(async (query) => {
+        // queued runs go with it; a run already on a worker finishes and stays in the history
+        await query(`UPDATE marketplace_tasks SET status = 'cancelled' WHERE schedule_id = ? AND status = 'queued'`, id);
+        await query('UPDATE marketplace_tasks SET schedule_id = NULL WHERE schedule_id = ?', id);
+        return Boolean((await query('DELETE FROM marketplace_task_schedules WHERE id = ? RETURNING id', id))[0]);
+      });
+    },
+    runScheduleNow(id) {
+      return transaction(async (query) => {
+        const [row] = await query('SELECT * FROM marketplace_task_schedules WHERE id = ?', id);
+        if (!row) return null;
+        const [active] = await query(`SELECT id FROM marketplace_tasks WHERE schedule_id = ? AND status IN (${ACTIVE})`, id);
+        if (active) throw conflict('This schedule already has a run queued or in progress.', 'schedule_run_active');
+        const now = iso(clock());
+        const task = { ...JSON.parse(row.envelope_json), taskId: randomUUID(), createdAt: now };
+        return insertTask(query, task, { scheduleId: id, maxAttempts: row.max_attempts }, now);
+      }).then(announceWork);
     },
     get(taskId) {
       return transaction(async (query) => taskFromRow((await query('SELECT * FROM marketplace_tasks WHERE id = ?', taskId))[0]));
@@ -333,7 +452,24 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           )
           ORDER BY next_run_at, schedule.id LIMIT 100
         `);
-        const tasks = await query('SELECT * FROM marketplace_tasks ORDER BY created_at DESC, id LIMIT 100');
+        // with the worker of each task's latest attempt (the lease owner is cleared when it ends)
+        const tasks = await query(`
+          SELECT task.*, (
+            SELECT worker.worker_id FROM marketplace_task_attempts AS attempt
+            LEFT JOIN marketplace_task_workers AS worker ON worker.session_id = attempt.session_id
+            WHERE attempt.task_id = task.id ORDER BY attempt.attempt DESC LIMIT 1
+          ) AS last_worker_id
+          FROM marketplace_tasks AS task ORDER BY task.created_at DESC, task.id LIMIT 100
+        `);
+        // the last 12 hours of attempts, for the per-worker timeline
+        const timelineFrom = iso(clock() - 12 * 3_600_000);
+        const attempts = await query(`
+          SELECT attempt.*, task.envelope_json, task.schedule_id, worker.worker_id, worker.marketplace
+          FROM marketplace_task_attempts AS attempt
+          JOIN marketplace_tasks AS task ON task.id = attempt.task_id
+          LEFT JOIN marketplace_task_workers AS worker ON worker.session_id = attempt.session_id
+          WHERE attempt.started_at >= ? ORDER BY attempt.started_at DESC LIMIT 500
+        `, timelineFrom);
         const workers = await query(`
           SELECT w.session_id, w.worker_id, w.marketplace,
             CASE WHEN EXISTS (
@@ -344,15 +480,20 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         `, iso(clock()), iso(clock()));
         return {
           workers: workers.map((row) => ({ sessionId: row.session_id, workerId: row.worker_id, marketplace: row.marketplace, readiness: row.readiness })),
-          schedules: schedules.map((row) => ({
-            id: row.id,
-            task: JSON.parse(row.envelope_json),
-            intervalMs: Number(row.interval_ms),
-            nextRunAt: row.next_run_at,
-            enabled: row.enabled === 1,
-            latestTask: row.latest_id ? { id: row.latest_id, status: row.latest_status } : null,
-          })),
+          schedules: schedules.map(scheduleFromRow),
           tasks: tasks.map(taskFromRow),
+          timeline: {
+            from: timelineFrom,
+            to: iso(clock()),
+            attempts: attempts.map((row) => {
+              const task = JSON.parse(row.envelope_json);
+              return {
+                taskId: row.task_id, ref: taskRef(task.strategy, row.task_id), label: taskLabel(task), strategy: task.strategy,
+                scheduleId: row.schedule_id, attempt: row.attempt, sessionId: row.session_id, workerId: row.worker_id || '',
+                marketplace: row.marketplace || '', startedAt: row.started_at, endedAt: row.ended_at, outcome: row.outcome,
+              };
+            }),
+          },
         };
       });
     },
@@ -374,9 +515,10 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           throw conflict('Schedule ID was already used for different work.', 'schedule_id_conflict');
         }
         return { id, intervalMs, nextRunAt: row.next_run_at, enabled: row.enabled === 1 };
-      });
+      }).then(announceWork);
     },
     setScheduleEnabled(id, enabled) {
+      if (enabled) setImmediate(() => work.emit('work'));
       return transaction(async (query) => Boolean((await query(
         'UPDATE marketplace_task_schedules SET enabled = ? WHERE id = ? RETURNING id',
         enabled ? 1 : 0, id,
@@ -468,4 +610,4 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
   };
 }
 
-module.exports = { openMarketplaceTaskStore };
+module.exports = { openMarketplaceTaskStore, scheduleRef, taskLabel, taskRef };

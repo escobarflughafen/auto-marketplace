@@ -773,6 +773,25 @@ async function runCycle(page, db, options, lifecycle = null) {
   };
 }
 
+// One collect in a task worker's own browser, without the refresh loop: the Marketplace
+// feed, or the keyword searches in options.keywordTargets. It works in the browser's tab
+// and leaves the results on screen, so the Live view shows what the worker is doing.
+async function runFacebookCollectTask(context, options) {
+  const { db } = openMarketplaceHomepageDatabase(options.dbPath);
+  try {
+    const page = context.pages().find((candidate) => !candidate.isClosed()) || await context.newPage();
+    const result = await runCycle(page, db, options);
+    const { cycleSummary } = result;
+    // signed out with nothing to show: the profile needs a sign-in, so the worker waits
+    if (cycleSummary.totalCollected === 0 && cycleSummary.session?.loggedIn === false) {
+      cycleSummary.collectionStats.stopReason = 'auth_required';
+    }
+    return result;
+  } finally {
+    closeMarketplaceHomepageDatabase(db);
+  }
+}
+
 async function sleep(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -968,4 +987,5 @@ module.exports = {
   parseArgs,
   parseKeywordTargets,
   runCycle,
+  runFacebookCollectTask,
 };

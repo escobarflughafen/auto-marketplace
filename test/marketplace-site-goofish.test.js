@@ -62,6 +62,27 @@ test('the detail response becomes the item, its photos and its seller', () => {
   assert.equal(detail.seller.creditLevel, '4');
 });
 
+test('a running promotion is the price; the list price becomes the previous price', () => {
+  const promoted = clone(SAMPLE);
+  promoted.data.itemDO.soldPrice = '24500';
+  promoted.data.itemDO.promotionPriceDO = { promotionName: '活动价', reserved: false, minDiscountFeeStr: '980.00', promotionPriceMin: '23520.00' };
+  const detail = normalizeGoofishDetail(promoted);
+  assert.equal(detail.price, '¥23520.00', 'the price the item page shows');
+  assert.equal(detail.originalPrice, '¥24500');
+  assert.equal(detail.listPrice, '¥24500');
+  assert.deepEqual(detail.promotion, { name: '活动价', price: '¥23520.00', discount: '¥980.00' });
+  assert.equal(detail.tags[0], '活动价');
+  const content = goofishListingContent(detail);
+  assert.equal(content.price, '¥23520.00');
+  assert.equal(content.previousPrice, '¥24500');
+
+  promoted.data.itemDO.promotionPriceDO.reserved = true;
+  assert.equal(normalizeGoofishDetail(promoted).price, '¥24500', 'a promotion that has not started is not the price');
+  promoted.data.itemDO.promotionPriceDO = { reserved: false, promotionPriceMin: '0' };
+  assert.equal(normalizeGoofishDetail(promoted).price, '¥24500');
+  assert.equal(normalizeGoofishDetail(promoted).promotion, null);
+});
+
 test('nothing about the signed-in viewer is kept', () => {
   const kept = stripGoofishViewerData(SAMPLE.data);
   assert.equal(kept.buyerDO, undefined);

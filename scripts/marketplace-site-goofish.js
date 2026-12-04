@@ -132,6 +132,21 @@ function tagTexts(...lists) {
   return [...seen];
 }
 
+// A running promotion (e.g. 活动价) is the price the item page shows and a buyer pays;
+// soldPrice is then only the list price. A promotion that is announced but not started
+// yet (reserved) does not count.
+function goofishPromotion(itemDO) {
+  const promo = itemDO.promotionPriceDO;
+  const promoPrice = toNumber(promo?.promotionPriceMin);
+  const listPrice = toNumber(itemDO.soldPrice);
+  if (!promo || promo.reserved === true || !(promoPrice > 0) || (listPrice !== null && promoPrice >= listPrice)) return null;
+  return {
+    name: cleanText(promo.promotionName || '') || '活动价',
+    price: yuan(promo.promotionPriceMin),
+    discount: promo.minDiscountFeeStr ? yuan(promo.minDiscountFeeStr) : '',
+  };
+}
+
 // The item, its photos and its seller, from an mtop.taobao.idle.pc.detail payload.
 function normalizeGoofishDetail(payload) {
   const data = stripGoofishViewerData(payload?.data || {});
@@ -155,13 +170,18 @@ function normalizeGoofishDetail(payload) {
       position: index,
     }));
   const creditLevel = sellerDO.idleFishCreditTag?.trackParams?.sellerLevel;
+  const promotion = goofishPromotion(itemDO);
+  const listedOriginal = itemDO.originalPrice && String(itemDO.originalPrice) !== '0' ? yuan(itemDO.originalPrice) : '';
 
   return {
     itemId,
     title: cleanText(itemDO.title || ''),
     description: String(itemDO.desc || '').trim(),
-    price: yuan(itemDO.soldPrice),
-    originalPrice: itemDO.originalPrice && String(itemDO.originalPrice) !== '0' ? yuan(itemDO.originalPrice) : '',
+    price: promotion ? promotion.price : yuan(itemDO.soldPrice),
+    // the higher price shown struck through: the seller's original price, or the list price under a promotion
+    originalPrice: listedOriginal || (promotion ? yuan(itemDO.soldPrice) : ''),
+    listPrice: yuan(itemDO.soldPrice),
+    promotion,
     shippingFee: itemDO.transportFee !== undefined && itemDO.transportFee !== '' ? yuan(itemDO.transportFee) : '',
     quantity: toNumber(itemDO.quantity),
     status: availability.status,
@@ -178,7 +198,7 @@ function normalizeGoofishDetail(payload) {
       name: categoryPair ? categoryPair.value : '',
     },
     attributes,
-    tags: tagTexts(itemDO.priceRelativeTags, itemDO.commonTags, itemDO.descRelativeTags),
+    tags: tagTexts(promotion ? [{ text: promotion.name }] : [], itemDO.priceRelativeTags, itemDO.commonTags, itemDO.descRelativeTags),
     photos,
     seller: {
       id: String(sellerDO.sellerId || '').trim(),
@@ -325,7 +345,8 @@ async function captureDetail(context, page, listing, options = {}, deps = {}) {
   if (!captured) {
     const watch = watchGoofishDetailResponse(context, itemId, timeoutMs);
     try {
-      activePage = deps.open ? await deps.open(page) : await deps.safeGoto(context, page, listing.href);
+      // No settle pause after the page loads: what we need is the detail response, awaited below.
+      activePage = deps.open ? await deps.open(page) : await deps.safeGoto(context, page, listing.href, { settleTimeMs: 0 });
       captured = await watch.result;
     } finally {
       watch.stop();
@@ -707,6 +728,10 @@ module.exports = {
   locale: 'zh-CN',
   sources: [GOOFISH_SOURCE],
   manualSource: GOOFISH_SOURCE,
+  quickPages: Object.freeze([
+    { label: '闲鱼 home feed', url: 'https://www.goofish.com/' },
+    { label: '闲鱼 search', url: 'https://www.goofish.com/search?q={query}' },
+  ]),
   captureDetail,
   classifyUrl,
   collectCardsOnScreen,

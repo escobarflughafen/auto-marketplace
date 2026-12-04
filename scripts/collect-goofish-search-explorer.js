@@ -690,8 +690,29 @@ function appendCollectorListingEvent(db, options, listing, event = {}) {
   }
 }
 
+// Goofish answers a search it has nothing for (often because the browser is not signed in)
+// with 小闲鱼没有找到你想要的宝贝 ("no items found") followed by a 猜你喜欢 ("you may also
+// like") block of unrelated items. Those are not search results, so cards after that heading
+// are dropped and the page is reported as having no results.
+const GOOFISH_NO_RESULTS_PATTERN = /没有找到你想要的宝贝|没有找到相关|暂无相关/;
+
+function searchResultItemsFromDom(dom = {}) {
+  const items = Array.isArray(dom.items) ? dom.items : [];
+  const results = items.filter((item) => !item.recommended);
+  return {
+    items: results.map(({ recommended, ...item }) => item),
+    noResults: Boolean(dom.noResults),
+    recommendedSkipped: items.length - results.length,
+  };
+}
+
 async function readGoofishDomResultItems(page) {
-  return page.evaluate(() => {
+  return searchResultItemsFromDom(await page.evaluate((noResultsSource) => {
+    const noResults = new RegExp(noResultsSource).test(document.body?.innerText || '');
+    // the first element whose own text is the 猜你喜欢 heading: every card after it is a recommendation
+    const heading = Array.from(document.querySelectorAll('body *'))
+      .find((node) => node.children.length === 0 && String(node.textContent || '').trim() === '猜你喜欢');
+    const afterHeading = (node) => Boolean(heading && (heading.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING));
     const itemIdFromHref = (href) => {
       const match = String(href || '').match(/[?&]id=(\d{9,})/i)
         || String(href || '').match(/[?&]itemId=(\d{9,})/i)
@@ -711,7 +732,7 @@ async function readGoofishDomResultItems(page) {
         || anchor.parentElement;
     };
     const seen = new Set();
-    return Array.from(document.querySelectorAll('a[href*="/item"], a[href*="item?id="]'))
+    const items = Array.from(document.querySelectorAll('a[href*="/item"], a[href*="item?id="]'))
       .map((anchor) => {
         const href = anchor.href || '';
         const itemId = itemIdFromHref(href);
@@ -731,6 +752,7 @@ async function readGoofishDomResultItems(page) {
           text,
           price,
           wants,
+          recommended: afterHeading(anchor),
           photos: image ? [{
             source: 'goofish_search_dom_card',
             sourceUrl: image.currentSrc || image.src || image.getAttribute('data-src') || '',
@@ -743,7 +765,8 @@ async function readGoofishDomResultItems(page) {
         };
       })
       .filter(Boolean);
-  });
+    return { items, noResults };
+  }, GOOFISH_NO_RESULTS_PATTERN.source));
 }
 
 function addCollectedItems(itemsByListingId, pageItems, options) {
@@ -815,9 +838,18 @@ async function collectGoofishSearchItems(page, queryPlan, options, apiCapture) {
 
     const apiDrain = apiCapture.drainItems();
     if (apiDrain.challengeDetected) challengeDetected = true;
-    const domItems = await readGoofishDomResultItems(page).catch(() => []);
+    const dom = await readGoofishDomResultItems(page).catch(() => ({ items: [], noResults: false, recommendedSkipped: 0 }));
+    const domItems = dom.items;
     const pageItems = [...apiDrain.items, ...domItems];
     const added = addCollectedItems(itemsByListingId, pageItems, options);
+
+    if (dom.noResults && added === 0) {
+      // nothing found: signed out, Goofish shows no results at all (and only recommendations)
+      stopReason = accessStatus.hasLoginInput ? 'no_results_signed_out' : 'no_results';
+      await appendLog(options.logFile, `goofish_search_no_results page=${pageNumber} query="${queryPlan.query}" signed_in=${!accessStatus.hasLoginInput} recommended_skipped=${dom.recommendedSkipped}`);
+      pageSummaries.push({ page: pageNumber, url: page.url(), directUrl: url, items: 0, added, navigationMode, noResults: true, recommendedSkipped: dom.recommendedSkipped, accessStatus });
+      break;
+    }
 
     if ((detectGoofishChallengeUrl(page.url()) || accessStatus.isChallenge || challengeDetected) && added === 0) {
       stopReason = accessStatus.isAccessBlocked ? 'access_blocked' : 'challenge';
@@ -856,6 +888,7 @@ async function collectGoofishSearchItems(page, queryPlan, options, apiCapture) {
       items: pageItems.length,
       apiItems: apiDrain.items.length,
       domItems: domItems.length,
+      recommendedSkipped: dom.recommendedSkipped,
       added,
       navigationMode,
       accessStatus,
@@ -1216,6 +1249,7 @@ module.exports = {
   goofishPriceText,
   normalizeGoofishApiCard,
   parseArgs,
+  searchResultItemsFromDom,
   runGoofishSearchTask,
   shouldRetryGoofishSearchViaHomepage,
 };

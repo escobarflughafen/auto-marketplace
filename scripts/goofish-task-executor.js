@@ -1,24 +1,35 @@
-const { chromiumProfileInUse, isProfileLaunchConflict, profileInUseError } = require('./chromium-profile-availability');
+const {
+  chromiumProfileInUse, foreignLockWarning, foreignProfileLock, isProfileLaunchConflict, profileInUseError,
+} = require('./chromium-profile-availability');
 const { captureDetail: captureGoofish } = require('./marketplace-site-goofish');
 const { captureDetail: captureFacebook } = require('./marketplace-site-facebook');
 const { safeGoto } = require('./marketplace-utils');
 const { launchWorkerBrowser } = require('./marketplace-browser-boot');
-const { parseArgs, runGoofishSearchTask } = require('./collect-goofish-search-explorer');
+const { parseArgs: parseGoofishArgs, runGoofishSearchTask } = require('./collect-goofish-search-explorer');
+const { parseArgs: parseFacebookArgs, runFacebookCollectTask } = require('./collect-marketplace-homepage');
+
+// Collect runs that end like this mean the profile cannot work (signed out, challenged):
+// the task fails and the worker waits before claiming again.
+const BLOCKED_STOP_REASONS = ['browser_crashed', 'challenge', 'access_blocked', 'auth_required', 'no_results_signed_out'];
 
 function createMarketplaceBrowserTaskExecutor({
   profile,
   site = 'goofish',
   idleMs = 10 * 60 * 1000,
   launch = launchWorkerBrowser,
-  runTask = runGoofishSearchTask,
+  runTask = site === 'facebook' ? runFacebookCollectTask : runGoofishSearchTask,
+  parseArgs = site === 'facebook' ? parseFacebookArgs : parseGoofishArgs,
   capture = site === 'facebook' ? captureFacebook : captureGoofish,
   profileInUse = chromiumProfileInUse,
+  lockOwner = foreignProfileLock,
+  warn = (message) => console.warn(message),
 }) {
   let browser;
   let closing = Promise.resolve();
   let timer;
   let running = false;
   let closed = false;
+  let warnedLock = '';
 
   function releaseBrowser() {
     clearTimeout(timer);
@@ -29,7 +40,13 @@ function createMarketplaceBrowserTaskExecutor({
   }
 
   function profileBusy() {
-    return !browser && profileInUse(profile);
+    const busy = !browser && profileInUse(profile);
+    // Say once per lock when another machine holds the profile: nothing here
+    // can free it, and otherwise tasks would just wait without a word.
+    const owner = busy ? lockOwner(profile) : null;
+    if (owner && owner.lock !== warnedLock) warn(foreignLockWarning(profile, owner));
+    warnedLock = owner ? owner.lock : '';
+    return busy;
   }
 
   async function withBrowser(execute) {
@@ -75,25 +92,35 @@ function createMarketplaceBrowserTaskExecutor({
       return withBrowser(async (context) => {
         const result = await runTask(context, options);
         const reason = result.cycleSummary.collectionStats.stopReason;
-        if (['browser_crashed', 'challenge', 'access_blocked', 'auth_required', 'no_results_signed_out'].includes(reason)) {
-          throw Object.assign(new Error(`Goofish search stopped: ${reason}`), { collectorStopReason: reason });
+        if (String(reason).split(',').some((part) => BLOCKED_STOP_REASONS.includes(part))) {
+          throw Object.assign(new Error(`${site === 'facebook' ? 'Facebook' : 'Goofish'} collect stopped: ${reason}`), { collectorStopReason: reason });
         }
         return result;
       });
     },
     resolve(listing) {
       return withBrowser(async (context) => {
-        const page = await context.newPage();
+        // Work in the browser's one tab and leave the listing on screen afterwards, so the
+        // Live view can show it (a tab per listing closed again before Live could see it).
+        const page = context.pages().find((candidate) => !candidate.isClosed()) || await context.newPage();
         let activePage = page;
         try {
           const result = await capture(context, page, listing, { taskCapture: true }, {
             safeGoto: async (...args) => { activePage = await safeGoto(...args); return activePage; },
           });
-          activePage = result.page;
-          return { title: result.detailRecord.title, listingContent: result.detailRecord.listingContent };
+          activePage = result.page || activePage;
+          // The page as the worker saw it, sent along because the dashboard cannot read
+          // this machine's files. Viewport only, so it stays well under the result limit.
+          const shot = await activePage.screenshot({ type: 'jpeg', quality: 60, timeout: 10_000 }).catch(() => null);
+          return {
+            title: result.detailRecord.title,
+            listingContent: result.detailRecord.listingContent,
+            ...(shot && { screenshot: { contentType: 'image/jpeg', data: shot.toString('base64') } }),
+          };
         } finally {
-          await page.close().catch(() => {});
-          if (activePage && activePage !== page) await activePage.close().catch(() => {});
+          for (const other of context.pages()) {
+            if (other !== activePage) await other.close().catch(() => {});
+          }
         }
       });
     },

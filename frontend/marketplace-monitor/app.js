@@ -1,6 +1,6 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=task-tables-20261204';
-import { createListingsViewer } from './listings-viewer.js?v=currency-price-review-20261204';
+import { bindTaskQueue } from './task-queue.js?v=listing-photos-1-20261204';
+import { createListingsViewer } from './listings-viewer.js?v=listing-photos-1-20261204';
 import {
   listingDisplayTitle,
   listingHasFetchedDetail,
@@ -2107,6 +2107,11 @@ async function resolveListingItem(item) {
     if (els.recommendationsMeta) {
       els.recommendationsMeta.textContent = `${label} started for ${payload.listingCount || 1} listing(s)`;
     }
+    const taskId = payload.task?.task?.taskId || '';
+    if (taskId) {
+      watchRecommendationTask(item, taskId);
+      window.marketplaceFollowListingInLive?.(item.listing_id);
+    }
     const processId = payload.process?.id || payload.process?.run_id || '';
     if (processId) {
       const nextItem = {
@@ -2172,6 +2177,43 @@ async function refreshRecommendationAfterResolution(item, process = null) {
   if (!isMatchMode()) {
     store.recommendationsTable?.replaceData?.('/api/purchase-history-match-queue').catch?.(() => {});
   }
+}
+
+// Ask the Live tab (same origin, so it sees localStorage) to show the page where a
+// worker opens this listing. The worker leaves it on screen afterwards, so Live can
+// still jump to it when you look later; the request lapses after 15 minutes.
+const LIVE_FOLLOW_KEY = 'marketplaceLiveFollow';
+window.marketplaceFollowListingInLive = (listingId) => {
+  try { localStorage.setItem(LIVE_FOLLOW_KEY, JSON.stringify({ listingId: String(listingId), at: Date.now() })); } catch (_error) {}
+};
+
+// A single-listing resolve is a queued task: refresh the item once it is done.
+function watchRecommendationTask(item, taskId) {
+  const key = recommendationMatchKey(item);
+  if (!key || !taskId) return;
+  const existing = store.recommendationResolutionTimers.get(key);
+  if (existing) clearTimeout(existing);
+  const startedAt = Date.now();
+  let failures = 0;
+  const poll = async () => {
+    try {
+      const { task } = await fetchJson(`/api/tasks/${encodeURIComponent(taskId)}`);
+      failures = 0;
+      if (['succeeded', 'failed', 'cancelled'].includes(task?.status)) {
+        store.recommendationResolutionTimers.delete(key);
+        await refreshRecommendationAfterResolution(item);
+        return;
+      }
+    } catch (_error) {
+      failures += 1;
+    }
+    if (failures >= 5 || Date.now() - startedAt > 60 * 60_000) {
+      store.recommendationResolutionTimers.delete(key);
+      return;
+    }
+    store.recommendationResolutionTimers.set(key, setTimeout(poll, document.hidden ? 8000 : 1000));
+  };
+  store.recommendationResolutionTimers.set(key, setTimeout(poll, 1000));
 }
 
 function watchRecommendationResolution(item, processId) {
@@ -3079,7 +3121,9 @@ function selectedWorkflowExecutionTarget(workflow = selectedWorkflow()) {
   if (!hasExecutionTargetChoice(workflow)) return 'local';
   const saved = String(store.workflowExecutionTargets?.[workflow.id] || '').trim();
   if (saved === 'local' || saved === 'remote') return saved;
-  return assignableRemoteWorkers().length > 0 ? 'remote' : 'local';
+  // Remote unless you chose otherwise: a busy remote worker must not quietly turn the next
+  // click into a same-server (deprecated) run.
+  return 'remote';
 }
 
 function setWorkflowExecutionTarget(workflowId, target) {
@@ -3124,7 +3168,8 @@ function workerSourceLabel(value) {
   return value === 'facebook' ? 'Facebook'
     : value === 'ebay' ? 'eBay'
       : value === 'internal' ? 'Internal'
-        : value || 'Source';
+        : value === 'goofish' ? 'Goofish'
+          : value || 'Source';
 }
 
 function workflowSources() {
@@ -3188,7 +3233,7 @@ function buildWorkflowArgs(workflow = selectedWorkflow()) {
   const draft = ensureWorkflowDraft(workflow);
   const args = [];
   for (const field of workflow?.fields || []) {
-    if (!workflowFieldActive(field, draft)) {
+    if (!workflowFieldActive(field, draft) || workflowFieldIgnored(field, workflow)) {
       continue;
     }
     const value = draft[field.id];
@@ -4064,12 +4109,60 @@ function renderField(field, draft) {
     + '</tr>';
 }
 
+// The task form shows what a run needs first, a few everyday options next, and folds the
+// rest (timings, jitter, browser and auth details from earlier development) into
+// "Fine-tuning", which says how many of its values differ from the defaults.
+const WORKFLOW_NEEDED_FIELDS = new Set(['query', 'queryTargets', 'keywordTargets']);
+const WORKFLOW_COMMON_FIELDS = new Set([
+  'queryMode', 'collectionMode', 'minPrice', 'maxPrice', 'maxPages', 'location', 'radiusMiles',
+  'limit', 'batchSize', 'statusFilter', 'sourceFilter', 'keywordFilter', 'drain', 'once',
+]);
+// A remote worker does one pass per assigned task, so these do nothing there.
+const WORKFLOW_REMOTE_IGNORED_FIELDS = new Set(['refreshSeconds', 'refreshJitterMin', 'refreshJitterMax', 'once']);
+
+function workflowFieldTier(field) {
+  if (WORKFLOW_NEEDED_FIELDS.has(field.id)) return 'needed';
+  if (WORKFLOW_COMMON_FIELDS.has(field.id)) return 'common';
+  return 'fine';
+}
+
+function workflowFieldIgnored(field, workflow = selectedWorkflow()) {
+  return WORKFLOW_REMOTE_IGNORED_FIELDS.has(field.id)
+    && hasExecutionTargetChoice(workflow)
+    && selectedWorkflowExecutionTarget(workflow) === 'remote';
+}
+
+function workflowFieldChanged(field, draft) {
+  const value = draft[field.id];
+  const fallback = field.defaultValue;
+  if (field.kind === 'boolean') return Boolean(value) !== Boolean(fallback);
+  return String(value ?? '').trim() !== String(fallback ?? '').trim();
+}
+
+const WORKFLOW_FINETUNE_OPEN_KEY = 'marketplace-monitor-workflow-finetune-open';
+
 function renderWorkflowRows(workflow, draft) {
-  const fields = (workflow?.fields || []).filter((field) => workflowFieldActive(field, draft));
+  const fields = (workflow?.fields || [])
+    .filter((field) => workflowFieldActive(field, draft) && !workflowFieldIgnored(field, workflow));
   if (!fields.length) {
     return '<tr><td colspan="2" class="empty-state">This workflow has no editable fields.</td></tr>';
   }
-  return fields.map((field) => renderField(field, draft)).join('');
+  const needed = fields.filter((field) => workflowFieldTier(field) === 'needed');
+  const common = fields.filter((field) => workflowFieldTier(field) === 'common');
+  const fine = fields.filter((field) => workflowFieldTier(field) === 'fine');
+  const changed = fine.filter((field) => workflowFieldChanged(field, draft)).length;
+  const open = localStorage.getItem(WORKFLOW_FINETUNE_OPEN_KEY) === '1';
+  return needed.map((field) => renderField(field, draft).replace('<tr', '<tr class="worker-field-needed"')).join('')
+    + common.map((field) => renderField(field, draft)).join('')
+    + (fine.length
+      ? '</tbody></table>'
+        + `<details class="worker-finetune" id="workerFinetune"${open ? ' open' : ''}>`
+        + `<summary>Fine-tuning <span class="process-meta">${fine.length} settings${changed ? ` · <strong>${changed} changed from default</strong>` : ' · all default'}</span></summary>`
+        + '<table class="worker-control-table"><tbody>'
+        + fine.map((field) => renderField(field, draft)).join('')
+        + '</tbody></table></details>'
+        + '<table class="worker-control-table"><tbody>'
+      : '');
 }
 
 function credentialProfiles() {
@@ -4477,6 +4570,9 @@ function renderWorkerControl() {
   const executionTargetChoice = hasExecutionTargetChoice(workflow);
   const executionTarget = selectedWorkflowExecutionTarget(workflow);
   const remoteExecution = isRemoteExecutionWorkflow(workflow);
+  const remoteWaiting = remoteExecution
+    && !(remoteProvisioningWorkflow && !remoteAssignableWorkflow)
+    && assignableRemoteWorkers().length === 0;
   const executionTargetOptions = [
     `<option value="remote"${executionTarget === 'remote' ? ' selected' : ''}>Remote worker</option>`,
     `<option value="local"${executionTarget === 'local' ? ' selected' : ''}>Same server (deprecated)</option>`,
@@ -4491,7 +4587,7 @@ function renderWorkerControl() {
         ? '<div class="settings-note workflow-remote-note">Remote worker execution is preferred for browser jobs. Same-server execution is kept for compatibility during rollout.</div>'
         : '';
   els.workerControl.innerHTML = '<div class="worker-control-title">'
-    + '<div><div class="label">Task setup</div><div class="process-meta">Profiles save task parameters and image capture defaults.</div></div>'
+    + '<div><div class="label">Task setup</div><div class="process-meta">Fill in what is marked needed, then assign. Everything else has a working default.</div></div>'
     + '<label class="worker-type-select-label" for="workerControlSourceSelect">Source'
     + `<select id="workerControlSourceSelect">${sourceOptions}</select>`
     + '</label>'
@@ -4511,25 +4607,8 @@ function renderWorkerControl() {
     + '</tbody></table></div>'
     + '</section>'
     + '<section class="worker-control-column worker-control-right">'
-    + '<div class="worker-control-section-title">Capture defaults</div>'
-    + renderCaptureSettingsFields('worker')
-    + '<div class="settings-note worker-settings-note">Saved automatically. Detail image quality is used by resolver jobs; live image quality is used for task preview screenshots.</div>'
-    + '<div class="worker-control-section-title">Command</div>'
+    + '<div class="worker-control-section-title">Run</div>'
     + '<div class="tablewrap worker-control-tablewrap worker-command-tablewrap" tabindex="0"><table class="worker-control-table"><tbody>'
-    + '<tr><th><label for="workerProfileSelect">Profile</label></th><td>'
-    + '<div class="worker-profile-actions">'
-    + '<div class="worker-control-actions">'
-    + `<select id="workerProfileSelect"><option value="">Saved profiles</option>${profileOptions}</select>`
-    + '<input id="workerProfileNameInput" type="text" placeholder="Profile name">'
-    + '</div>'
-    + '<div class="worker-control-actions">'
-    + '<button type="button" class="secondary" id="workerProfileSaveButton">Save profile</button>'
-    + '<button type="button" class="secondary" id="workerProfileLoadButton">Load</button>'
-    + '<button type="button" class="secondary" id="workerProfileDeleteButton">Delete</button>'
-    + '</div>'
-    + '</div>'
-    + '</td></tr>'
-    + `<tr><th>Command</th><td><textarea id="workerControlArgsPreview" readonly>${html(els.workflowArgsPreview.value)}</textarea></td></tr>`
     + (remoteExecution && !(remoteProvisioningWorkflow && !remoteAssignableWorkflow)
       ? '<tr><th>Schedule</th><td>Run once on assignment</td></tr>'
       : '')
@@ -4537,13 +4616,31 @@ function renderWorkerControl() {
       ? `<tr><th><label for="workerExecutionTargetSelect">Execution</label></th><td><select id="workerExecutionTargetSelect">${executionTargetOptions}</select></td></tr>`
       : '')
     + (remoteExecution
-      ? `<tr><th><label for="remoteWorkerAssignmentSelect">Worker assignment</label></th><td><select id="remoteWorkerAssignmentSelect">${remoteWorkerAssignmentOptions()}</select></td></tr>`
+      ? `<tr><th><label for="remoteWorkerAssignmentSelect">Worker assignment</label></th><td><select id="remoteWorkerAssignmentSelect">${remoteWorkerAssignmentOptions()}</select>`
+        + (remoteWaiting ? '<div class="process-meta worker-remote-waiting">No remote worker is on standby right now (busy or offline). Assign again once one is free.</div>' : '')
+        + '</td></tr>'
       : '')
-    + '<tr><th>Actions</th><td><div class="worker-control-actions">'
+    + '<tr><th></th><td><div class="worker-control-actions worker-control-primary">'
     + (remoteProvisioningWorkflow && !remoteAssignableWorkflow
       ? '<button type="button" id="workerControlStartButton" disabled title="Remote workers are started by a sysadmin on the worker host.">Sysadmin-managed</button>'
-      : `<button type="button" id="workerControlStartButton">${html(workerControlStartLabel(workflow))}</button>`)
-    + '<button type="button" class="secondary" id="workerControlResetButton">Reset params</button>'
+      : `<button type="button" class="worker-start-button" id="workerControlStartButton"${remoteWaiting ? ' disabled title="No remote worker is on standby"' : ''}>${html(workerControlStartLabel(workflow))}</button>`)
+    + '</div></td></tr>'
+    + `<tr><th>Command</th><td><textarea id="workerControlArgsPreview" readonly>${html(els.workflowArgsPreview.value)}</textarea></td></tr>`
+    + '<tr><th><label for="workerProfileSelect">Settings</label></th><td>'
+    + '<div class="worker-profile-actions">'
+    + '<div class="worker-control-actions">'
+    + `<select id="workerProfileSelect"><option value="">Saved settings</option>${profileOptions}</select>`
+    + '<input id="workerProfileNameInput" type="text" placeholder="Name for these settings">'
+    + '</div>'
+    + '<div class="worker-control-actions">'
+    + '<button type="button" class="secondary" id="workerProfileSaveButton">Save</button>'
+    + '<button type="button" class="secondary" id="workerProfileLoadButton">Load</button>'
+    + '<button type="button" class="secondary" id="workerProfileDeleteButton">Delete</button>'
+    + '<button type="button" class="secondary" id="workerControlResetButton">Reset to defaults</button>'
+    + '</div>'
+    + '</div>'
+    + '</td></tr>'
+    + '<tr><th>Page</th><td><div class="worker-control-actions">'
     + '<button type="button" class="secondary" id="workerControlRefreshButton">Refresh</button>'
     + '<button type="button" class="secondary" id="workerControlReconcileButton">Check OS state</button>'
     + '</div></td></tr>'
@@ -4552,6 +4649,10 @@ function renderWorkerControl() {
     + '</label></td></tr>'
     + '<tr><th>Saved</th><td><div class="process-meta" id="workerConfigStatus">Using saved params for this mode.</div></td></tr>'
     + '</tbody></table></div>'
+    + '<details class="worker-finetune worker-capture-defaults"><summary>Image capture defaults</summary>'
+    + renderCaptureSettingsFields('worker')
+    + '<div class="settings-note worker-settings-note">Saved automatically. Detail image quality is used by resolver jobs; live image quality is used for task preview screenshots.</div>'
+    + '</details>'
     + '</section>'
     + '</div>';
 
@@ -4585,6 +4686,9 @@ function renderWorkerControl() {
     input.addEventListener('input', handleWorkflowFieldChange);
     input.addEventListener('change', handleWorkflowFieldChange);
   }
+  document.getElementById('workerFinetune')?.addEventListener('toggle', (event) => {
+    localStorage.setItem(WORKFLOW_FINETUNE_OPEN_KEY, event.target.open ? '1' : '0');
+  });
   bindCaptureSettings(els.workerControl);
   bindWorkflowListEditors(els.workerControl);
   bindKeywordTargetEditors(els.workerControl);
@@ -5010,7 +5114,7 @@ function renderRemoteWorkerHealthCard() {
     + `<div class="process-meta remote-worker-selected">${html(selectedSummary)}</div>`
     + '<div class="worker-control-actions">'
     + `<button type="button" class="secondary remote-worker-command-button" data-command="drain"${selected ? '' : ' disabled'}>Drain</button>`
-    + `<button type="button" class="secondary remote-worker-command-button" data-command="resume"${selected?.capabilities?.resumeControl ? '' : ' disabled'}>Resume</button>`
+    + `<button type="button" class="secondary remote-worker-command-button" data-command="resume" title="Accept new work again, and retry now if the worker is waiting after a sign-in or challenge block"${selected?.capabilities?.resumeControl ? '' : ' disabled'}>Resume</button>`
     + `<button type="button" class="danger remote-worker-command-button" data-command="shutdown"${selected ? '' : ' disabled'}>Shutdown</button>`
     + '<button type="button" class="secondary" id="remoteWorkerRefreshButton">Refresh</button>'
     + '</div>'
@@ -6270,6 +6374,8 @@ function activateRouteView(routePath, options = {}) {
     panel.classList.toggle('active', panel.id === route.panel);
   }
   syncLivePanel(route.panel === 'livePanel');
+  // the Live browser tab keeps only the tabs above it, so the live view fits the window
+  document.body.classList.toggle('route-live', route.panel === 'livePanel');
   if (route.listingView) {
     listingsViewer.setListingView(route.listingView, { load: false, notify: false }).catch(() => {});
   }

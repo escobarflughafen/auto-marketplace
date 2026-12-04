@@ -80,4 +80,83 @@ test('saved Goofish schedule can be claimed after host restart and completes thr
   assert.equal(view.tasks.length, 1);
   assert.equal(view.tasks[0].status, 'succeeded');
   assert.equal(view.tasks[0].result.count, 30);
+  const { body: followed, status } = await request(`/api/tasks/${encodeURIComponent(attempt.task.taskId)}`, 'reader');
+  assert.equal(status, 200, 'a reader can follow one task');
+  assert.equal(followed.task.status, 'succeeded');
+  assert.equal(followed.task.task.taskId, attempt.task.taskId);
+  assert.equal((await request('/api/tasks/no-such-task', 'reader')).status, 404);
+});
+
+test('Facebook feed and search tasks reach a Facebook worker at once and their listings and events are kept', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marketplace-task-api-fb-'));
+  const server = createServer({ dbPath: path.join(dir, 'marketplace.db'), adminToken: 'admin', readOnlyToken: 'reader', workerToken: 'worker' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  async function request(route, token, body, method = body ? 'POST' : 'GET') {
+    const response = await fetch(base + route, {
+      method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  }
+
+  assert.equal((await request('/api/tasks', 'admin', { kind: 'facebook_search' })).status, 400, 'a search needs keywords');
+  assert.equal((await request('/api/tasks', 'admin', { kind: 'facebook_homepage', maxItems: 5000 })).status, 400);
+  assert.equal((await request('/api/tasks', 'admin', { kind: 'ebay_search', query: 'x' })).status, 400);
+
+  const { body: registered } = await request('/api/v2/remote-workers/sessions', 'worker', {
+    workerId: 'fb', workerType: 'worker_endpoint', strategy: 'endpoint',
+    capabilities: { leasedFacebookResolve: true, leasedFacebookCollect: true, facebookProfileId: 'fb-profile' },
+  });
+  const queue = `/api/v2/remote-workers/sessions/${registered.sessionId}/task-queue`;
+
+  // an idle worker's claim is held until work arrives
+  const started = Date.now();
+  const claiming = request(queue, 'worker', { workerId: 'fb', readiness: 'ready', waitMs: 10_000 });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const { body: queued } = await request('/api/tasks', 'admin', { kind: 'facebook_search', query: 'Pentax 67', maxItems: 20 });
+  const { body: claimed } = await claiming;
+  assert.ok(Date.now() - started < 5_000, 'answered when the task arrived, not at the end of the wait');
+  assert.equal(claimed.waited, true);
+  assert.equal(claimed.attempt.task.strategy, 'facebook_search');
+  assert.equal(claimed.attempt.task.taskId, queued.task.task.taskId);
+  assert.match(claimed.attempt.ref, /^FS-/);
+  assert.deepEqual(claimed.attempt.task.payload.adapterArgs,
+    ['--keyword-targets', JSON.stringify([{ keyword: 'Pentax 67' }]), '--max-items', '20', '--max-runtime-seconds', '300']);
+
+  const route = `${queue}/${claimed.attempt.task.taskId}`;
+  const lease = { workerId: 'fb', leaseId: claimed.attempt.leaseId };
+  await request(route + '/start', 'worker', lease);
+  await request(route + '/sync', 'worker', lease);
+  const finished = await request(route + '/finish', 'worker', {
+    ...lease, result: { count: 1 },
+    observations: [{ listingId: '1234567890', query: 'Pentax 67', title: 'Pentax 67 body', text: '$900 · Pentax 67 body', price: '$900', rank: 1 }],
+  });
+  assert.equal(finished.status, 200);
+
+  const { body: details } = await request(`/api/tasks/${claimed.attempt.task.taskId}?details=1`, 'reader');
+  assert.equal(details.task.status, 'succeeded');
+  assert.equal(details.attempts.length, 1);
+  assert.equal(details.attempts[0].workerId, 'fb');
+  assert.equal(details.events.length, 1, 'the listing it found is bound to the task');
+  assert.equal(details.events[0].listing_id, '1234567890');
+  assert.equal(details.events[0].href, 'https://www.facebook.com/marketplace/item/1234567890/');
+
+  // schedules: edit, run now, delete
+  assert.equal((await request('/api/task-schedules', 'admin', { id: 'feed', kind: 'facebook_homepage', intervalSeconds: 3600 })).status, 201);
+  const edit = await request('/api/task-schedules/feed', 'admin', { kind: 'facebook_homepage', maxItems: 30, intervalSeconds: 900 }, 'PATCH');
+  assert.equal(edit.status, 200);
+  assert.equal(edit.body.schedule.intervalMs, 900_000);
+  assert.equal(edit.body.schedule.task.payload.maxItems, 30);
+  assert.equal((await request('/api/task-schedules/feed', 'reader', { enabled: false }, 'PATCH')).status, 403);
+  const { body: list } = await request('/api/tasks', 'reader');
+  assert.equal(list.schedules[0].label, 'Facebook homepage');
+  assert.ok(Array.isArray(list.timeline.attempts));
+  assert.equal((await request('/api/task-schedules/feed', 'admin', null, 'DELETE')).status, 200);
+  assert.equal((await request('/api/task-schedules/feed', 'admin', null, 'DELETE')).status, 404);
+  assert.equal((await request('/api/task-schedules/missing/run', 'admin', {})).status, 404);
 });

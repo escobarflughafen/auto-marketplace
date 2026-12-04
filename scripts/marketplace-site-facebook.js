@@ -104,11 +104,42 @@ async function readDetailContent(page, fallbackTitle, log) {
   return { pageText, listingContent, detailPanel, title };
 }
 
+// The listing's own photos: the gallery's large main image (it has no alt text) and the
+// thumbnails, whose alt text names the listing ("Product photo of X", "X的商品照片").
+// Avatars, icons and other listings' cards are left out.
+async function readListingPhotos(page, title) {
+  return page.evaluate((name) => {
+    const root = document.querySelector('div[role="main"]') || document.body;
+    const sourceOf = (img) => img.currentSrc || img.src || '';
+    const images = Array.from(root.querySelectorAll('img'))
+      .filter((img) => /^https:\/\/[^/]*fbcdn\.net\//.test(sourceOf(img)));
+    const label = String(name || '').trim().slice(0, 40);
+    const own = label ? images.filter((img) => (img.alt || '').includes(label)) : [];
+    const hero = images
+      .filter((img) => !img.alt && img.clientWidth >= 240 && img.clientHeight >= 240)
+      .sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight))[0];
+    const seen = new Set();
+    const photos = [];
+    for (const img of [hero, ...own]) {
+      if (!img) continue;
+      const src = sourceOf(img);
+      let key = src;
+      try { key = new URL(src).pathname; } catch (_) { /* keep the whole URL */ }
+      if (seen.has(key)) continue;
+      seen.add(key);
+      photos.push({ src, alt: img.alt || name || '', width: img.naturalWidth || img.clientWidth, height: img.naturalHeight || img.clientHeight });
+    }
+    return photos.slice(0, 32);
+  }, title).catch(() => []);
+}
+
 // Resolver: open the listing and capture it. deps: { safeGoto, captureScreenshot, writeSnapshot, log }.
 async function captureDetail(context, page, listing, options = {}, deps = {}) {
   const log = deps.log || (() => {});
   const captureDir = options.captureDir;
-  const activePage = await deps.safeGoto(context, page, listing.href);
+  // Task captures skip the pause after navigation: waitForListingPage below waits for the
+  // listing itself and settles once it is there.
+  const activePage = await deps.safeGoto(context, page, listing.href, options.taskCapture ? { settleTimeMs: 0 } : undefined);
   if (options.taskCapture) {
     const { describeFacebookMarketplaceSession, isFacebookAdditionalVerificationPage } = require('./marketplace-profile-auth');
     if (await isFacebookAdditionalVerificationPage(activePage)) {
@@ -132,7 +163,7 @@ async function captureDetail(context, page, listing, options = {}, deps = {}) {
   const fallbackTitle = listing.card_title || listing.card_text || listing.listing_id;
   const { listingContent, detailPanel, title } = await readDetailContent(activePage, fallbackTitle, log);
   if (options.taskCapture) {
-    const photos = await captureListingThumbnails(activePage, null, '', { metadataOnly: true });
+    const photos = await readListingPhotos(activePage, title);
     return {
       page: activePage,
       detailRecord: { title, listingContent: facebookListingContent(listingContent, listing.listing_id, photos) },
@@ -284,6 +315,10 @@ module.exports = {
   locale: undefined,
   sources: ['homepage', 'search', 'manual'],
   manualSource: 'manual',
+  quickPages: Object.freeze([
+    { label: 'Marketplace feed', url: 'https://www.facebook.com/marketplace/' },
+    { label: 'Marketplace search', url: 'https://www.facebook.com/marketplace/search?query={query}' },
+  ]),
   captureDetail,
   classifyUrl,
   collectCardsOnScreen,

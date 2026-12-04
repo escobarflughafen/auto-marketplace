@@ -17,6 +17,8 @@ const {
   getHomepageListingCounts,
   getHomepageListing,
   getLatestListingEvent,
+  listRunEvents,
+  listListingMedia,
   upsertHomepageListingWithStatus,
   upsertListingSearchKeyword,
   upsertSearchTitleBagKeyword,
@@ -127,6 +129,8 @@ const {
 const FRONTEND_DIR = path.join(process.cwd(), 'frontend', 'marketplace-monitor');
 const RESOLVE_BATCH_DIR = path.join(process.cwd(), 'artifacts', 'marketplace-homepage', 'resolve-batches');
 const WORKER_SCREENSHOT_ROOT = path.join(process.cwd(), 'artifacts', 'marketplace-homepage', 'worker-screenshots');
+const TASK_SCREENSHOT_ROOT = path.join(process.cwd(), 'artifacts', 'marketplace-homepage', 'task-screenshots');
+const MAX_TASK_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 const PERFORMANCE_REPORT_DIR = path.join(process.cwd(), 'output', 'perf');
 const EVENT_REGISTRY_DEFAULT_LIMIT = 100;
 const EVENT_REGISTRY_MAX_LIMIT = 500;
@@ -4887,6 +4891,7 @@ function createRemoteWorkerCommand(db, command = {}) {
 	    Number.isFinite(command.priority) ? command.priority : 0,
     now,
   );
+  wakeTaskWorkers();
   return commandId;
 }
 
@@ -5016,6 +5021,74 @@ function buildScheduledGoofishTask(id, body) {
   return task;
 }
 
+// Tasks for the Tasks page, by kind. Goofish search keeps its explorer arguments; the
+// Facebook kinds run the homepage collector once in a task worker's own browser, either
+// on the Marketplace feed or on one keyword search.
+const FACEBOOK_TASK_DEFAULT_ITEMS = 60;
+const FACEBOOK_TASK_MAX_ITEMS = 300;
+
+function taskMaxItems(body, fallback, maximum) {
+  if (body.maxItems == null || body.maxItems === '') return fallback;
+  const value = Number(body.maxItems);
+  if (!Number.isSafeInteger(value) || value < 1 || value > maximum) {
+    throw workflowArgError(`Collect between 1 and ${maximum} listings per run.`);
+  }
+  return value;
+}
+
+function buildMarketplaceTask(id, body = {}) {
+  const kind = body.kind || 'goofish_search';
+  if (kind === 'goofish_search') {
+    const query = String(body.query || '').trim();
+    const args = Array.isArray(body.args) ? body.args : [
+      '--query', query,
+      ...(body.maxItems != null && body.maxItems !== '' ? ['--max-items', String(taskMaxItems(body, 120, 500))] : []),
+    ];
+    return buildScheduledGoofishTask(id, { ...body, args });
+  }
+  if (kind !== 'facebook_homepage' && kind !== 'facebook_search') throw workflowArgError('Unknown kind of task.');
+  const search = kind === 'facebook_search';
+  const query = String(body.query || '').trim().slice(0, 300);
+  if (search && !query) throw workflowArgError('A Facebook search needs keywords.');
+  const maxItems = taskMaxItems(body, FACEBOOK_TASK_DEFAULT_ITEMS, FACEBOOK_TASK_MAX_ITEMS);
+  const adapterArgs = [
+    ...(search ? ['--keyword-targets', JSON.stringify([{ keyword: query }])] : []),
+    '--max-items', String(maxItems),
+    '--max-runtime-seconds', '300',
+  ];
+  return normalizeTaskEnvelope({
+    exchangeType: 'task',
+    schemaVersion: 'remote-worker-task@1',
+    taskId: id,
+    taskSource: 'marketplace-workflow',
+    taskType: 'collect_search_results',
+    workerType: 'collector',
+    strategy: kind,
+    dedupeKey: `${kind}:${crypto.createHash('sha256').update(safeJson(adapterArgs)).digest('hex')}`,
+    entityType: 'workflow_run',
+    entityId: kind,
+    lease: { requestedSeconds: 900 },
+    payload: {
+      kind,
+      workflowLabel: search ? 'Facebook search' : 'Facebook homepage',
+      source: search ? 'search' : 'homepage',
+      query: search ? query : '',
+      maxItems,
+      workerType: 'collector',
+      strategy: kind,
+      adapterArgs,
+      requestedBy: 'web-ui',
+    },
+  });
+}
+
+// Idle task workers wait in a long poll; a command for a worker ends that wait so the
+// worker reads the command at once.
+const taskWorkerWakeHooks = new Set();
+function wakeTaskWorkers() {
+  for (const wake of taskWorkerWakeHooks) wake();
+}
+
 // The SQLite createRemoteWorkerCommand throws on the PostgreSQL runtime; the
 // PostgreSQL store already implements the same insert, it was just never wired
 // up here.
@@ -5025,6 +5098,7 @@ async function createRemoteWorkerCommandAsync(db, remoteWorkerStore, command) {
       throw new Error('Remote worker command store is unavailable for the PostgreSQL runtime.');
     }
     const created = await remoteWorkerStore.createRemoteWorkerCommand(command);
+    wakeTaskWorkers();
     return typeof created === 'string' ? created : (created && (created.commandId || created.command_id));
   }
   return createRemoteWorkerCommand(db, command);
@@ -5609,7 +5683,11 @@ function serveStaticFrontend(response, relativePath) {
     return;
   }
 
-  response.writeHead(200, { 'content-type': contentTypeForPath(requestedPath) });
+  // Pages are always re-fetched, so a deploy shows up on the next load (the scripts and
+  // styles they link carry a ?v= version, so those may stay cached).
+  const headers = { 'content-type': contentTypeForPath(requestedPath) };
+  if (/\.html$/i.test(requestedPath)) headers['cache-control'] = 'no-cache';
+  response.writeHead(200, headers);
   fs.createReadStream(requestedPath).pipe(response);
 }
 
@@ -5808,6 +5886,37 @@ function startPurchaseHistoryMatchScanner(db, options = {}) {
   });
 }
 
+// The worker's JPEG of the listing page, sent with the task result: its own files are
+// out of the dashboard's reach. Stored under artifacts/ so /files can serve it.
+function saveTaskScreenshot(attempt, listingId, screenshot) {
+  if (!screenshot || typeof screenshot.data !== 'string') return '';
+  const bytes = Buffer.from(screenshot.data, 'base64');
+  if (bytes.length < 4 || bytes.length > MAX_TASK_SCREENSHOT_BYTES
+    || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+    return ''; // the detail itself is still good without a picture
+  }
+  const safe = (value) => String(value).replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 120);
+  const dir = path.join(TASK_SCREENSHOT_ROOT, safe(listingId));
+  fs.mkdirSync(dir, { recursive: true });
+  const filePath = path.join(dir, `${safe(attempt.leaseId)}.jpg`);
+  fs.writeFileSync(filePath, bytes);
+  return filePath;
+}
+
+async function listListingMediaAsync(db, listingId) {
+  if (isPostgresRuntimeDb(db)) {
+    return createMarketplaceListingMediaPostgresStore({ pool: db.pool }).listListingMedia(listingId, { limit: 32 });
+  }
+  return listListingMedia(db, listingId, { limit: 32 });
+}
+
+// Photos for the listing pane: the site's own image URLs, or files a worker captured here.
+function listingPhotoItem(row) {
+  const url = /^https:\/\//i.test(row.source_url) ? row.source_url : formatPathLink(row.artifact_path);
+  if (!url || row.media_type !== 'image') return null;
+  return { url, alt: row.alt_text || '', major: Boolean(row.metadata?.major) };
+}
+
 async function projectQueuedDetail(client, attempt, worker, detail, postgresStore) {
   const listingId = attempt.task.entityId;
   const listing = attempt.task.payload.listing;
@@ -5837,6 +5946,8 @@ async function projectQueuedDetail(client, attempt, worker, detail, postgresStor
     if (Number.isFinite(sourceContent.stats?.[key])) content.stats[key] = sourceContent.stats[key];
   }
   const record = { title: detail.title.slice(0, 500), listingContent: content, capturedFrom: 'task_resolver' };
+  const screenshotPath = saveTaskScreenshot(attempt, listingId, detail.screenshot);
+  if (screenshotPath) record.screenshotPath = screenshotPath;
   const inactive = INACTIVE_STATUSES.has(content.availabilityStatus);
   if (postgresStore) {
     const media = createMarketplaceListingMediaPostgresStore({ pool: client });
@@ -5870,18 +5981,37 @@ async function projectQueuedDetail(client, attempt, worker, detail, postgresStor
   else projectRemoteWorkerEvent(client, session, event, payload);
 }
 
-async function projectGoofishTaskResults(client, attempt, worker, observations, detail, postgresStore) {
+// Where each collect strategy's listings live, so observations become listing rows.
+const TASK_OBSERVATION_SITES = {
+  goofish_search: {
+    site: 'Goofish', idPattern: /^goofish:[0-9]{9,20}$/, profileKey: 'goofishProfileId', source: () => 'goofish',
+    href: (listingId) => `https://www.goofish.com/item?id=${listingId.slice('goofish:'.length)}`,
+  },
+  facebook_homepage: {
+    site: 'Facebook', idPattern: /^[0-9]{6,25}$/, profileKey: 'facebookProfileId', source: () => 'homepage',
+    href: (listingId) => `https://www.facebook.com/marketplace/item/${listingId}/`,
+  },
+  facebook_search: {
+    site: 'Facebook', idPattern: /^[0-9]{6,25}$/, profileKey: 'facebookProfileId', source: () => 'search',
+    href: (listingId) => `https://www.facebook.com/marketplace/item/${listingId}/`,
+  },
+};
+
+async function projectTaskResults(client, attempt, worker, observations, detail, postgresStore) {
   if (attempt.task.taskType === 'resolve_backlog_listing') {
     return projectQueuedDetail(client, attempt, worker, detail, postgresStore);
   }
   if (detail) throw workflowArgError('Search tasks publish listing observations rather than details.');
   const taskId = attempt.task.taskId;
-  const { goofishProfileId } = parseSafeJsonObject(worker.capabilities_json);
+  const strategy = attempt.task.strategy || 'goofish_search';
+  const site = TASK_OBSERVATION_SITES[strategy];
+  if (!site) throw workflowArgError(`No listing projection for ${strategy} tasks.`);
+  const profileId = parseSafeJsonObject(worker.capabilities_json)[site.profileKey];
   const seen = new Set();
   for (const observation of observations) {
     const listingId = observation?.listingId;
-    if (typeof listingId !== 'string' || !/^goofish:[0-9]{9,20}$/.test(listingId) || seen.has(listingId)) {
-      throw workflowArgError('Expected distinct Goofish listing IDs.');
+    if (typeof listingId !== 'string' || !site.idPattern.test(listingId) || seen.has(listingId)) {
+      throw workflowArgError(`Expected distinct ${site.site} listing IDs.`);
     }
     seen.add(listingId);
     const event = {
@@ -5891,16 +6021,16 @@ async function projectGoofishTaskResults(client, attempt, worker, observations, 
       eventAt: nowIso(),
       listingId,
       workerType: 'collector',
-      strategy: 'goofish_search',
+      strategy,
       status: 'observed',
     };
     const payload = {
       workerType: event.workerType,
       strategy: event.strategy,
       listingId,
-      href: `https://www.goofish.com/item?id=${listingId.slice('goofish:'.length)}`,
-      source: 'goofish',
-      ...(goofishProfileId && { taskBrowserProfileId: goofishProfileId }),
+      href: site.href(listingId),
+      source: site.source(),
+      ...(profileId && { taskBrowserProfileId: profileId }),
       sourceKeyword: String(observation.query || '').slice(0, 300),
       cardTitle: String(observation.title || '').slice(0, 500),
       cardText: String(observation.text || '').slice(0, 4000),
@@ -5931,9 +6061,12 @@ function createServer(options) {
     taskStore ||= openMarketplaceTaskStore({
       dbPath,
       pool: db.pool,
-      projectTaskResults: (client, task, worker, observations, detail) => projectGoofishTaskResults(
+      projectTaskResults: (client, task, worker, observations, detail) => projectTaskResults(
         client, task, worker, observations, detail, taskPostgresProjection,
       ),
+    }).then((store) => {
+      taskWorkerWakeHooks.add(store.wake);
+      return store;
     }).catch((error) => {
       taskStore = null;
       throw error;
@@ -5947,7 +6080,11 @@ function createServer(options) {
     readJson: readRequestJson,
     writeJson,
     writeAuthError,
-    buildTask: buildScheduledGoofishTask,
+    buildTask: buildMarketplaceTask,
+    // a task's events are the listing events recorded under its ID as the run ID
+    listTaskEvents: (taskId) => (db.pool
+      ? db.stores.workerEvents.listRunEvents(taskId, { limit: 300 })
+      : listRunEvents(db, taskId, { limit: 300 })),
   });
   const liveView = createLiveViewApi({ rootDir: process.cwd(), db, dbDialect: options.dbDialect || process.env.MARKETPLACE_DB_DIALECT || 'sqlite' });
 
@@ -5987,7 +6124,7 @@ function createServer(options) {
       return;
     }
 
-    if (/^\/api\/live-(browsers|recordings|sessions|collected)(\/|$)/.test(requestUrl.pathname)
+    if (/^\/api\/live-(browsers|recordings|sessions|collected|bookmarks)(\/|$)/.test(requestUrl.pathname)
       && await liveView.handle(request, response, requestUrl, access, { writeJson, writeAuthError })) {
       return;
     }
@@ -6669,6 +6806,17 @@ function createServer(options) {
       } catch (error) {
         writeJson(response, error.statusCode || 500, { error: error.message });
       }
+      return;
+    }
+
+    if (requestUrl.pathname === '/api/listings/media' && request.method === 'GET') {
+      const listingId = String(requestUrl.searchParams.get('listingId') || '').trim();
+      if (!listingId) {
+        writeJson(response, 400, { error: 'listingId is required' });
+        return;
+      }
+      const rows = await listListingMediaAsync(db, listingId);
+      writeJson(response, 200, { items: rows.map(listingPhotoItem).filter(Boolean) });
       return;
     }
 

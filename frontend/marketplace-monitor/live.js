@@ -18,6 +18,41 @@
     followNewTabUntil = Date.now() + FOLLOW_WINDOW_MS;
     for (const ms of [700, 1800, 3500]) setTimeout(() => { if (Date.now() < followNewTabUntil) refresh(); }, ms);
   }
+  // While you are only watching, Live follows the page a worker opens, unless you picked
+  // a page yourself in the last minute. A listing you sent to Resolve on the dashboard is
+  // followed into whichever browser opens it.
+  const FOLLOW_KEY = 'marketplaceLiveFollow';
+  const PICKED_HOLD_MS = 60_000;
+  let pagePickedAt = 0;
+  function followRequest() {
+    try {
+      const request = JSON.parse(localStorage.getItem(FOLLOW_KEY) || 'null');
+      if (request?.listingId && Date.now() - request.at < 15 * 60_000) return request;
+    } catch {}
+    return null;
+  }
+  function listingPagePattern(listingId) {
+    // stored IDs can carry the site ("goofish:1094…"); the page address has only the number
+    const id = String(listingId).split(':').pop().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:[?&]id=|/item/)${id}(?:\\D|$)`);
+  }
+  function followListing(browsers) {
+    const request = followRequest();
+    if (!request || state.control) return '';
+    const pattern = listingPagePattern(request.listingId);
+    for (const b of browsers) {
+      const page = b.pages.find((p) => pattern.test(p.url));
+      if (!page) continue;
+      const switched = b.id !== state.browserId;
+      state.browserId = b.id; state.targetId = page.targetId; state.streamKey = '';
+      if (switched) state.collectedRun = '';
+      state.lastInput = { type: `following listing ${request.listingId}`, ms: 0 };
+      try { localStorage.removeItem(FOLLOW_KEY); } catch {}
+      return switched ? 'browser' : 'page';
+    }
+    return '';
+  }
+  window.addEventListener('storage', (event) => { if (event.key === FOLLOW_KEY && followRequest()) refresh(); });
   // dashboard links keep the token so moving between the two pages needs no re-entry
   const dashboard = (route = '') => '/' + (token ? `?token=${encodeURIComponent(token)}` : '') + (route ? `#${route}` : '');
   $('homeLink').href = dashboard();
@@ -48,6 +83,25 @@
     sel.disabled = items.length === 0;
   }
 
+  // The browser list ends with "＋ Open a browser…" (admin only): choosing it shows the open
+  // form instead of switching browsers.
+  const OPEN_CHOICE = '__open__';
+  function addOpenChoice(canControl) {
+    const sel = $('browserSel');
+    if (!canControl) return;
+    if (!sel.options.length) {
+      const none = document.createElement('option');
+      none.value = ''; none.textContent = 'No browser running'; sel.append(none);
+    }
+    const o = document.createElement('option');
+    o.value = OPEN_CHOICE; o.textContent = '＋ Open a browser…'; sel.append(o);
+    sel.disabled = false;
+  }
+  function showOpenForm() {
+    $('openForm').hidden = false; state.openFormByUser = true;
+    $('openUrl').focus({ preventScroll: false });
+  }
+
   async function refresh() {
     if (state.hiddenByHost) return;            // the dashboard is showing another tab
     let data;
@@ -63,16 +117,16 @@
     state.canCollect = data.canCollect;
     if (!$('openProfile').options.length) fillSelect($('openProfile'), data.profiles.map((p) => ({ value: p })), 'facebook-marketplace', (i) => i.value);
     $('openProfile').disabled = false;
-    $('openToggle').hidden = !data.canControl;
     $('controlBtn').disabled = !data.canControl;
     $('controlBtn').title = data.canControl ? 'Send your clicks, scrolling and typing to this browser' : 'Needs the admin token';
     if (!data.browsers.length) {
       state.browserId = state.targetId = '';
       fillSelect($('browserSel'), [], '', () => '');
+      addOpenChoice(data.canControl);
       fillSelect($('pageSel'), [], '', () => '');
       stopStream();
       showMsg(data.canControl
-        ? 'No browser is running.\nOpen one yourself with “Open browser” above, or start a worker from the Workers tab.'
+        ? 'No browser is running.\nOpen one yourself (Running → ＋ Open a browser…), or start a worker from the Workers tab.'
         : 'No browser is running.\nStart a worker from the Workers tab; it will appear here within a few seconds.');
       $('openForm').hidden = !data.canControl;
       $('closeBrowserBtn').hidden = true;
@@ -83,9 +137,11 @@
       return;
     }
     if (!state.openFormByUser) $('openForm').hidden = true;   // shown automatically only while nothing runs
+    const followed = followListing(data.browsers);
     if (!data.browsers.some((b) => b.id === state.browserId)) state.browserId = data.browsers[0].id;
     fillSelect($('browserSel'), data.browsers.map((b) => ({ value: b.id, b })), state.browserId, (i) => `${i.b.id} (${i.b.pages.length} page${i.b.pages.length === 1 ? '' : 's'})`);
     state.browserId = $('browserSel').value;
+    addOpenChoice(data.canControl);
     const { browser } = current();
     const pages = browser.pages;
     const known = knownTargets.get(browser.id);
@@ -96,6 +152,11 @@
       state.targetId = opened[0].targetId;      // the tab your click opened
       state.streamKey = '';
       state.lastInput = { type: 'switched to the new tab', ms: 0 };
+    } else if (opened.length && !followed && !state.control && Date.now() - pagePickedAt > PICKED_HOLD_MS) {
+      const next = opened.find((p) => /^https?:/.test(p.url)) || opened[opened.length - 1];
+      state.targetId = next.targetId;           // the page the worker is working on now
+      state.streamKey = '';
+      state.lastInput = { type: 'followed the page the worker opened', ms: 0 };
     }
     if (!pages.some((p) => p.targetId === state.targetId)) state.targetId = (pages.find((p) => /^https?:/.test(p.url)) || pages[0])?.targetId || '';
     fillSelect($('pageSel'), pages.map((p) => ({ value: p.targetId, p })), state.targetId, (i) => (i.p.title || i.p.url || 'blank').slice(0, 80));
@@ -110,6 +171,7 @@
     autoCollect(page);
     startStream();
     renderStatus();
+    if (followed === 'browser') loadCollected();
   }
 
   function showMsg(text) { $('msg').textContent = text; $('msg').hidden = !text; $('msg').style.whiteSpace = 'pre-line'; }
@@ -164,7 +226,7 @@
   }
 
   // ---------------- open / close a browser by hand
-  $('openToggle').addEventListener('click', () => { $('openForm').hidden = !$('openForm').hidden; state.openFormByUser = !$('openForm').hidden; });
+  $('openCancel').addEventListener('click', () => { $('openForm').hidden = true; state.openFormByUser = false; });
   $('openForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     $('openBtn').disabled = true; $('openHint').textContent = 'Starting the browser…';
@@ -185,6 +247,105 @@
     try { await api(`/api/live-browsers/${encodeURIComponent(state.browserId)}/close`, { method: 'POST' }); }
     catch (error) { state.lastInput = { type: `close failed: ${error.message}`, ms: 0 }; }
     stopStream(); setTimeout(refresh, 1500);
+  });
+
+  // ---------------- bookmarks: the sites' own pages (feed, search) and pages people saved.
+  // Opening one goes to the page in the browser on screen; with no browser running it
+  // becomes where "Open browser" starts.
+  const SITE_TAG = { facebook: 'FB', goofish: '闲鱼' };
+  const TYPE_TAG = { homepage: 'feed', search: 'search', detail: 'listing' };
+  const bookmarkTag = (b) => [SITE_TAG[b.site] || '', b.collectable ? TYPE_TAG[b.type] || '' : ''].filter(Boolean).join(' · ');
+  function bookmarkHint(text) { $('bookmarkHint').textContent = text; $('bookmarkHint').hidden = !text; }
+
+  function sessionHint(text) { $('sessionHint').textContent = text; $('sessionHint').hidden = !text; }
+
+  // Opens url in the live browser: a bookmark, or a listing from the session lists.
+  // A browser opened by hand is taken over (clicking is asking to use it); a worker's
+  // browser is only driven once you have taken control, because that pauses the worker.
+  async function openInLiveBrowser(url, hint, what) {
+    hint('');
+    const { browser } = current();
+    if (!browser) {
+      if (!state.canControl) { hint('Opening pages needs the admin token.'); return; }
+      $('openUrl').value = url;
+      $('openForm').hidden = false; state.openFormByUser = true;
+      $('openBtn').focus();
+      hint('No browser is running: “Open browser” will start at this page.');
+      return;
+    }
+    if (!state.control) {
+      if (!state.canControl) { hint('Opening pages needs the admin token.'); return; }
+      if (!browser.operator) { hint('Take control first: this browser belongs to a worker, and taking control pauses it. “site ↗” opens the page in a new tab instead.'); return; }
+      await setControl(true);
+      if (!state.control) return;
+    }
+    await send({ type: 'navigate', url });
+    state.lastInput = { type: what, ms: state.lastInput?.ms || 0 };
+    $('stage').focus({ preventScroll: true });
+  }
+  const openBookmark = (url) => openInLiveBrowser(url, bookmarkHint, 'opened bookmark');
+
+  function bookmarkItem(b, canEdit) {
+    const li = document.createElement('li');
+    li.className = 'live-bookmark';
+    if (b.needsQuery) {
+      const form = document.createElement('form');
+      const input = document.createElement('input');
+      input.type = 'text'; input.placeholder = b.label; input.setAttribute('aria-label', b.label); input.maxLength = 120;
+      const go = document.createElement('button'); go.type = 'submit'; go.className = 'secondary'; go.textContent = 'Search';
+      form.append(input, go);
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const words = input.value.trim();
+        if (!words) { input.focus(); return; }
+        openBookmark(b.url.replace('{query}', encodeURIComponent(words)));
+      });
+      li.append(form);
+      return li;
+    }
+    const go = document.createElement('button');
+    go.type = 'button'; go.className = 'secondary go'; go.title = b.url;
+    const label = document.createElement('span'); label.textContent = b.label;
+    const tag = document.createElement('small'); tag.textContent = bookmarkTag(b);
+    go.append(label, tag);
+    go.addEventListener('click', () => openBookmark(b.url));
+    li.append(go);
+    if (!b.builtIn && canEdit) {
+      const remove = document.createElement('button');
+      remove.type = 'button'; remove.className = 'secondary remove'; remove.textContent = '×';
+      remove.title = `Remove “${b.label}”`; remove.setAttribute('aria-label', remove.title);
+      remove.addEventListener('click', async () => {
+        if (!confirm(`Remove the bookmark “${b.label}”?`)) return;
+        try { await api('/api/live-bookmarks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'remove', id: b.id }) }); }
+        catch (error) { bookmarkHint(error.message); }
+        loadBookmarks();
+      });
+      li.append(remove);
+    }
+    return li;
+  }
+
+  async function loadBookmarks() {
+    let data;
+    try { data = await api('/api/live-bookmarks'); } catch (error) { bookmarkHint(error.message); return; }
+    const list = $('bookmarkList'); list.textContent = '';
+    for (const b of data.builtIn) list.append(bookmarkItem(b, state.canControl));
+    if (data.saved.length) {
+      const head = document.createElement('li'); head.className = 'group'; head.textContent = 'Saved'; list.append(head);
+      for (const b of data.saved) list.append(bookmarkItem(b, state.canControl));
+    }
+    $('bookmarkAdd').disabled = !state.canControl;
+  }
+  $('bookmarkAdd').addEventListener('click', async () => {
+    const { page } = current();
+    if (!page || !/^https?:/.test(page.url)) { bookmarkHint('Open a page in the browser first.'); return; }
+    const label = prompt('Bookmark name', (page.title || page.url).slice(0, 80));
+    if (label === null) return;
+    try {
+      await api('/api/live-bookmarks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label, url: page.url }) });
+      bookmarkHint('Saved.');
+    } catch (error) { bookmarkHint(`Not saved: ${error.message}`); }
+    loadBookmarks();
   });
 
   // ---------------- collect the page on screen
@@ -409,8 +570,19 @@
 
   const cardPriceOf = (item) => (String(item.card_text || '').match(/(?:¥|CA\$|\$)\s?[\d,.]+/) || [])[0] || '';
   const el = (tag, cls = '', text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+  // The title opens the listing in the live browser (a plain link to its site, so ⌘/Ctrl-
+  // click still gives a new tab); details ↗ opens it in the dashboard; site ↗ on its site.
   function listingLink(item, text) {
-    const link = el('a', 'live-item-title', text || item.detail_title || item.card_title || item.listing_id);
+    const label = text || item.detail_title || item.card_title || item.listing_id;
+    if (!item.href) return detailsLink(item, label, 'live-item-title');
+    const link = el('a', 'live-item-title', label);
+    link.href = item.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
+    link.dataset.liveUrl = item.href;
+    link.title = `${item.listing_id}: open in the live browser`;
+    return link;
+  }
+  function detailsLink(item, text = 'details ↗', cls = '') {
+    const link = el('a', cls, text);
     link.href = dashboardQuery(`listings | where id == ${kqlString(item.listing_id)}`, item.listing_id);
     link.target = '_blank';                      // a new tab: the live view keeps running here
     link.rel = 'noopener';
@@ -418,7 +590,7 @@
     return link;
   }
   function siteLink(href) {
-    const a = el('a', '', 'site ↗'); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.title = 'Open the listing on its site';
+    const a = el('a', '', 'site ↗'); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.title = 'Open the listing on its site in a new tab';
     return a;
   }
 
@@ -439,6 +611,7 @@
     const meta = el('div', 'live-item-line');
     meta.append(el('span', '', shortTime(item.last_event_at)));
     meta.append(el('span', 'grow', `${ORIGIN_LABEL[item.origin] || item.origin || (detailed ? 'its own page' : '')}${item.source_keyword ? ` · “${item.source_keyword}”` : ''}`));
+    if (item.href) meta.append(detailsLink(item));
     if (item.href) meta.append(siteLink(item.href));
     li.append(meta);
     return li;
@@ -472,7 +645,7 @@
       summary.append(time, el('span', 'status', `${group.events.length} card${group.events.length === 1 ? '' : 's'} seen`), document.createTextNode(` · ${ORIGIN_LABEL[first.origin] || first.origin || 'a page'}`));
       details.append(summary);
       const line = el('div', 'live-item-line', Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(' · '));
-      if (group.pageUrl) { const a = el('a', '', 'page ↗'); a.href = group.pageUrl; a.target = '_blank'; a.rel = 'noopener noreferrer'; line.append(a); }
+      if (group.pageUrl) { const a = el('a', '', 'page ↗'); a.href = group.pageUrl; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.dataset.liveUrl = group.pageUrl; line.append(a); }
       details.append(line);
       const ol = el('ol');
       for (const e of [...group.events].sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))) {
@@ -480,6 +653,7 @@
         item.append(listingLink(e));
         const price = e.detail_price || cardPriceOf(e);
         if (price) item.append(document.createTextNode(` · ${price}`));
+        if (e.href) item.append(document.createTextNode(' · '), detailsLink(e), document.createTextNode(' · '), siteLink(e.href));
         ol.append(item);
       }
       details.append(ol);
@@ -492,7 +666,7 @@
     const line = el('div', 'live-item-line');
     if (first.detail_price) line.append(el('span', 'price', first.detail_price));
     if (first.error) line.append(el('span', '', first.error));
-    if (first.href) line.append(siteLink(first.href));
+    if (first.href) line.append(detailsLink(first), siteLink(first.href));
     li.append(line);
     return li;
   }
@@ -733,9 +907,19 @@
   });
 
   $('controlBtn').addEventListener('click', () => setControl(!state.control));
+  // A listing title (or a feed's page ↗) in Collected / Events opens in the live browser.
+  // ⌘/Ctrl/Shift/middle click keeps the normal new tab.
+  function openFromList(event) {
+    const link = event.target.closest('a[data-live-url]');
+    if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openInLiveBrowser(link.dataset.liveUrl, sessionHint, 'opened from the session list');
+  }
+  for (const id of ['collectedList', 'eventsList']) $(id).addEventListener('click', openFromList);
   $('browserSel').addEventListener('change', async () => {
+    if ($('browserSel').value === OPEN_CHOICE) { $('browserSel').value = state.browserId; showOpenForm(); return; }
     if (state.control) await setControl(false); state.browserId = $('browserSel').value; state.targetId = ''; state.streamKey = ''; state.collectedRun = ''; await refresh(); loadCollected(); });
-  $('pageSel').addEventListener('change', () => { state.targetId = $('pageSel').value; state.streamKey = ''; startStream(); renderStatus(); });
+  $('pageSel').addEventListener('change', () => { pagePickedAt = Date.now(); state.targetId = $('pageSel').value; state.streamKey = ''; startStream(); renderStatus(); });
   $('navBack').addEventListener('click', () => send({ type: 'back' }));
   $('navFwd').addEventListener('click', () => send({ type: 'forward' }));
   $('navReload').addEventListener('click', () => send({ type: 'reload' }));
@@ -771,7 +955,7 @@
 
   let savedTab = 'collectedPanel';
   try { savedTab = localStorage.getItem('live-side-tab') || savedTab; } catch {}
-  refresh().then(() => { showSubtab($(savedTab)?.classList.contains('live-subpanel') ? savedTab : 'collectedPanel'); loadSessions(); });
+  refresh().then(() => { loadBookmarks(); showSubtab($(savedTab)?.classList.contains('live-subpanel') ? savedTab : 'collectedPanel'); loadSessions(); });
   setInterval(() => { if (!document.hidden) refresh(); }, 3000);
   setInterval(() => { if (!document.hidden && !$('recordingsPanel').hidden) loadRecordings(); }, 15000);
   setInterval(() => { if (!document.hidden && sessionShown()) loadCollected(); }, 10000);

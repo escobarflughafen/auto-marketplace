@@ -371,6 +371,7 @@ function createLiveViewApi(options = {}, env = process.env) {
     wants: (url) => require('./marketplace-sites').tapsResponse(url),
     log: (line) => log(line),
   });
+  const bookmarks = require('./marketplace-live-bookmarks').createBookmarkStore({ rootDir: path.resolve(options.rootDir || process.cwd()) });
   const sessions = require('./marketplace-live-sessions').createSessionStore({ rootDir: path.resolve(options.rootDir || process.cwd()), log: (line) => log(line) });
 
   // ---- collect sessions: what a person collects at one browser is one run (a run id on the
@@ -627,7 +628,7 @@ function createLiveViewApi(options = {}, env = process.env) {
   // returns true when it handled the request
   async function handle(request, response, requestUrl, access, helpers) {
     const { pathname } = requestUrl;
-    if (!/^\/api\/live-(browsers|recordings|sessions|collected)(\/|$)/.test(pathname)) return false;
+    if (!/^\/api\/live-(browsers|recordings|sessions|collected|bookmarks)(\/|$)/.test(pathname)) return false;
     const { writeJson, writeAuthError } = helpers;
     if (!access.role) { writeAuthError(response, access); return true; }
     if (!enabled) {
@@ -686,6 +687,21 @@ function createLiveViewApi(options = {}, env = process.env) {
       if (ext === '.html') headers['content-security-policy'] = "sandbox; default-src 'none'; img-src * data:; style-src * 'unsafe-inline'; font-src *";
       response.writeHead(200, headers);
       fs.createReadStream(file).pipe(response);
+      return true;
+    }
+    // bookmarks: the sites' own pages plus saved ones (read tokens may look, admin edits)
+    if (pathname === '/api/live-bookmarks' && request.method === 'GET') {
+      writeJson(response, 200, bookmarks.list());
+      return true;
+    }
+    if (pathname === '/api/live-bookmarks' && request.method === 'POST') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      let body;
+      try { body = await readJsonBody(request); } catch (error) { writeJson(response, 400, { error: error.message }); return true; }
+      try {
+        if (body.action === 'remove') writeJson(response, 200, { removed: bookmarks.remove(String(body.id || '')) });
+        else writeJson(response, 201, { bookmark: bookmarks.add({ label: body.label, url: body.url }) });
+      } catch (error) { writeJson(response, error.status || 500, { error: error.message }); }
       return true;
     }
     // saved sessions: admin only; values never leave the server

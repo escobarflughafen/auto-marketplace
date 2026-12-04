@@ -2,6 +2,8 @@ services:
   auto-browser:
     build: .
     container_name: auto-browser
+    # Fixed so Chrome's profile locks and browser profile IDs survive a container recreate
+    hostname: auto-browser
     init: true
     restart: unless-stopped
     shm_size: "1gb"
@@ -28,6 +30,8 @@ services:
   auto-browser-staging:
     build: .
     container_name: auto-browser-staging
+    # Fixed so Chrome's profile locks and browser profile IDs survive a container recreate
+    hostname: auto-browser-staging
     init: true
     restart: unless-stopped
     shm_size: "1gb"

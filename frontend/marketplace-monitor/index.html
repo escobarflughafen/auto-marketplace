@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=task-schedules-20261204">
+  <link rel="stylesheet" href="/app/styles.css?v=listing-photos-1-20261204">
   <link rel="stylesheet" href="/app/terminal.css?v=ui-consistency-20261204">
 </head>
 <body>
@@ -386,28 +386,34 @@
       <section class="panel" id="opsPanel">
       <div class="ops-grid">
         <section class="card task-queue-card" id="taskQueue" aria-label="Marketplace tasks">
-          <h2>Explore Goofish</h2>
+          <h2 data-task-form-title>New task</h2>
           <form class="task-queue-form">
-            <label class="settings-field">Search keywords<input type="text" name="query" required maxlength="300" placeholder="e.g. Pentax 67" disabled></label>
-            <label class="settings-field"><span id="taskScheduleLabel">Schedule</span>
-              <select name="frequency" aria-labelledby="taskScheduleLabel" disabled>
-                <option value="">Run once</option>
-                <option value="300">Every 5 minutes</option>
-                <option value="900">Every 15 minutes</option>
-                <option value="3600">Hourly</option>
-                <option value="86400">Daily</option>
+            <label class="settings-field">Kind
+              <select name="kind" disabled>
+                <option value="goofish_search">Goofish search</option>
+                <option value="facebook_homepage">Facebook homepage</option>
+                <option value="facebook_search">Facebook search</option>
               </select>
             </label>
-            <button type="submit" disabled>Queue search</button>
+            <label class="settings-field task-query-field">Search keywords<input type="text" name="query" required maxlength="300" placeholder="e.g. Pentax 67" disabled></label>
+            <label class="settings-field">Max listings<input type="number" name="maxItems" min="1" step="1" inputmode="numeric" disabled></label>
+            <label class="settings-field"><span id="taskScheduleLabel">Schedule</span>
+              <select name="frequency" aria-labelledby="taskScheduleLabel" disabled></select>
+            </label>
+            <button type="submit" disabled>Queue task</button>
+            <button type="button" class="secondary" data-task-cancel-edit hidden>Cancel edit</button>
           </form>
           <p class="process-meta" data-task-readiness>Checking worker availability…</p>
+          <p class="process-meta" data-facebook-readiness>Checking Facebook worker availability…</p>
           <p class="process-meta" data-task-status role="status"></p>
 
+          <h3>Worker timeline</h3>
+          <p class="process-meta">The last and next 6 hours. Each worker’s bars are its runs (click one for its details). Each schedule’s yellow marks are the runs it will start (click to edit the schedule).</p>
+          <div class="task-timeline" data-task-timeline></div>
           <h3>Schedules</h3>
-          <div class="utility-table" data-task-schedules aria-label="Explore schedules"></div>
+          <div class="utility-table" data-task-schedules aria-label="Schedules"></div>
           <h3>Recent tasks</h3>
-          <p class="process-meta" data-facebook-readiness>Checking Facebook worker availability…</p>
-          <p class="process-meta">Use Resolve on a Facebook listing to add it to this queue. Facebook search is under Other task options.</p>
+          <p class="process-meta">Click a task for its attempts and the listings it found. Resolve on a listing also queues a task here.</p>
           <div class="utility-table" data-task-runs aria-label="Recent queued tasks"></div>
         </section>
         <details class="task-legacy" id="legacyTaskSetup">
@@ -711,6 +717,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=currency-price-review-20261204"></script>
+  <script type="module" src="/app/app.js?v=listing-photos-1-20261204"></script>
 </body>
 </html>
