@@ -39,7 +39,7 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
     }
 
     try {
-      const body = ['POST', 'PATCH'].includes(method) ? await readJson(request) : {};
+      const body = ['POST', 'PATCH'].includes(method) ? await readJson(request, { maxBytes: 4 * 1024 * 1024 }) : {};
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw badRequest('Expected a JSON object.');
       if (workerRoute && method === 'POST') {
         const sessionId = decodeURIComponent(workerRoute[1]);
@@ -57,11 +57,17 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         } else {
           const lease = { sessionId, taskId: decodeURIComponent(workerRoute[2]), leaseId: body.leaseId };
           if (typeof lease.leaseId !== 'string' || !lease.leaseId) throw badRequest('A lease ID is required.');
+          const observations = body.observations ?? [];
+          if (action === 'finish' && (!Array.isArray(observations) || observations.length > 500)) {
+            throw badRequest('Expected at most 500 listing observations.');
+          }
           const result = action === 'finish'
             ? await store.finish(lease, {
               result: body.result ?? null,
               error: body.error == null ? null : String(body.error).slice(0, 2048),
               retryable: body.retryable === true,
+              observations,
+              worker,
             })
             : await store[action](lease);
           writeJson(response, 200, { attempt: result });

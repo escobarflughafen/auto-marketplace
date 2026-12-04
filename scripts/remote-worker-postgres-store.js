@@ -1339,6 +1339,7 @@ function createRemoteWorkerPostgresStore(options = {}) {
     registerRemoteWorkerSession,
     updateRemoteWorkerHeartbeat,
     createRemoteWorkerCommand,
+    projectRemoteWorkerEvent,
     listRemoteWorkerCommands,
     ackRemoteWorkerCommand,
     ingestRemoteWorkerEvents,

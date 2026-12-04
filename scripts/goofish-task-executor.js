@@ -38,7 +38,7 @@ function createGoofishTaskExecutor({
         const result = await runTask(browser.context, options);
         const reason = result.cycleSummary.collectionStats.stopReason;
         if (['browser_crashed', 'challenge', 'access_blocked', 'auth_required', 'no_results_signed_out'].includes(reason)) {
-          throw new Error(`Goofish search stopped: ${reason}`);
+          throw Object.assign(new Error(`Goofish search stopped: ${reason}`), { collectorStopReason: reason });
         }
         return result;
       } catch (error) {

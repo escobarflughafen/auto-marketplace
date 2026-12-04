@@ -3095,14 +3095,21 @@ function restartManagedWorkflow(db, processId) {
   };
 }
 
-async function readRequestJson(request) {
+async function readRequestJson(request, { maxBytes = Infinity } = {}) {
   const chunks = [];
+  let size = 0;
   for await (const chunk of request) {
+    size += chunk.length;
+    if (size > maxBytes) throw Object.assign(new Error('Request body is too large.'), { statusCode: 413 });
     chunks.push(chunk);
   }
 
   const text = Buffer.concat(chunks).toString('utf8').trim();
-  return text ? JSON.parse(text) : {};
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    throw Object.assign(new Error('Invalid JSON request.'), { statusCode: 400 });
+  }
 }
 
 const GZIP_MIN_BYTES = 1024;
@@ -5037,7 +5044,18 @@ function buildScheduledGoofishTask(id, body) {
   if (args.filter((arg) => arg === '--query').length !== 1 || !args[args.indexOf('--query') + 1]?.trim()) {
     throw workflowArgError('Scheduled Goofish work needs one search query.');
   }
-  const task = buildRemoteTaskEnvelope(workflowId, workflow, remoteTaskSpecForWorkflow(workflowId, workflow), args);
+  const maxItemsIndex = args.indexOf('--max-items');
+  const maxItems = maxItemsIndex === -1 ? 120 : Number(args[maxItemsIndex + 1]);
+  if (maxItems > 500) throw workflowArgError('Scheduled Goofish searches can collect at most 500 listings per attempt.');
+  for (const [flag, maximum] of [['--max-pages', 20], ['--max-runtime-seconds', 600], ['--page-delay-seconds', 60]]) {
+    const index = args.indexOf(flag);
+    if (index !== -1 && Number(args[index + 1]) > maximum) {
+      throw workflowArgError(`Scheduled Goofish option ${flag} must be at most ${maximum}.`);
+    }
+  }
+  const boundedArgs = args.filter((arg) => arg !== '--collect-all');
+  if (maxItemsIndex === -1) boundedArgs.push('--max-items', String(maxItems));
+  const task = buildRemoteTaskEnvelope(workflowId, workflow, remoteTaskSpecForWorkflow(workflowId, workflow), boundedArgs);
   task.taskId = id;
   // Creation time belongs to the envelope, not to the idempotent task inputs.
   delete task.payload.requestedAt;
@@ -5836,6 +5854,46 @@ function startPurchaseHistoryMatchScanner(db, options = {}) {
   });
 }
 
+async function projectGoofishTaskResults(client, attempt, worker, observations, postgresStore) {
+  const taskId = attempt.task.taskId;
+  const seen = new Set();
+  for (const observation of observations) {
+    const listingId = observation?.listingId;
+    if (typeof listingId !== 'string' || !/^goofish:[0-9]{9,20}$/.test(listingId) || seen.has(listingId)) {
+      throw workflowArgError('Expected distinct Goofish listing IDs.');
+    }
+    seen.add(listingId);
+    const event = {
+      eventId: `${attempt.leaseId}:${listingId}`,
+      eventScope: 'listing',
+      eventType: 'listing_observed',
+      eventAt: nowIso(),
+      listingId,
+      workerType: 'collector',
+      strategy: 'goofish_search',
+      status: 'observed',
+    };
+    const payload = {
+      workerType: event.workerType,
+      strategy: event.strategy,
+      listingId,
+      href: `https://www.goofish.com/item?id=${listingId.slice('goofish:'.length)}`,
+      source: 'goofish',
+      sourceKeyword: String(observation.query || '').slice(0, 300),
+      cardTitle: String(observation.title || '').slice(0, 500),
+      cardText: String(observation.text || '').slice(0, 4000),
+      price: String(observation.price || '').slice(0, 100),
+      rank: Number.isSafeInteger(observation.rank) ? observation.rank : null,
+    };
+    const session = { ...worker, session_id: taskId };
+    if (postgresStore) {
+      await postgresStore.projectRemoteWorkerEvent(session, event, payload, client);
+    } else {
+      projectRemoteWorkerEvent(client, session, event, payload);
+    }
+  }
+}
+
 function createServer(options) {
   if (Number.isFinite(options.port)) {
     serverRuntimeOptions.port = options.port;
@@ -5846,9 +5904,16 @@ function createServer(options) {
   const listingReadStore = createListingReadStore(options, db);
   const stopPurchaseHistoryMatchScanner = startPurchaseHistoryMatchScanner(db);
   let taskStore;
+  const taskPostgresProjection = db.pool ? createRemoteWorkerPostgresStore({ pool: db.pool }) : null;
   const taskApi = createMarketplaceTaskApi({
     getStore: () => {
-      taskStore ||= openMarketplaceTaskStore({ dbPath, pool: db.pool }).catch((error) => {
+      taskStore ||= openMarketplaceTaskStore({
+        dbPath,
+        pool: db.pool,
+        projectTaskResults: (client, task, worker, observations) => projectGoofishTaskResults(
+          client, task, worker, observations, taskPostgresProjection,
+        ),
+      }).catch((error) => {
         taskStore = null;
         throw error;
       });

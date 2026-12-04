@@ -66,6 +66,12 @@ class RemoteWorkerApiClient {
     return this.request('POST', `/api/v2/remote-workers/sessions/${encodeURIComponent(sessionId)}/claims`, body);
   }
 
+  taskLease(sessionId, body, taskId = '', action = '') {
+    const path = `/api/v2/remote-workers/sessions/${encodeURIComponent(sessionId)}/task-queue`;
+    const suffix = taskId ? `/${encodeURIComponent(taskId)}/${action}` : '';
+    return this.request('POST', path + suffix, body);
+  }
+
   uploadEvents(sessionId, body) {
     return this.request('POST', `/api/v2/remote-workers/sessions/${encodeURIComponent(sessionId)}/events`, body);
   }

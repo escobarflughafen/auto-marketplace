@@ -87,7 +87,7 @@ function conflict(message, code) {
 
 // Use an owned SQLite connection. Serial transactions on this connection can
 // await the same SQL helpers as PostgreSQL without interleaving with app writes.
-async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryMs = 30_000 }) {
+async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryMs = 30_000, projectTaskResults }) {
   const sqlite = pool ? null : new DatabaseSync(dbPath);
   const postgres = Boolean(pool);
   if (sqlite) sqlite.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
@@ -99,11 +99,11 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
   const queueKey = sqlite && (dbPath === ':memory:' ? sqlite : path.resolve(dbPath));
   let pending = Promise.resolve();
   function transaction(work) {
-    if (postgres) return runPostgresTransaction(pool, (client) => work(sql(client)));
+    if (postgres) return runPostgresTransaction(pool, (client) => work(sql(client), client));
     const result = (sqliteTransactions.get(queueKey) || Promise.resolve()).then(async () => {
       sqlite.exec('BEGIN IMMEDIATE');
       try {
-        const value = await work(sql(sqlite));
+        const value = await work(sql(sqlite), sqlite);
         sqlite.exec('COMMIT');
         return value;
       } catch (error) {
@@ -226,12 +226,12 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
   }
 
   function withLease({ taskId, sessionId, leaseId }, update) {
-    return transaction(async (query) => {
+    return transaction(async (query, client) => {
       const nowMs = clock();
       const now = iso(nowMs);
       const rows = await update(query, nowMs, [
         taskId, sessionId, leaseId, now,
-      ]);
+      ], client);
       if (!rows[0]) throw conflict('Attempt no longer owns this task or the transition is invalid.', 'stale_task_lease');
       return taskFromRow(rows[0]);
     });
@@ -298,7 +298,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     },
     sync(lease) {
       return withLease(lease, (query, _now, key) => query(
-        `UPDATE marketplace_tasks SET status = 'syncing' WHERE ${leaseFilter} AND status = 'running' RETURNING *`, ...key,
+        `UPDATE marketplace_tasks SET status = 'syncing' WHERE ${leaseFilter} AND status IN ('running', 'syncing') RETURNING *`, ...key,
       ));
     },
     renew(lease, leaseMs = 180_000) {
@@ -308,8 +308,8 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
          WHERE ${leaseFilter} AND status IN (${LEASED}) RETURNING *`, iso(now + leaseMs), ...key,
       ));
     },
-    finish(lease, { result = null, error = null, retryable = false } = {}) {
-      return withLease(lease, async (query, now, key) => {
+    finish(lease, { result = null, error = null, retryable = false, observations = [], worker } = {}) {
+      return withLease(lease, async (query, now, key, client) => {
         const success = error == null;
         const rows = await query(`
           UPDATE marketplace_tasks SET status = CASE
@@ -320,8 +320,20 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           RETURNING *
         `, success ? 1 : 0, retryable ? 1 : 0, iso(now + retryMs), JSON.stringify(result), error, ...key);
         if (rows[0]) {
+          if (success && observations.length) {
+            if (!projectTaskResults) throw new Error('Task result projection is not configured.');
+            await projectTaskResults(client, taskFromRow(rows[0]), worker, observations);
+          }
           await query('UPDATE marketplace_task_attempts SET ended_at = ?, outcome = ?, error = ? WHERE lease_id = ?',
             iso(now), success ? 'succeeded' : 'failed', error, lease.leaseId);
+        } else if (success) {
+          // A lost HTTP response can cause the worker to resend a committed finish.
+          return query(`
+            SELECT task.* FROM marketplace_tasks AS task JOIN marketplace_task_attempts AS attempt
+              ON task.lease_id = attempt.lease_id
+            WHERE task.id = ? AND attempt.session_id = ? AND attempt.lease_id = ?
+              AND task.status = 'succeeded'
+          `, lease.taskId, lease.sessionId, lease.leaseId);
         }
         return rows;
       });

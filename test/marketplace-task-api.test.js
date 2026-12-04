@@ -67,7 +67,7 @@ test('saved Goofish schedule can be claimed after host restart and completes thr
   const winner = results.findIndex(({ body }) => body.attempt);
   const { attempt } = results[winner].body;
   assert.equal(attempt.scheduleId, 'pentax');
-  assert.deepEqual(attempt.task.payload.adapterArgs, spec.args);
+  assert.deepEqual(attempt.task.payload.adapterArgs, [...spec.args, '--max-items', '120']);
   const route = (winner ? two : one) + '/' + attempt.task.taskId;
   const lease = { workerId: winner ? 'two' : 'one', leaseId: attempt.leaseId };
   assert.equal((await request(route + '/finish', 'worker', lease)).status, 409);

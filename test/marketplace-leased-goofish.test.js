@@ -1,0 +1,103 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { once } = require('node:events');
+const test = require('node:test');
+const { DatabaseSync } = require('node:sqlite');
+const { createServer } = require('../scripts/serve-marketplace-homepage');
+const { RemoteWorkerRuntime } = require('../scripts/remote-worker-runtime');
+const { openMarketplaceHomepageDatabase, upsertHomepageListingWithStatus, appendListingEvent } = require('../scripts/marketplace-homepage-db');
+
+test('persistent Goofish runtime claims, syncs and publishes scheduled results once', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leased-goofish-'));
+  const dbPath = path.join(dir, 'marketplace.db');
+  const server = createServer({ dbPath, adminToken: 'admin', workerToken: 'worker' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let worker;
+  function startWorker() {
+    worker = new RemoteWorkerRuntime({
+      hostUrl: base, workerToken: 'worker', workerId: 'goofish-worker',
+      workerType: 'worker_endpoint', strategy: 'endpoint',
+      localDbPath: path.join(dir, 'worker.db'),
+      persistentGoofishProfile: path.join(dir, 'browser'),
+    });
+  }
+  startWorker();
+  t.after(async () => {
+    worker.close();
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const schedule = await fetch(base + '/api/task-schedules', {
+    method: 'POST',
+    headers: { authorization: 'Bearer admin', 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'explore', args: ['--query', 'Pentax 67'], intervalSeconds: 60 }),
+  });
+  assert.equal(schedule.status, 201);
+  const listingId = 'goofish:123456789';
+  let runs = 0;
+  const execute = async (args) => {
+    runs += 1;
+    assert.equal(args[args.indexOf('--query') + 1], 'Pentax 67');
+    const { db } = openMarketplaceHomepageDatabase(args[args.indexOf('--db-path') + 1]);
+    try {
+      const href = 'https://www.goofish.com/item?id=123456789';
+      upsertHomepageListingWithStatus(db, { listingId, href, title: 'Pentax 67', source: 'goofish', sourceKeyword: 'Pentax 67' });
+      appendListingEvent(db, {
+        workflowRunId: args[args.indexOf('--worker-id') + 1],
+        eventType: 'listing_observed', listingId,
+        content: { listingId, href, cardTitle: 'Pentax 67', source: 'goofish', sourceKeyword: 'Pentax 67' },
+      });
+    } finally {
+      db.close();
+    }
+    return { cycleSummary: { totalCollected: 1, collectionStats: { stopReason: 'max_pages' } } };
+  };
+  worker.goofish = { run: execute };
+  const send = worker.api.taskLease.bind(worker.api);
+  worker.api.taskLease = async (...args) => {
+    const reply = await send(...args);
+    if (args[3] === 'finish') throw Object.assign(new Error('Response lost'), { code: 'ECONNRESET' });
+    return reply;
+  };
+
+  await assert.rejects(worker.runOnce(), /Response lost/);
+  worker.close();
+  startWorker();
+  worker.goofish = { run: execute };
+  const idle = await worker.runOnce();
+  assert.equal(idle.taskResult, null);
+  assert.equal(runs, 1);
+  const view = await fetch(base + '/api/tasks', { headers: { authorization: 'Bearer admin' } }).then((r) => r.json());
+  assert.equal(view.tasks[0].status, 'succeeded');
+  assert.equal(view.tasks[0].result.count, 1);
+  async function post(url, token, body = {}) {
+    return fetch(base + url, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+  assert.equal((await post('/api/tasks', 'admin', { id: 'cancelled-search', args: ['--query', 'cancelled'] })).status, 201);
+  const { attempt: cancelled } = await worker.taskLease();
+  await worker.taskLease(cancelled, 'start');
+  await worker.taskLease(cancelled, 'sync');
+  assert.equal((await post('/api/tasks/cancelled-search/cancel', 'admin')).status, 200);
+  const cancelledListing = 'goofish:987654321';
+  await assert.rejects(worker.taskLease(cancelled, 'finish', {
+    observations: [{ listingId: cancelledListing, title: 'Late result' }],
+  }), { status: 409 });
+
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    assert.equal(db.prepare('SELECT 1 FROM homepage_listings WHERE listing_id = ?').get(cancelledListing), undefined);
+    assert.equal(db.prepare('SELECT card_title FROM homepage_listings WHERE listing_id = ?').get(listingId).card_title, 'Pentax 67');
+    assert.equal(db.prepare('SELECT count(*) AS count FROM listing_events WHERE listing_id = ? AND workflow_run_id = ?')
+      .get(listingId, view.tasks[0].task.taskId).count, 1);
+  } finally {
+    db.close();
+  }
+});

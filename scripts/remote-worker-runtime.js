@@ -45,6 +45,7 @@ Options:
   --strategy STRATEGY        Default: resolved_metadata
   --source-id ID             Default: installable-runtime
   --once                     Run one claim/sync cycle and exit.
+  REMOTE_WORKER_GOOFISH_PROFILE  Use this local Chrome profile for leased Goofish searches.
   --capacity N               Claim capacity. Default: 1
   --batch-size N             Listing batch size per claim. Default: 10
   --artifact-batch-size N    Artifact manifests per upload. Default: 25
@@ -474,7 +475,8 @@ class RemoteWorkerRuntime {
       workerToken: this.options.workerToken,
       timeoutMs: this.options.timeoutMs,
     });
-    this.sessionId = getState(this.db, 'session', {})?.sessionId || '';
+    this.savedSession = getState(this.db, 'session', {}) || {};
+    this.sessionId = this.savedSession.sessionId || '';
     this.shutdownRequested = false;
     this.drainRequested = false;
     this.goofish = options.persistentGoofishProfile
@@ -503,16 +505,19 @@ class RemoteWorkerRuntime {
         claims: true,
         artifactManifests: true,
         taskEnvelope: true,
+        leasedGoofish: Boolean(this.goofish),
       },
       lastCheckpoint: {
         lastAckedSequence: getState(this.db, 'checkpoint', { lastAckedSequence: 0 })?.lastAckedSequence || 0,
       },
     });
     this.sessionId = registered.sessionId;
-    setState(this.db, 'session', {
+    this.savedSession = {
       sessionId: this.sessionId,
       registeredAt: new Date().toISOString(),
-    });
+      leasedGoofish: Boolean(this.goofish),
+    };
+    setState(this.db, 'session', this.savedSession);
     return registered;
   }
 
@@ -1031,6 +1036,97 @@ class RemoteWorkerRuntime {
     return result;
   }
 
+  taskLease(attempt, action, input = {}) {
+    return this.api.taskLease(this.sessionId, {
+      workerId: this.options.workerId, leaseId: attempt?.leaseId, ...input,
+    }, attempt?.task?.taskId, action);
+  }
+
+  async publishTaskCompletion(completion) {
+    const { attempt, output } = completion;
+    try {
+      if (output.error == null && !completion.syncing) {
+        await this.taskLease(attempt, 'sync');
+        completion.syncing = true;
+        setState(this.db, 'goofishTaskCompletion', completion);
+      }
+      let result;
+      try {
+        result = await this.taskLease(attempt, 'finish', output);
+      } catch (error) {
+        if (output.error != null || ![400, 413].includes(error.status)) throw error;
+        result = await this.taskLease(attempt, 'finish', { error: error.message });
+      }
+      setState(this.db, 'goofishTaskCompletion', null);
+      return result.attempt;
+    } catch (error) {
+      if (error.body?.error?.code === 'stale_task_lease') {
+        setState(this.db, 'goofishTaskCompletion', null);
+        return { status: 'lease_lost', task: attempt.task };
+      }
+      throw error;
+    }
+  }
+
+  async runLeasedGoofish(attempt) {
+    const task = normalizeTaskEnvelope(attempt.task);
+    try {
+      await this.taskLease(attempt, 'start');
+    } catch (error) {
+      if (error.body?.error?.code === 'stale_task_lease') return { status: 'lease_lost', task };
+      throw error;
+    }
+    let renewal;
+    let leaseLost = false;
+    const timer = setInterval(() => {
+      if (renewal || leaseLost) return;
+      renewal = this.taskLease(attempt, 'renew').catch((error) => {
+        if (error.body?.error?.code === 'stale_task_lease') leaseLost = true;
+      }).finally(() => { renewal = null; });
+    }, 30_000);
+    try {
+      const paths = this.collectorAdapterPaths('goofish_search');
+      const adapterRunId = `leased-goofish:${attempt.leaseId}`;
+      let output;
+      try {
+        await fs.promises.mkdir(path.dirname(paths.adapterDbPath), { recursive: true });
+        const { cycleSummary } = await this.goofish.run([
+          ...task.payload.adapterArgs,
+          '--db-path', paths.adapterDbPath,
+          '--worker-id', adapterRunId,
+          '--log-file', paths.logFile,
+          '--snapshot-file', paths.snapshotFile,
+          '--once',
+        ]);
+        const { listingEvents } = readCollectorRunEvents(paths.adapterDbPath, adapterRunId);
+        const observations = listingEvents.map((event) => ({
+          listingId: event.listingId,
+          query: String(event.payload.sourceKeyword || '').slice(0, 300),
+          title: String(event.payload.cardTitle || '').slice(0, 500),
+          text: String(event.payload.cardText || '').slice(0, 1200),
+          price: String(event.payload.price || '').slice(0, 100),
+          rank: event.payload.rank,
+        }));
+        if (observations.length !== cycleSummary.totalCollected) {
+          throw new Error('Collected listings are missing from the worker event store.');
+        }
+        output = { observations, result: { count: observations.length, stopReason: cycleSummary.collectionStats.stopReason } };
+      } catch (error) {
+        output = {
+          error: error.message || String(error),
+          retryable: !['auth_required', 'no_results_signed_out', 'challenge', 'access_blocked'].includes(error.collectorStopReason),
+        };
+      }
+      if (leaseLost) return { status: 'lease_lost', task };
+      const completion = { attempt, output };
+      setState(this.db, 'goofishTaskCompletion', completion);
+      return await this.publishTaskCompletion(completion);
+    } finally {
+      clearInterval(timer);
+      await renewal;
+    }
+  }
+
   async whileWorking(execute) {
     let heartbeat;
     let controls;
@@ -1063,6 +1159,13 @@ class RemoteWorkerRuntime {
     await this.sendHeartbeat('starting');
     await this.syncPendingUploads({ drainAll: true });
     await this.syncPendingCommandAcks();
+    if (this.goofish && !this.savedSession.leasedGoofish) {
+      // Finish syncing the old protocol session before registering its replacement.
+      this.sessionId = '';
+      await this.registerSession();
+    }
+    const pendingTask = this.goofish && getState(this.db, 'goofishTaskCompletion');
+    if (pendingTask) await this.publishTaskCompletion(pendingTask);
     const commands = await this.pollCommands();
     const executableCommands = commands;
     const commandResults = [];
@@ -1097,6 +1200,15 @@ class RemoteWorkerRuntime {
         drainRequested: this.drainRequested,
         backpressure: null,
       };
+    }
+    if (this.goofish) {
+      let taskResult = null;
+      if (!this.drainRequested && !this.shutdownRequested) {
+        const { attempt } = await this.taskLease();
+        if (attempt) taskResult = await this.whileWorking(() => this.runLeasedGoofish(attempt));
+      }
+      await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
+      return { sessionId: this.sessionId, taskResult, drainRequested: this.drainRequested };
     }
     const claimsResult = await this.claimWork();
     const claimResults = [];
