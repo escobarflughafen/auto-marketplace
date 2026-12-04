@@ -1,5 +1,5 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=facebook-resolve-20261204';
+import { bindTaskQueue } from './task-queue.js?v=task-tables-20261204';
 import { createListingsViewer } from './listings-viewer.js?v=listing-site-link-20261204';
 import {
   listingDisplayTitle,
@@ -363,6 +363,7 @@ async function fetchJson(url, options) {
 const taskQueue = bindTaskQueue({
   root: document.getElementById('taskQueue'),
   fetchJson,
+  Tabulator,
 });
 
 function parseMoney(value) {

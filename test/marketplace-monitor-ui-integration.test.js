@@ -321,7 +321,15 @@ test('Explore scheduling does not require choosing or waiting for a worker', asy
   const submissions = [];
   try {
     await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
-    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [], schedules, canWrite: true } }));
+    const tasks = [{
+      task: { taskId: 'facebook-task', taskType: 'resolve_backlog_listing', strategy: 'facebook_detail', payload: { listingTitle: 'Facebook camera' } },
+      status: 'queued',
+    }];
+    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks, schedules, canWrite: true } }));
+    await page.route(/\/api\/tasks\/facebook-task\/cancel\?/, (route) => {
+      tasks[0].status = 'cancelled';
+      return route.fulfill({ json: { task: tasks[0] } });
+    });
     await page.route(/\/api\/task-schedules(?:\/[^?]+)?\?/, (route) => {
       const body = route.request().postDataJSON();
       if (route.request().method() === 'PATCH') {
@@ -350,6 +358,10 @@ test('Explore scheduling does not require choosing or waiting for a worker', asy
     await row.getByRole('button', { name: 'Pause schedule' }).click();
     await row.getByText('Paused', { exact: true }).waitFor();
     await row.getByRole('button', { name: 'Resume schedule' }).waitFor();
+    const facebookTask = page.getByRole('table', { name: 'Recent queued tasks' }).getByRole('row').filter({ hasText: 'Facebook camera' });
+    await facebookTask.getByText('Next available Facebook worker').waitFor();
+    await facebookTask.getByRole('button', { name: 'Cancel task' }).click();
+    await facebookTask.getByText('Cancelled', { exact: true }).waitFor();
   } finally {
     await browser.close();
     await mockServer.close();

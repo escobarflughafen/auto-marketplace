@@ -385,7 +385,7 @@
 
       <section class="panel" id="opsPanel">
       <div class="ops-grid">
-        <section class="card task-queue-card" id="taskQueue" aria-label="Explore tasks">
+        <section class="card task-queue-card" id="taskQueue" aria-label="Marketplace tasks">
           <h2>Explore Goofish</h2>
           <form class="task-queue-form">
             <label class="settings-field">Search keywords<input type="text" name="query" required maxlength="300" placeholder="e.g. Pentax 67" disabled></label>
@@ -404,19 +404,11 @@
           <p class="process-meta" data-task-status role="status"></p>
 
           <h3>Schedules</h3>
-          <div class="tablewrap" tabindex="0">
-            <table aria-label="Explore schedules">
-              <thead><tr><th>Search</th><th>Repeats</th><th>Next run</th><th>Last run</th><th>Actions</th></tr></thead>
-              <tbody data-task-schedules></tbody>
-            </table>
-          </div>
+          <div class="utility-table" data-task-schedules aria-label="Explore schedules"></div>
           <h3>Recent tasks</h3>
-          <div class="tablewrap" tabindex="0">
-            <table aria-label="Recent queued tasks">
-              <thead><tr><th>Task</th><th>Status</th><th>Worker</th><th>Result</th><th>Actions</th></tr></thead>
-              <tbody data-task-runs></tbody>
-            </table>
-          </div>
+          <p class="process-meta" data-facebook-readiness>Checking Facebook worker availability…</p>
+          <p class="process-meta">Use Resolve on a Facebook listing to add it to this queue. Facebook search is under Other task options.</p>
+          <div class="utility-table" data-task-runs aria-label="Recent queued tasks"></div>
         </section>
         <details class="task-legacy" id="legacyTaskSetup">
         <summary>Other task options and legacy runs</summary>
@@ -719,6 +711,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=listing-site-link-20261204"></script>
+  <script type="module" src="/app/app.js?v=task-tables-20261204"></script>
 </body>
 </html>
