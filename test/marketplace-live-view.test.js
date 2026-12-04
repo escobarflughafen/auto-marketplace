@@ -226,3 +226,17 @@ test('a pause file whose lease has expired is ignored', async (t) => {
   t.after(() => gate.stop());
   assert.equal(gate.isPaused(), false, 'a crashed server cannot leave a worker waiting forever');
 });
+
+test('recordings and saved sessions are reachable, and only with the admin token', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-routes-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const api = createLiveViewApi({ rootDir: root, log: () => {} }, { MARKETPLACE_LIVE_VIEW: '1' });
+  for (const url of ['/api/live-recordings', '/api/live-sessions']) {
+    const admin = await call(api, 'GET', url, { role: 'admin', canWrite: true });
+    assert.equal(admin.handled, true, `${url} is handled by the live view`);
+    assert.equal(admin.status, 200);
+    assert.equal((await call(api, 'GET', url, { role: 'readonly', canWrite: false })).status, 403, `${url} needs the admin token`);
+  }
+  assert.equal((await call(api, 'GET', '/api/live-recordings/../../secrets', { role: 'admin', canWrite: true })).status, 404);
+  assert.equal((await call(api, 'GET', '/api/live-recordings/rec-20260101-000000-abcdef/file?name=../../secrets/sessions/x.json', { role: 'admin', canWrite: true })).status, 404, 'only files inside a recording');
+});

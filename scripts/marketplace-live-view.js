@@ -566,7 +566,7 @@ function createLiveViewApi(options = {}, env = process.env) {
   // returns true when it handled the request
   async function handle(request, response, requestUrl, access, helpers) {
     const { pathname } = requestUrl;
-    if (!pathname.startsWith('/api/live-browsers')) return false;
+    if (!/^\/api\/live-(browsers|recordings|sessions)(\/|$)/.test(pathname)) return false;
     const { writeJson, writeAuthError } = helpers;
     if (!access.role) { writeAuthError(response, access); return true; }
     if (!enabled) {

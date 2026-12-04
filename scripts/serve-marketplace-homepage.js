@@ -5853,7 +5853,7 @@ function createServer(options) {
       return;
     }
 
-    if (requestUrl.pathname.startsWith('/api/live-browsers')
+    if (/^\/api\/live-(browsers|recordings|sessions)(\/|$)/.test(requestUrl.pathname)
       && await liveView.handle(request, response, requestUrl, access, { writeJson, writeAuthError })) {
       return;
     }
