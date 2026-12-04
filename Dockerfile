@@ -5,6 +5,9 @@ ENV NODE_ENV=production
 
 COPY package*.json ./
 RUN npm ci
+# Workers prefer the installed Google Chrome (see scripts/marketplace-browser-boot.js).
+# Google ships no Linux arm64 build; there they fall back to Playwright's Chromium.
+RUN if [ "$(dpkg --print-architecture)" = "amd64" ]; then npx playwright install chrome; fi
 
 COPY . .
 

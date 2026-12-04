@@ -1,8 +1,7 @@
 const path = require('path');
 const readline = require('readline');
-const { chromium } = require('playwright');
+const { launchWorkerBrowser } = require('./marketplace-browser-boot');
 const {
-  buildChromiumLaunchOptions,
   createLogger,
   ensureDir,
 } = require('./marketplace-utils');
@@ -377,10 +376,9 @@ async function runOnboarding(options) {
   const credentials = readCredentials(options.credentialsPath, options.credentialsProfile);
   log(`headless_onboarding_start user_data_dir=${resolvedUserDataDir} credentials_email=${credentials.email || ''} credentials_profile=${credentials.credentialsProfile || ''}`);
 
-  const context = await chromium.launchPersistentContext(resolvedUserDataDir, buildChromiumLaunchOptions({
-    headless: true,
-    viewport: { width: 1440, height: 1200 },
-  }));
+  // always headless: this flow exists for machines without a screen
+  const browser = await launchWorkerBrowser({ userDataDir: resolvedUserDataDir, browserMode: 'headless' });
+  const { context } = browser;
 
   let page = await currentFacebookPage(context);
   let lastSignature = '';
@@ -453,7 +451,7 @@ async function runOnboarding(options) {
 
     throw new Error('Timed out waiting for a logged-in Facebook session');
   } finally {
-    await context.close().catch(() => {});
+    await browser.close();
   }
 }
 

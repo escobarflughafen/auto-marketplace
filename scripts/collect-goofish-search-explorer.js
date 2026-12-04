@@ -1,10 +1,12 @@
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('playwright');
 const {
-  buildChromiumLaunchOptions,
-  normalizeBrowserMode,
-  startManagedBrowserDisplay,
+  applyBrowserBootArg,
+  finalizeBrowserBootOptions,
+  isBrowserBootArg,
+  launchWorkerBrowser,
+} = require('./marketplace-browser-boot');
+const {
   createLogger,
   ensureDir,
   cleanText,
@@ -286,32 +288,11 @@ function parseArgs(argv) {
         options.workerScreenshotQuality = parseIntegerFlag(readFlagValue(argv, index, arg), arg, 1);
         index += 1;
         break;
-      case '--browser-mode':
-        options.browserMode = normalizeBrowserMode(readFlagValue(argv, index, arg), options.browserMode);
-        options.headless = options.browserMode === 'headless';
-        index += 1;
-        break;
-      case '--xvfb-screen':
-        options.xvfbScreen = readFlagValue(argv, index, arg);
-        index += 1;
-        break;
-      case '--gui':
-        options.browserMode = 'gui';
-        options.headless = false;
-        break;
-      case '--xvfb':
-        options.browserMode = 'xvfb';
-        options.headless = false;
-        break;
-      case '--headed':
-        options.browserMode = 'headed';
-        options.headless = false;
-        break;
-      case '--headless':
-        options.browserMode = 'headless';
-        options.headless = true;
-        break;
       default:
+        if (isBrowserBootArg(arg)) {
+          index += applyBrowserBootArg(options, argv, index) - 1;
+          break;
+        }
         if (!arg.startsWith('--') && !options.query) {
           options.query = arg;
           options.queryInputs.push(options.query);
@@ -346,8 +327,7 @@ function parseArgs(argv) {
   if (options.refreshJitterMax < options.refreshJitterMin) {
     throw new Error('Expected --refresh-jitter-max to be >= --refresh-jitter-min');
   }
-  options.browserMode = normalizeBrowserMode(options.browserMode, options.headless === false ? 'headed' : 'headless');
-  options.headless = options.browserMode === 'headless';
+  finalizeBrowserBootOptions(options);
   normalizeWorkerScreenshotOptions(options);
   return options;
 }
@@ -1126,34 +1106,23 @@ async function main() {
       seedQueries: options.seedQueries,
     },
   });
-  let browserDisplay = {
-    browserMode: options.browserMode,
-    headless: options.headless,
-    display: process.env.DISPLAY || '',
-    useManagedXvfb: false,
-    stop: async () => {},
-  };
   appendCollectorWorkflowEvent(db, options, 'browser_context_launch_started', {
     status: 'starting',
     payload: { userDataDir: resolvedUserDataDir, headless: options.headless, browserMode: options.browserMode },
   });
 
-  browserDisplay = await startManagedBrowserDisplay({
+  const browser = await launchWorkerBrowser({
+    userDataDir: resolvedUserDataDir,
     browserMode: options.browserMode,
     headless: options.headless,
     xvfbScreen: options.xvfbScreen,
-  });
-  if (browserDisplay.useManagedXvfb) {
-    await appendLog(options.logFile, `goofish_browser_xvfb_started display=${browserDisplay.display} screen=${browserDisplay.xvfbScreen}`);
-  }
-  const context = await chromium.launchPersistentContext(resolvedUserDataDir, buildChromiumLaunchOptions({
-    headless: browserDisplay.headless,
     locale: 'zh-CN',
-    viewport: { width: 1440, height: 1200 },
-  }));
+    log: (message) => appendLog(options.logFile, message),
+  });
+  const { context } = browser;
   appendCollectorWorkflowEvent(db, options, 'browser_context_ready', {
     status: 'running',
-    payload: { userDataDir: resolvedUserDataDir, headless: browserDisplay.headless, browserMode: browserDisplay.browserMode, display: browserDisplay.display, managedXvfb: browserDisplay.useManagedXvfb },
+    payload: browser.describe(),
   });
   appendCollectorWorkflowEvent(db, options, 'session_ready', {
     status: 'ready',
@@ -1236,8 +1205,7 @@ async function main() {
       status: 'closing',
       payload: { reason: lifecycle.shutdownRequested ? 'shutdown' : 'complete' },
     });
-    await context.close().catch(() => {});
-    await browserDisplay.stop().catch(() => {});
+    await browser.close();
     appendCollectorWorkflowEvent(db, options, 'browser_context_closed', {
       status: 'closed',
       payload: { reason: lifecycle.shutdownRequested ? 'shutdown' : 'complete' },

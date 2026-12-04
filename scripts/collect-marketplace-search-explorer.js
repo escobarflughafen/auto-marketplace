@@ -1,8 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('playwright');
+const { applyBrowserBootArg, isBrowserBootArg, launchWorkerBrowser } = require('./marketplace-browser-boot');
 const {
-  buildChromiumLaunchOptions,
   getKnownMarketplaceAreaFromLocation,
   createLogger,
   ensureDir,
@@ -410,12 +409,6 @@ function parseArgs(argv) {
         options.workerScreenshotQuality = parseIntegerFlag(readFlagValue(argv, index, arg), arg, 1);
         index += 1;
         break;
-      case '--headed':
-        options.headless = false;
-        break;
-      case '--headless':
-        options.headless = true;
-        break;
       case '--reseed-round-min':
         options.reseedRoundMin = parseIntegerFlag(readFlagValue(argv, index, arg), arg, 1);
         index += 1;
@@ -440,6 +433,10 @@ function parseArgs(argv) {
         options.includeSeedInBag = false;
         break;
       default:
+        if (isBrowserBootArg(arg)) {
+          index += applyBrowserBootArg(options, argv, index) - 1;
+          break;
+        }
         if (!arg.startsWith('--') && !options.query) {
           options.query = arg;
           options.queryInputs.push(options.query);
@@ -1238,16 +1235,17 @@ async function main() {
       headless: options.headless,
     },
   });
-  const context = await chromium.launchPersistentContext(resolvedUserDataDir, buildChromiumLaunchOptions({
+  const browser = await launchWorkerBrowser({
+    userDataDir: resolvedUserDataDir,
+    browserMode: options.browserMode,
     headless: options.headless,
-    viewport: { width: 1440, height: 1200 },
-  }));
+    xvfbScreen: options.xvfbScreen,
+    log: (message) => appendLog(options.logFile, message),
+  });
+  const { context } = browser;
   appendCollectorWorkflowEvent(db, options, 'browser_context_ready', {
     status: 'running',
-    payload: {
-      userDataDir: resolvedUserDataDir,
-      headless: options.headless,
-    },
+    payload: browser.describe(),
   });
 
   const lifecycle = {
@@ -1373,7 +1371,7 @@ async function main() {
         reason: 'worker_exit',
       },
     });
-    await context.close().catch(() => {});
+    await browser.close();
     appendCollectorWorkflowEvent(db, options, 'browser_context_closed', {
       status: 'stopped',
       payload: {

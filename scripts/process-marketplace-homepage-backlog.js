@@ -1,8 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('playwright');
+const { applyBrowserBootArg, isBrowserBootArg, launchWorkerBrowser } = require('./marketplace-browser-boot');
 const {
-  buildChromiumLaunchOptions,
   createLogger,
   ensureDir,
   safeGoto,
@@ -337,13 +336,11 @@ function parseArgs(argv) {
       case '--skip-inactive':
         options.resolveInactive = false;
         break;
-      case '--headed':
-        options.headless = false;
-        break;
-      case '--headless':
-        options.headless = true;
-        break;
       default:
+        if (isBrowserBootArg(arg)) {
+          index += applyBrowserBootArg(options, argv, index) - 1;
+          break;
+        }
         throw new Error(`Unknown argument: ${arg}`);
     }
   }
@@ -1109,6 +1106,7 @@ async function main() {
     wakeShutdown: null,
   };
   const uninstallShutdownHandlers = installShutdownHandlers(db, options, lifecycle);
+  let browser = null;
   let context = null;
   let stopScreenshotMonitor = () => {};
   try {
@@ -1135,17 +1133,18 @@ async function main() {
         headless: options.headless,
       },
     });
-    context = await chromium.launchPersistentContext(resolvedUserDataDir, buildChromiumLaunchOptions({
+    browser = await launchWorkerBrowser({
+      userDataDir: resolvedUserDataDir,
+      browserMode: options.browserMode,
       headless: options.headless,
-      viewport: { width: 1440, height: 1200 },
-    }));
+      xvfbScreen: options.xvfbScreen,
+      log: (message) => appendLog(options.logFile, message),
+    });
+    context = browser.context;
     lifecycle.context = context;
     appendWorkflowLifecycleEvent(db, options, 'browser_context_ready', {
       status: 'running',
-      content: {
-        userDataDir: resolvedUserDataDir,
-        headless: options.headless,
-      },
+      content: browser.describe(),
     });
 
     let page = await ensureFacebookMarketplaceLogin(context, {
@@ -1281,11 +1280,11 @@ async function main() {
   } finally {
     uninstallShutdownHandlers();
     stopScreenshotMonitor();
-    if (context) {
+    if (browser) {
       appendWorkflowLifecycleEvent(db, options, 'browser_context_closing', {
         status: 'stopping',
       });
-      await context.close().catch(() => {});
+      await browser.close();
       appendWorkflowLifecycleEvent(db, options, 'browser_context_closed', {
         status: 'stopped',
       });
