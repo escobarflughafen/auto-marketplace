@@ -92,7 +92,7 @@
 
   function startStream() {
     const key = `${state.browserId}/${state.targetId}`;
-    if (!state.targetId || key === state.streamKey) return;
+    if (state.hiddenByHost || !state.targetId || key === state.streamKey) return;
     state.streamKey = key;
     showMsg('Connecting…');
     const img = $('screen');
@@ -444,9 +444,9 @@
     if (event.origin !== location.origin || !event.data || typeof event.data !== 'object') return;
     if (event.data.type === 'marketplace-live-visibility') {
       if (!event.data.visible) {
-        if (state.control) await setControl(false);
-        state.hiddenByHost = true;
+        state.hiddenByHost = true;               // first, so nothing below can reopen the stream
         stopStream();
+        if (state.control) await setControl(false);
       } else {
         state.hiddenByHost = false;
         refresh();
