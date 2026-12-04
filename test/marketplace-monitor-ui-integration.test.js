@@ -22,7 +22,7 @@ test('worker config query mode submits mutually exclusive search explorer args',
   const page = await browser.newPage();
 
   try {
-    await page.goto(`${baseUrl}/?token=test-token#/workers`);
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
     await page.locator('#workerControlTypeSelect').waitFor({ timeout: 10_000 });
     await page.selectOption('#workerExecutionTargetSelect', 'local');
 
@@ -112,7 +112,7 @@ test('worker config can assign a normal workflow to a healthy remote endpoint', 
   const page = await browser.newPage();
 
   try {
-    await page.goto(`${baseUrl}/?token=test-token#/workers`);
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
     await page.locator('#workerControlWorkflowSelect').waitFor({ timeout: 10_000 });
     await page.getByText('Task Overview', { exact: true }).waitFor({ timeout: 5_000 });
     await page.getByText('Task setup', { exact: true }).waitFor({ timeout: 5_000 });
@@ -156,7 +156,7 @@ test('resolver mode can assign work to a healthy remote endpoint', async () => {
   const page = await browser.newPage();
 
   try {
-    await page.goto(`${baseUrl}/?token=test-token#/workers`);
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
     await page.locator('#workerControlWorkflowSelect').waitFor({ timeout: 10_000 });
     await page.selectOption('#workerControlTypeSelect', 'resolver');
     await page.locator('#workerExecutionTargetSelect').waitFor({ timeout: 5_000 });
@@ -184,7 +184,7 @@ test('homepage collector submits per-keyword target settings', async () => {
   const page = await browser.newPage();
 
   try {
-    await page.goto(`${baseUrl}/?token=test-token#/workers`);
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
     await page.locator('#workerControlWorkflowSelect').waitFor({ timeout: 10_000 });
     await page.selectOption('#workerControlWorkflowSelect', 'home-collect');
     await page.selectOption('#workerExecutionTargetSelect', 'local');
@@ -275,3 +275,29 @@ async function expectTextIncludes(page, selector, expected) {
   const text = await page.locator(selector).innerText();
   assert.match(text, new RegExp(expected));
 }
+
+
+test('Tasks and Workers separate task setup from worker lifecycle controls', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.locator('#workerControlWorkflowSelect').waitFor();
+    assert.equal(await page.locator('#workerFleet').isVisible(), false);
+
+    await page.getByRole('button', { name: 'Workers', exact: true }).click();
+    await page.getByText('Remote Worker Health', { exact: true }).waitFor();
+    assert.equal(await page.locator('#workerControl').isVisible(), false);
+    assert.match(page.url(), /#\/workers$/);
+
+    await page.getByRole('button', { name: 'Tasks', exact: true }).click();
+    await page.locator('#workerControlWorkflowSelect').waitFor();
+    assert.equal(await page.locator('#workerFleet').isVisible(), false);
+    assert.match(page.url(), /#\/tasks$/);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});

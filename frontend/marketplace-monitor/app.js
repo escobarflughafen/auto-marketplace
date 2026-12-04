@@ -32,7 +32,8 @@ const ROUTES = {
   '/history': { panel: 'historyPanel', historyView: 'purchaseHistoryView' },
   '/history/recommendations': { panel: 'historyPanel', historyView: 'recommendationsView' },
   '/review': { panel: 'reviewPanel' },
-  '/workers': { panel: 'opsPanel' },
+  '/tasks': { panel: 'opsPanel' },
+  '/workers': { panel: 'workersPanel' },
   '/settings': { panel: 'settingsPanel' },
   '/live': { panel: 'livePanel' },
 };
@@ -2955,7 +2956,7 @@ function isPanelActive(panelId) {
 
 function workflowsPollDelayMs() {
   if (document.hidden) return WORKFLOW_HIDDEN_POLL_MS;
-  return isPanelActive('opsPanel') ? WORKFLOW_ACTIVE_POLL_MS : WORKFLOW_IDLE_POLL_MS;
+  return isPanelActive('opsPanel') || isPanelActive('workersPanel') ? WORKFLOW_ACTIVE_POLL_MS : WORKFLOW_IDLE_POLL_MS;
 }
 
 function summaryPollDelayMs() {
@@ -4521,11 +4522,14 @@ function renderWorkerControl() {
     + '</div>'
     + '</td></tr>'
     + `<tr><th>Command</th><td><textarea id="workerControlArgsPreview" readonly>${html(els.workflowArgsPreview.value)}</textarea></td></tr>`
+    + (remoteExecution && !(remoteProvisioningWorkflow && !remoteAssignableWorkflow)
+      ? '<tr><th>Schedule</th><td>Run once on assignment</td></tr>'
+      : '')
     + (executionTargetChoice
       ? `<tr><th><label for="workerExecutionTargetSelect">Execution</label></th><td><select id="workerExecutionTargetSelect">${executionTargetOptions}</select></td></tr>`
       : '')
     + (remoteExecution
-      ? `<tr><th><label for="remoteWorkerAssignmentSelect">Remote target</label></th><td><select id="remoteWorkerAssignmentSelect">${remoteWorkerAssignmentOptions()}</select></td></tr>`
+      ? `<tr><th><label for="remoteWorkerAssignmentSelect">Worker assignment</label></th><td><select id="remoteWorkerAssignmentSelect">${remoteWorkerAssignmentOptions()}</select></td></tr>`
       : '')
     + '<tr><th>Actions</th><td><div class="worker-control-actions">'
     + (remoteProvisioningWorkflow && !remoteAssignableWorkflow
@@ -4959,7 +4963,7 @@ function renderRemoteWorkerHealthTable(rows) {
     });
     store.remoteWorkerTable.on('rowClick', (_event, row) => {
       store.selectedRemoteWorkerSessionId = row.getData().sessionId;
-      renderProcesses({ preserveScroll: true });
+      renderWorkerFleet();
     });
   } else {
     store.remoteWorkerTable.setColumns(columns);
@@ -5225,40 +5229,12 @@ function renderWorkerOverviewTable(rows) {
   }
 }
 
-function renderProcesses(options = {}) {
-  const scrollState = options.preserveScroll ? captureProcessScrollState() : null;
-  if (!store.workflowsLoaded) {
-    store.workerOverviewTable?.destroy?.();
-    store.workerOverviewTable = null;
-    store.remoteWorkerTable?.destroy?.();
-    store.remoteWorkerTable = null;
-    renderProcessListSkeleton();
-    restoreProcessScrollState(scrollState);
-    return;
-  }
-  if (store.selectedProcessId && !store.processes.some((proc) => proc.id === store.selectedProcessId)) {
-    clearWorkerDetailState();
-  }
-  const rows = workerOverviewRows();
-  const remoteRows = remoteWorkerRows();
-  const selectedProcess = store.selectedProcessId
-    ? (store.workerDetailProcess || activeProcess())
-    : null;
-  document.body.classList.toggle('worker-inspector-open', Boolean(selectedProcess));
-  store.workerOverviewTable?.destroy?.();
-  store.workerOverviewTable = null;
-  els.processList.innerHTML = renderRemoteWorkerHealthCard()
-    + '<div class="card">'
-    + '<div class="process-header"><div><div class="label">Task Overview</div><div class="process-meta">Task runs and recent workflow activity.</div></div></div>'
-    + (store.processes.length
-      ? '<div class="tablewrap worker-table-wrap" tabindex="0"><div id="workerOverviewTable" class="utility-table worker-overview-tabulator"></div></div>'
-      : '<div class="empty-state">Task runs appear here after they start. Remote worker OS services are managed outside this web UI.</div>')
-    + '</div>'
-    + (selectedProcess ? renderWorkerDetail(selectedProcess) : '');
-  renderRemoteWorkerHealthTable(remoteRows);
-  if (store.processes.length) {
-    renderWorkerOverviewTable(rows);
-  }
+function renderWorkerFleet() {
+  const fleet = document.getElementById('workerFleet');
+  store.remoteWorkerTable?.destroy?.();
+  store.remoteWorkerTable = null;
+  fleet.innerHTML = renderRemoteWorkerHealthCard();
+  renderRemoteWorkerHealthTable(remoteWorkerRows());
   document.getElementById('remoteWorkerRefreshButton')?.addEventListener('click', async () => {
     await loadWorkflows({ light: true, force: true });
   });
@@ -5277,6 +5253,39 @@ function renderProcesses(options = {}) {
         button.disabled = false;
       }
     });
+  }
+}
+
+function renderProcesses(options = {}) {
+  const scrollState = options.preserveScroll ? captureProcessScrollState() : null;
+  if (!store.workflowsLoaded) {
+    store.workerOverviewTable?.destroy?.();
+    store.workerOverviewTable = null;
+    store.remoteWorkerTable?.destroy?.();
+    store.remoteWorkerTable = null;
+    renderProcessListSkeleton();
+    restoreProcessScrollState(scrollState);
+    return;
+  }
+  if (store.selectedProcessId && !store.processes.some((proc) => proc.id === store.selectedProcessId)) {
+    clearWorkerDetailState();
+  }
+  const rows = workerOverviewRows();
+  const selectedProcess = store.selectedProcessId
+    ? (store.workerDetailProcess || activeProcess())
+    : null;
+  document.body.classList.toggle('worker-inspector-open', Boolean(selectedProcess));
+  store.workerOverviewTable?.destroy?.();
+  store.workerOverviewTable = null;
+  els.processList.innerHTML = '<div class="card">'
+    + '<div class="process-header"><div><div class="label">Task Overview</div><div class="process-meta">Task runs and recent workflow activity.</div></div></div>'
+    + (store.processes.length
+      ? '<div class="tablewrap worker-table-wrap" tabindex="0"><div id="workerOverviewTable" class="utility-table worker-overview-tabulator"></div></div>'
+      : '<div class="empty-state">Task runs appear here after they start.</div>')
+    + '</div>'
+    + (selectedProcess ? renderWorkerDetail(selectedProcess) : '');
+  if (store.processes.length) {
+    renderWorkerOverviewTable(rows);
   }
   for (const button of document.querySelectorAll('.worker-detail-close-button')) {
     button.addEventListener('click', () => {
@@ -5996,7 +6005,7 @@ async function loadWorkflows(options = {}) {
   const payload = await fetchJson(configOnly
     ? '/api/workflows/config'
     : light
-      ? `/api/workflows?reconcile=0&stats=1&config=0${isPanelActive('opsPanel') ? '' : '&remoteWorkers=0'}`
+      ? `/api/workflows?reconcile=0&stats=1&config=0${(isPanelActive('opsPanel') || isPanelActive('workersPanel')) ? '' : '&remoteWorkers=0'}`
       : '/api/workflows?reconcile=1');
   if (requestSeq !== store.workflowRequestSeq) return;
   const hasWorkflowPayload = Array.isArray(payload.workflows);
@@ -6039,6 +6048,9 @@ async function loadWorkflows(options = {}) {
   const shouldRenderWorkerPanel = !background || isPanelActive('opsPanel');
   if (shouldRenderWorkerPanel && (!background || (!store.selectedProcessId && (processDefinitionsChanged || remoteWorkersChanged)))) {
     renderProcesses({ preserveScroll: background });
+  }
+  if (isPanelActive('workersPanel') && (!background || remoteWorkersChanged || !document.getElementById('workerFleet').hasChildNodes())) {
+    renderWorkerFleet();
   }
   if (shouldRenderWorkerPanel && assignableRemoteWorkersChanged && hasExecutionTargetChoice(selectedWorkflow())) {
     renderWorkerControl();
@@ -6188,7 +6200,7 @@ function normalizeRoute(value = window.location.hash) {
   const raw = String(value || '').replace(/^#/, '').trim();
   const pathOnly = raw.split('?')[0].replace(/\/+$/, '') || DEFAULT_ROUTE;
   if (pathOnly === '/backlog') return '/listings/backlog';
-  if (pathOnly === '/ops') return '/workers';
+  if (pathOnly === '/ops') return '/tasks';
   return ROUTES[pathOnly] ? pathOnly : DEFAULT_ROUTE;
 }
 
@@ -6291,6 +6303,10 @@ async function runRouteLoader(routePath) {
     loadWorkflows({ light: true, background: true }).catch((error) => {
       console.warn('Initial worker status load failed:', error.message || error);
     });
+    scheduleWorkflowSync(WORKFLOW_ACTIVE_POLL_MS);
+  } else if (route.panel === 'workersPanel') {
+    renderWorkerFleet();
+    await loadWorkflows({ light: true });
     scheduleWorkflowSync(WORKFLOW_ACTIVE_POLL_MS);
   } else if (route.panel === 'settingsPanel') {
     await loadCredentials({ render: false });
@@ -6636,7 +6652,7 @@ if (hasApiToken()) {
   }
   await runRouteLoader(initialRoute);
   scheduleSummarySync();
-  if (initialRoute !== '/workers') {
+  if (initialRoute !== '/workers' && initialRoute !== '/tasks') {
     scheduleWorkflowSync();
   }
 } else {

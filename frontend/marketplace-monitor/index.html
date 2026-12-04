@@ -88,7 +88,8 @@
         <button type="button" class="tab active" data-panel="listingsPanel">Listings</button>
         <button type="button" class="tab" data-panel="historyPanel">Trade & Match</button>
         <button type="button" class="tab" data-panel="reviewPanel">Review</button>
-        <button type="button" class="tab" data-panel="opsPanel">Workers</button>
+        <button type="button" class="tab" data-panel="opsPanel">Tasks</button>
+        <button type="button" class="tab" data-panel="workersPanel">Workers</button>
         <button type="button" class="tab" data-panel="settingsPanel">Settings</button>
         <button type="button" class="tab" data-panel="livePanel" title="Watch and control a running worker browser">Live browser</button>
       </nav>
@@ -395,6 +396,10 @@
       </div>
       </section>
 
+      <section class="panel" id="workersPanel">
+        <div id="workerFleet" class="process-list"></div>
+      </section>
+
       <section class="panel" id="settingsPanel">
         <div id="settingsContent" class="settings-content"></div>
       </section>
@@ -678,6 +683,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=live-open-20261204"></script>
+  <script type="module" src="/app/app.js?v=tasks-workers-20261204"></script>
 </body>
 </html>
