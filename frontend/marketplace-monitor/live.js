@@ -62,6 +62,8 @@
       $('openForm').hidden = !data.canControl;
       $('closeBrowserBtn').hidden = true;
       renderKind(null);
+      renderRecording(null);
+      $('authChip').textContent = 'Facebook: –'; state.authFor = '';
       renderStatus();
       return;
     }
@@ -78,6 +80,8 @@
     if (page && document.activeElement !== $('urlBox')) $('urlBox').value = page.url;
     $('closeBrowserBtn').hidden = !(browser.operator && state.canControl);
     renderKind(page);
+    renderRecording(browser);
+    if (state.authFor !== browser.id) { state.authFor = browser.id; loadAuth(); }
     autoCollect(page);
     startStream();
     renderStatus();
@@ -203,6 +207,100 @@
     if (page.url !== state.lastCollectedUrl && Date.now() - state.settleSince >= 2500) collect('auto');
   }
   $('autoCollect').addEventListener('change', () => { state.lastCollectedUrl = $('autoCollect').checked ? '' : state.lastCollectedUrl; });
+
+  // ---------------- recording mode
+  const fmtDur = (ms) => { const s2 = Math.floor(ms / 1000); return `${String(Math.floor(s2 / 60)).padStart(2, '0')}:${String(s2 % 60).padStart(2, '0')}`; };
+  function renderRecording(browser) {
+    const rec = browser?.recording;
+    const can = Boolean(browser && state.canControl);
+    $('recBtn').disabled = !can;
+    $('recBtn').textContent = rec ? '■ Stop recording' : '● Start recording';
+    $('recBtn').classList.toggle('danger', Boolean(rec));
+    $('recSnapBtn').hidden = !rec;
+    $('recLabel').disabled = Boolean(rec) || !can;
+    $('recChip').className = `status ${rec ? 'rec' : ''}`;
+    $('recChip').textContent = rec ? `● REC ${fmtDur(Date.now() - Date.parse(rec.startedAt))} · ${rec.pages} pages · ${rec.events} events` : 'not recording';
+    for (const id of ['sessionName', 'sessionSave', 'sessionSel', 'sessionRestore', 'sessionDelete']) $(id).disabled = !can;
+  }
+  $('recBtn').addEventListener('click', async () => {
+    const { browser } = current();
+    if (!browser) return;
+    try {
+      await api(`/api/live-browsers/${encodeURIComponent(state.browserId)}/record?target=${encodeURIComponent(state.targetId)}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(browser.recording ? { action: 'stop' } : { action: 'start', label: $('recLabel').value.trim() }),
+      });
+      if (browser.recording) $('recLabel').value = '';
+      $('recHint').textContent = browser.recording ? 'Recording saved — see the list below.' : 'Recording. Every page and every click/key is being kept.';
+    } catch (error) { $('recHint').textContent = `Recording: ${error.message}`; }
+    await refresh(); loadRecordings();
+  });
+  $('recSnapBtn').addEventListener('click', () => api(`/api/live-browsers/${encodeURIComponent(state.browserId)}/record?target=${encodeURIComponent(state.targetId)}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'snapshot' }) }).then(refresh).catch(() => {}));
+  setInterval(() => renderRecording(current().browser), 1000);   // keep the REC clock moving
+
+  async function loadRecordings() {
+    if (!state.canControl) { $('recList').innerHTML = '<tr><td colspan="6">Recordings need the admin token.</td></tr>'; return; }
+    let data;
+    try { data = await api('/api/live-recordings'); } catch { return; }
+    const body = $('recList'); body.textContent = '';
+    if (!data.recordings.length) { body.innerHTML = '<tr><td colspan="6">No recordings yet.</td></tr>'; return; }
+    for (const r of data.recordings.slice(0, 20)) {
+      const tr = document.createElement('tr');
+      const cells = [new Date(r.startedAt).toLocaleString([], { hour12: false }), r.label || '(no label)', r.pages.length, r.events,
+        r.authChanges?.length ? r.authChanges.map((a) => (a.facebookLoggedIn ? 'signed in' : 'signed out')).join(' → ') : '–'];
+      for (const value of cells) { const td = document.createElement('td'); td.textContent = value; tr.append(td); }
+      const td = document.createElement('td'); const a = document.createElement('a');
+      a.href = withToken(`/app/recording.html?id=${encodeURIComponent(r.id)}`); a.textContent = r.recording ? 'recording… view' : 'View';
+      td.append(a); tr.append(td); body.append(tr);
+    }
+  }
+
+  // ---------------- session saver
+  async function loadSessions() {
+    if (!state.canControl) return;
+    try {
+      const data = await api('/api/live-sessions');
+      const keep = $('sessionSel').value;
+      $('sessionSel').textContent = '';
+      if (!data.sessions.length) { const o = document.createElement('option'); o.value = ''; o.textContent = 'no saved sessions'; $('sessionSel').append(o); }
+      for (const x of data.sessions) {
+        const o = document.createElement('option'); o.value = x.name;
+        o.textContent = `${x.name} · ${x.facebookLoggedIn ? 'signed in' : 'signed out'} · ${new Date(x.savedAt).toLocaleDateString()}`;
+        $('sessionSel').append(o);
+      }
+      if ([...$('sessionSel').options].some((o) => o.value === keep)) $('sessionSel').value = keep;
+    } catch {}
+  }
+  async function loadAuth() {
+    const { browser } = current();
+    if (!browser || !state.canControl) { $('authChip').textContent = 'Facebook: –'; return; }
+    try {
+      const st = await api(`/api/live-browsers/${encodeURIComponent(state.browserId)}/session`);
+      $('authChip').textContent = st.facebookLoggedIn ? 'Facebook: signed in' : 'Facebook: signed out';
+      $('authChip').className = `status ${st.facebookLoggedIn ? 'done' : 'pending'}`;
+    } catch { $('authChip').textContent = 'Facebook: ?'; }
+  }
+  const sessionCall = async (action, name) => api(`/api/live-browsers/${encodeURIComponent(state.browserId)}/session`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, name }) });
+  $('sessionSave').addEventListener('click', async () => {
+    const name = $('sessionName').value.trim() || `${state.browserId}-${new Date().toISOString().slice(0, 10)}`;
+    try { const m = await sessionCall('save', name); $('recHint').textContent = `Session “${m.name}” saved (${m.facebookLoggedIn ? 'Facebook signed in' : 'Facebook NOT signed in'}, ${m.cookieCount} cookies).`; $('sessionName').value = ''; }
+    catch (error) { $('recHint').textContent = `Save session: ${error.message}`; }
+    loadSessions(); loadAuth();
+  });
+  $('sessionRestore').addEventListener('click', async () => {
+    const name = $('sessionSel').value; if (!name) return;
+    try { const r = await sessionCall('restore', name); $('recHint').textContent = `Session “${r.name}” restored (${r.restoredCookies} cookies${r.skippedExpired ? `, ${r.skippedExpired} expired skipped` : ''}). Reload the page to use it.`; }
+    catch (error) { $('recHint').textContent = `Restore: ${error.message}`; }
+    loadAuth();
+  });
+  $('sessionDelete').addEventListener('click', async () => {
+    const name = $('sessionSel').value; if (!name || !confirm(`Delete saved session “${name}”?`)) return;
+    await api(`/api/live-sessions/${encodeURIComponent(name)}/delete`, { method: 'POST' }).catch(() => {});
+    loadSessions();
+  });
+  setInterval(() => { if (!document.hidden) loadAuth(); }, 20000);
 
   // ---------------- control
   async function send(action) {
@@ -333,7 +431,8 @@
     navigator.sendBeacon(withToken(controlUrl()), new Blob([JSON.stringify({ action: 'release', holder })], { type: 'application/json' }));
   });
 
-  refresh();
+  refresh().then(() => { loadRecordings(); loadSessions(); });
   setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+  setInterval(() => { if (!document.hidden) loadRecordings(); }, 15000);
   setInterval(() => { if (!document.hidden && $('autoCollect').checked) refresh(); }, 1000); // notice new pages sooner
 })();

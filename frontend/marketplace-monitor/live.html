@@ -50,6 +50,15 @@
     .live-collected { flex: 1 1 100%; margin: 0; padding: 0 0 0 18px; font: 12px/1.5 var(--mono); color: var(--muted); }
     .live-collected li.ok { color: var(--ink); }
     .live-collected li.bad { color: var(--bad); }
+    .live-rec input[type="text"] { width: auto; flex: 1 1 200px; background: var(--field-bg); color: var(--ink); }
+    .live-rec #sessionName { flex: 0 1 150px; }
+    .live-rec select { width: auto; flex: 0 1 180px; }
+    .live-sep { flex: 0 0 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
+    .live-rec .status.rec { color: var(--bad); font-weight: 700; }
+    .live-rec-table { width: 100%; border-collapse: collapse; font: 12px var(--mono); }
+    .live-rec-table th, .live-rec-table td { text-align: left; padding: 5px 10px; border-top: 1px solid var(--line-soft); }
+    .live-rec-table th { color: var(--muted); font-weight: 600; background: var(--fill); }
+    .live-recordings a { color: var(--accent); }
     .live-tips { font-size: 13px; }
     @media (max-width: 640px) {
       .live-toolbar label { flex-basis: 100%; }
@@ -130,7 +139,27 @@
         <ol class="live-collected" id="collected" aria-live="polite"></ol>
       </div>
 
+      <div class="live-toolbar live-rec workspace-row" id="recBar">
+        <span class="status" id="recChip">not recording</span>
+        <input type="text" id="recLabel" placeholder="What are you recording? (e.g. log in, search pentax)" aria-label="Recording label" maxlength="120">
+        <button type="button" id="recBtn" title="Keep every page, click and key as a reference for building workers">● Start recording</button>
+        <button type="button" class="secondary" id="recSnapBtn" hidden title="Save this page into the recording now">Snapshot now</button>
+        <span class="live-sep" aria-hidden="true"></span>
+        <span class="status" id="authChip" title="Whether this browser is signed in to Facebook">Facebook: –</span>
+        <input type="text" id="sessionName" placeholder="session name" aria-label="Session name" maxlength="64">
+        <button type="button" class="secondary" id="sessionSave" title="Keep this browser's sign-in (cookies) so it can be put back later">Save session</button>
+        <select id="sessionSel" aria-label="Saved sessions"></select>
+        <button type="button" class="secondary" id="sessionRestore" title="Put the chosen saved sign-in into this browser">Restore</button>
+        <button type="button" class="secondary" id="sessionDelete" title="Delete the chosen saved session">Delete</button>
+        <span class="live-hint" id="recHint">Recordings never keep what you type into password, email/phone or code fields. Saved sessions work like a password and stay on the server.</span>
+      </div>
+
       <div class="results-meta live-meta workspace-row" id="status" aria-live="polite"></div>
+
+      <div class="workspace-row live-recordings">
+        <div class="live-toolbar"><strong>Recordings</strong><span class="live-hint" style="flex:1 1 auto">Each recording keeps every page visited (picture, HTML, text) and every click and key with the element it hit.</span></div>
+        <table class="live-rec-table"><thead><tr><th>Started</th><th>Label</th><th>Pages</th><th>Events</th><th>Sign-in</th><th></th></tr></thead><tbody id="recList"><tr><td colspan="6">–</td></tr></tbody></table>
+      </div>
 
       <p class="tips live-tips workspace-row">
         The picture streams only while this page is open, and only when the page in the browser changes, so watching an idle browser costs almost nothing.

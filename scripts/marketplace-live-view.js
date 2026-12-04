@@ -355,6 +355,15 @@ function createLiveViewApi(options = {}, env = process.env) {
     fs.renameSync(tmp, pauseFile(pauseDir, pid));
   };
   const clearPause = (pid) => { try { fs.rmSync(pauseFile(pauseDir, pid), { force: true }); } catch {} };
+  // ---- recording mode and session saver (marketplace-live-recording.js / -sessions.js)
+  const recorder = require('./marketplace-live-recording').createRecorder({
+    rootDir: path.resolve(options.rootDir || process.cwd()),
+    CdpConnection,
+    classify: (url) => require('./marketplace-manual-capture').classifyMarketplaceUrl(url),
+    log: (line) => log(line),
+  });
+  const sessions = require('./marketplace-live-sessions').createSessionStore({ rootDir: path.resolve(options.rootDir || process.cwd()), log: (line) => log(line) });
+
   // ---- browsers opened by hand (no worker): profile id -> { child, heartbeatFile, startedAt, url }
   const operatorSessions = new Map();
   const rootDir = path.resolve(options.rootDir || process.cwd());
@@ -515,6 +524,7 @@ function createLiveViewApi(options = {}, env = process.env) {
             port,
             browser: version.Browser,
             control: controlState(entry.name),
+            recording: recorder.status(entry.name),
             operator: operatorSessions.has(entry.name) ? { pid: operatorSessions.get(entry.name).child.pid, startedAt: new Date(operatorSessions.get(entry.name).startedAt).toISOString() } : null,
             pages: targets.filter((t) => t.type === 'page').map((t) => ({
               targetId: t.id,
@@ -540,7 +550,7 @@ function createLiveViewApi(options = {}, env = process.env) {
   }
 
   function publicBrowser(b) {
-    return { id: b.id, port: b.port, browser: b.browser, control: b.control, operator: b.operator, pages: b.pages.map(({ webSocketDebuggerUrl, ...rest }) => rest) };
+    return { id: b.id, port: b.port, browser: b.browser, control: b.control, operator: b.operator, recording: b.recording, pages: b.pages.map(({ webSocketDebuggerUrl, ...rest }) => rest) };
   }
 
   async function readJsonBody(request, limit = 16 * 1024) {
@@ -588,6 +598,49 @@ function createLiveViewApi(options = {}, env = process.env) {
       return true;
     }
 
+    // recordings: admin only (they can hold personal pages)
+    if (pathname === '/api/live-recordings' && request.method === 'GET') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      writeJson(response, 200, { recordings: recorder.list() });
+      return true;
+    }
+    const recMatch = pathname.match(/^\/api\/live-recordings\/([^/]+)(\/file)?$/);
+    if (recMatch && request.method === 'GET') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      const id = decodeURIComponent(recMatch[1]);
+      if (!recMatch[2]) {
+        const rec = recorder.read(id);
+        if (!rec) writeJson(response, 404, { error: 'No such recording' }); else writeJson(response, 200, rec);
+        return true;
+      }
+      const file = recorder.filePath(id, String(requestUrl.searchParams.get('name') || ''));
+      if (!file || !fs.existsSync(file)) { writeJson(response, 404, { error: 'No such file' }); return true; }
+      const ext = path.extname(file);
+      const headers = {
+        'content-type': ext === '.jpg' ? 'image/jpeg' : ext === '.html' ? 'text/html; charset=utf-8' : 'application/json; charset=utf-8',
+        'cache-control': 'private, max-age=3600',
+        'x-content-type-options': 'nosniff',
+      };
+      // recorded pages must never run code on the dashboard's origin
+      if (ext === '.html') headers['content-security-policy'] = "sandbox; default-src 'none'; img-src * data:; style-src * 'unsafe-inline'; font-src *";
+      response.writeHead(200, headers);
+      fs.createReadStream(file).pipe(response);
+      return true;
+    }
+    // saved sessions: admin only; values never leave the server
+    if (pathname === '/api/live-sessions' && request.method === 'GET') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      writeJson(response, 200, { sessions: sessions.list() });
+      return true;
+    }
+    const sessionDelete = pathname.match(/^\/api\/live-sessions\/([^/]+)\/delete$/);
+    if (sessionDelete && request.method === 'POST') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      try { writeJson(response, 200, { ok: sessions.remove(decodeURIComponent(sessionDelete[1])) }); }
+      catch (error) { writeJson(response, error.status || 500, { error: error.message }); }
+      return true;
+    }
+
     const closeMatch = pathname.match(/^\/api\/live-browsers\/([^/]+)\/close$/);
     if (closeMatch && request.method === 'POST') {
       if (!access.canWrite) { writeAuthError(response, access); return true; }
@@ -597,7 +650,7 @@ function createLiveViewApi(options = {}, env = process.env) {
       return true;
     }
 
-    const match = pathname.match(/^\/api\/live-browsers\/([^/]+)\/(stream|input|snapshot|control|capture)$/);
+    const match = pathname.match(/^\/api\/live-browsers\/([^/]+)\/(stream|input|snapshot|control|capture|record|session)$/);
     if (!match) { writeJson(response, 404, { error: 'Not found' }); return true; }
     const [, browserId, action] = match;
     const targetId = requestUrl.searchParams.get('target') || '';
@@ -635,6 +688,34 @@ function createLiveViewApi(options = {}, env = process.env) {
       });
       request.socket.setNoDelay(true);
       hub.addViewer(response);
+      return true;
+    }
+
+    if (action === 'record' && request.method === 'POST') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      let body;
+      try { body = await readJsonBody(request); } catch (error) { writeJson(response, 400, { error: error.message }); return true; }
+      try {
+        if (body.action === 'start') writeJson(response, 201, await recorder.start(found.browser, found.page, body.label));
+        else if (body.action === 'stop') {
+          const summary = recorder.stop(found.browser.id, 'stopped_by_operator');
+          if (!summary) writeJson(response, 404, { error: 'This browser is not being recorded' }); else writeJson(response, 200, summary);
+        } else if (body.action === 'snapshot') { await recorder.snapshot(found.browser.id); writeJson(response, 200, { ok: true, recording: recorder.status(found.browser.id) }); }
+        else writeJson(response, 400, { error: 'action must be start, stop or snapshot' });
+      } catch (error) { writeJson(response, error.status || 500, { error: error.message }); }
+      return true;
+    }
+
+    if (action === 'session') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      try {
+        if (request.method === 'GET') { writeJson(response, 200, await sessions.status(found.browser)); return true; }
+        if (request.method !== 'POST') { writeJson(response, 405, { error: 'Method not allowed' }); return true; }
+        const body = await readJsonBody(request);
+        if (body.action === 'save') writeJson(response, 201, await sessions.save(found.browser, body.name));
+        else if (body.action === 'restore') writeJson(response, 200, await sessions.restore(found.browser, body.name));
+        else writeJson(response, 400, { error: 'action must be save or restore' });
+      } catch (error) { writeJson(response, error.status || 500, { error: error.message }); }
       return true;
     }
 
@@ -708,6 +789,8 @@ function createLiveViewApi(options = {}, env = process.env) {
           viewport = { width: v.clientWidth, height: v.clientHeight };
         }
         const commands = inputCommands(body, viewport);
+        const point = commands.map(([, params]) => params).find((params) => Number.isFinite(params?.x));
+        await recorder.beforeInput(found.browser.id, body, point);   // no-op unless recording
         const started = Date.now();
         for (const [method, params] of commands) await cdp.send(method, params);
         writeJson(response, 200, { ok: true, type: body.type, ms: Date.now() - started });
@@ -725,6 +808,7 @@ function createLiveViewApi(options = {}, env = process.env) {
 
   function close() {
     for (const id of [...controls.keys()]) releaseControl(id, 'server_shutdown'); // never leave a worker frozen
+    recorder.stopAll('server_shutdown');
     for (const id of [...operatorSessions.keys()]) closeOperatorBrowser(id);
     clearInterval(heartbeat);
     for (const hub of hubs.values()) hub.shutdown();
