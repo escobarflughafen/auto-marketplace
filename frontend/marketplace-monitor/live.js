@@ -104,7 +104,10 @@
     state.firstFrameTimer = setInterval(() => {
       if (img.naturalWidth > 1) { clearInterval(state.firstFrameTimer); showMsg(''); }
     }, 150);
-    img.onerror = () => { if (state.streamKey === key) { showMsg('The stream stopped. Retrying…'); state.streamKey = ''; } };
+    img.onerror = () => {
+      if (img.src.startsWith('data:')) return;  // the blank placeholder, not the stream
+      if (state.streamKey === key) { showMsg('The stream stopped. Retrying…'); state.streamKey = ''; }
+    };
     img.alt = `Live picture of browser ${state.browserId}`;
     // open the new stream only after the blank picture has taken effect; set in the same
     // tick, Chrome skips the blank and leaves the previous stream running
@@ -114,7 +117,7 @@
 
   // Removing an <img> src does not reliably close a running MJPEG response in Chrome, so
   // point it at a blank picture first: that aborts the stream and the server sees the viewer go.
-  const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+  const BLANK = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'; // valid 1x1 GIF
   function stopStream() { state.streamKey = ''; clearInterval(state.firstFrameTimer); $('screen').src = BLANK; }
 
   function renderStatus() {                 // same .status chips the dashboard uses for worker state
