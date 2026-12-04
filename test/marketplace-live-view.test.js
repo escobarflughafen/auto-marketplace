@@ -237,6 +237,9 @@ test('recordings and saved sessions are reachable, and only with the admin token
     assert.equal(admin.status, 200);
     assert.equal((await call(api, 'GET', url, { role: 'readonly', canWrite: false })).status, 403, `${url} needs the admin token`);
   }
-  assert.equal((await call(api, 'GET', '/api/live-recordings/../../secrets', { role: 'admin', canWrite: true })).status, 404);
+  // "../.." is collapsed by URL parsing before routing, so it never reaches the live view…
+  assert.equal((await call(api, 'GET', '/api/live-recordings/../../secrets', { role: 'admin', canWrite: true })).handled, false);
+  // …and an encoded one is not a valid recording id
+  assert.equal((await call(api, 'GET', '/api/live-recordings/%2E%2E%2F%2E%2E%2Fsecrets', { role: 'admin', canWrite: true })).status, 404);
   assert.equal((await call(api, 'GET', '/api/live-recordings/rec-20260101-000000-abcdef/file?name=../../secrets/sessions/x.json', { role: 'admin', canWrite: true })).status, 404, 'only files inside a recording');
 });
