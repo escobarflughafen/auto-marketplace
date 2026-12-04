@@ -1,0 +1,102 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { openMarketplaceTaskStore } = require('../scripts/marketplace-task-store');
+
+const capability = { workerType: 'collector', strategy: 'goofish_search' };
+function envelope(taskId, query = 'Pentax 67') {
+  return { taskId, taskSource: 'operator', taskType: 'collect_search_results', ...capability, payload: { query } };
+}
+function worker(sessionId) {
+  return { sessionId, capabilities: [capability], leaseMs: 100 };
+}
+function credentials(attempt) {
+  return { taskId: attempt.task.taskId, sessionId: attempt.sessionId, leaseId: attempt.leaseId };
+}
+
+function setup(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marketplace-task-store-'));
+  let now = Date.parse('2026-12-04T12:00:00Z');
+  const stores = new Set();
+  t.after(async () => {
+    for (const store of stores) await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return {
+    advance: (ms) => { now += ms; },
+    async open() {
+      const store = await openMarketplaceTaskStore({ dbPath: path.join(dir, 'tasks.db'), clock: () => now, retryMs: 20 });
+      stores.add(store);
+      return store;
+    },
+    async close(store) { await store.close(); stores.delete(store); },
+  };
+}
+
+test('task submission is idempotent and only one eligible worker can claim it', async (t) => {
+  const fixture = setup(t);
+  const host = await fixture.open();
+  const secondHost = await fixture.open();
+  assert.equal((await host.submit(envelope('task-1'))).status, 'queued');
+  assert.equal((await host.submit(envelope('task-1'))).task.taskId, 'task-1');
+  await assert.rejects(host.submit(envelope('task-1', 'Leica')), { code: 'task_id_conflict' });
+  assert.equal(await host.claim({ ...worker('indexer'), capabilities: [{ workerType: 'indexer', strategy: 'metadata' }] }), null);
+  const attempts = await Promise.all([host.claim(worker('one')), secondHost.claim(worker('two'))]);
+  assert.equal(attempts.filter(Boolean).length, 1);
+  const lease = credentials(attempts.find(Boolean));
+  await assert.rejects(host.finish(lease, {}), { code: 'stale_task_lease' });
+  assert.equal((await host.start(lease)).status, 'running');
+  await host.submit(envelope('task-2'));
+  assert.equal(await host.claim(worker(lease.sessionId)), null);
+  assert.equal((await host.sync(lease)).status, 'syncing');
+  assert.equal((await host.finish(lease, { result: { count: 30 } })).result.count, 30);
+});
+
+test('a restarted host recovers expired work and fences the old attempt', async (t) => {
+  const fixture = setup(t);
+  let host = await fixture.open();
+  await host.submit(envelope('task-retry'), { maxAttempts: 2 });
+  const first = credentials(await host.claim(worker('one')));
+  await host.start(first);
+  fixture.advance(80);
+  await host.renew(first, 100);
+  await fixture.close(host);
+  host = await fixture.open();
+  fixture.advance(30);
+  await host.materializeDue();
+  assert.equal((await host.get('task-retry')).status, 'running');
+  fixture.advance(70);
+  await host.materializeDue();
+  assert.equal(await host.claim(worker('two')), null);
+  fixture.advance(20);
+  const second = await host.claim(worker('two'));
+  assert.equal(second.attempt, 2);
+  await assert.rejects(host.sync(first), { code: 'stale_task_lease' });
+  assert.equal((await host.finish(credentials(second), { error: 'Browser closed', retryable: true })).status, 'failed');
+});
+
+test('repeating work survives a restart and never accumulates overlapping runs', async (t) => {
+  const fixture = setup(t);
+  let host = await fixture.open();
+  await host.createSchedule({ id: 'explore', task: envelope('template'), intervalMs: 1000 });
+  await fixture.close(host);
+  host = await fixture.open();
+  const [first] = await host.materializeDue();
+  assert.equal(first.scheduleId, 'explore');
+  assert.equal(first.status, 'queued');
+  fixture.advance(5000);
+  assert.deepEqual(await host.materializeDue(), []);
+  const lease = credentials(await host.claim(worker('replacement')));
+  await host.start(lease);
+  await host.sync(lease);
+  await host.finish(lease);
+  const [second] = await host.materializeDue();
+  assert.notEqual(first.task.taskId, second.task.taskId);
+  assert.equal(second.task.payload.query, 'Pentax 67');
+  assert.equal((await host.cancel(second.task.taskId)).status, 'cancelled');
+  await host.setScheduleEnabled('explore', false);
+  fixture.advance(5000);
+  assert.deepEqual(await host.materializeDue(), []);
+});

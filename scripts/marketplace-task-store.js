@@ -1,0 +1,327 @@
+const { randomUUID } = require('node:crypto');
+const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
+const { DatabaseSync } = require('node:sqlite');
+const { normalizeTaskEnvelope } = require('./remote-worker-contracts');
+const { runPostgresTransaction } = require('./marketplace-postgres-runtime');
+
+const ACTIVE = "'queued', 'leased', 'running', 'syncing'";
+const LEASED = "'leased', 'running', 'syncing'";
+
+const sqliteTransactions = new Map();
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS marketplace_task_schedules (
+    id TEXT PRIMARY KEY,
+    envelope_json TEXT NOT NULL,
+    interval_ms BIGINT NOT NULL CHECK (interval_ms > 0),
+    next_run_at TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    max_attempts INTEGER NOT NULL CHECK (max_attempts > 0)
+  )`,
+  `CREATE TABLE IF NOT EXISTS marketplace_tasks (
+    id TEXT PRIMARY KEY,
+    envelope_json TEXT NOT NULL,
+    schedule_id TEXT REFERENCES marketplace_task_schedules(id),
+    status TEXT NOT NULL CHECK (status IN (${ACTIVE}, 'succeeded', 'failed', 'cancelled')),
+    worker_type TEXT NOT NULL,
+    strategy TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    ready_at TEXT NOT NULL,
+    max_attempts INTEGER NOT NULL CHECK (max_attempts > 0),
+    attempt INTEGER NOT NULL DEFAULT 0,
+    lease_id TEXT UNIQUE,
+    lease_owner TEXT,
+    lease_expires_at TEXT,
+    result_json TEXT,
+    last_error TEXT
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_schedule
+    ON marketplace_tasks(schedule_id) WHERE status IN (${ACTIVE})`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_owner
+    ON marketplace_tasks(lease_owner) WHERE status IN (${LEASED})`,
+  `CREATE INDEX IF NOT EXISTS marketplace_tasks_dispatch
+    ON marketplace_tasks(worker_type, strategy, ready_at, id) WHERE status = 'queued'`,
+  `CREATE INDEX IF NOT EXISTS marketplace_tasks_expiry
+    ON marketplace_tasks(lease_expires_at) WHERE status IN (${LEASED})`,
+  `CREATE TABLE IF NOT EXISTS marketplace_task_attempts (
+    lease_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES marketplace_tasks(id),
+    attempt INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    outcome TEXT,
+    error TEXT,
+    UNIQUE (task_id, attempt)
+  )`,
+];
+
+function iso(ms) { return new Date(ms).toISOString(); }
+
+function positiveInteger(value, label) {
+  if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${label} must be a positive integer`);
+  return value;
+}
+
+function taskFromRow(row) {
+  if (!row) return null;
+  return {
+    task: JSON.parse(row.envelope_json),
+    scheduleId: row.schedule_id,
+    status: row.status,
+    attempt: row.attempt,
+    maxAttempts: row.max_attempts,
+    readyAt: row.ready_at,
+    leaseId: row.lease_id,
+    sessionId: row.lease_owner,
+    expiresAt: row.lease_expires_at,
+    result: row.result_json == null ? null : JSON.parse(row.result_json),
+    lastError: row.last_error,
+  };
+}
+
+function conflict(message, code) {
+  return Object.assign(new Error(message), { statusCode: 409, code });
+}
+
+// Use an owned SQLite connection. Serial transactions on this connection can
+// await the same SQL helpers as PostgreSQL without interleaving with app writes.
+async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryMs = 30_000 }) {
+  const sqlite = pool ? null : new DatabaseSync(dbPath);
+  const postgres = Boolean(pool);
+  if (sqlite) sqlite.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  const sql = (client) => async (statement, ...params) => {
+    if (sqlite) return sqlite.prepare(statement).all(...params);
+    let index = 0;
+    return (await client.query(statement.replace(/\?/g, () => '$' + ++index), params)).rows;
+  };
+  const queueKey = sqlite && (dbPath === ':memory:' ? sqlite : path.resolve(dbPath));
+  let pending = Promise.resolve();
+  function transaction(work) {
+    if (postgres) return runPostgresTransaction(pool, (client) => work(sql(client)));
+    const result = (sqliteTransactions.get(queueKey) || Promise.resolve()).then(async () => {
+      sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        const value = await work(sql(sqlite));
+        sqlite.exec('COMMIT');
+        return value;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    });
+    pending = result.catch(() => {});
+    const tail = pending;
+    sqliteTransactions.set(queueKey, tail);
+    void tail.then(() => {
+      if (sqliteTransactions.get(queueKey) === tail) sqliteTransactions.delete(queueKey);
+    });
+    return result;
+  }
+
+  try {
+    await transaction(async (query) => {
+      if (postgres) await query("SELECT pg_advisory_xact_lock(hashtext('marketplace_task_schema'))");
+      for (const statement of SCHEMA) await query(statement);
+    });
+  } catch (error) {
+    sqlite?.close();
+    throw error;
+  }
+
+  async function insertTask(query, task, { scheduleId = null, maxAttempts = 3, readyAt }, now) {
+    positiveInteger(maxAttempts, 'maxAttempts');
+    const envelope = JSON.stringify(task);
+    const [inserted] = await query(`
+      INSERT INTO marketplace_tasks (id, envelope_json, schedule_id, status, worker_type,
+        strategy, created_at, ready_at, max_attempts)
+      VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?)
+      ON CONFLICT (id) DO NOTHING RETURNING *
+    `, task.taskId, envelope, scheduleId, task.workerType, task.strategy, now, readyAt || now, maxAttempts);
+    if (inserted) return taskFromRow(inserted);
+    const [previous] = await query('SELECT * FROM marketplace_tasks WHERE id = ?', task.taskId);
+    // A repeated submission can carry a regenerated creation timestamp.
+    const { createdAt: _first, ...previousTask } = JSON.parse(previous.envelope_json);
+    const { createdAt: _second, ...incomingTask } = task;
+    if (previous.schedule_id !== scheduleId || previous.max_attempts !== maxAttempts
+      || !isDeepStrictEqual(previousTask, incomingTask)) {
+      throw conflict('Task ID was already used for different work.', 'task_id_conflict');
+    }
+    return taskFromRow(previous);
+  }
+
+  async function reapExpired(query, nowMs) {
+    const now = iso(nowMs);
+    const rows = await query(`
+      UPDATE marketplace_tasks SET
+        status = CASE WHEN attempt < max_attempts THEN 'queued' ELSE 'failed' END,
+        ready_at = ?, lease_owner = NULL, lease_expires_at = NULL, last_error = 'Lease expired'
+      WHERE status IN (${LEASED}) AND lease_expires_at <= ?
+      RETURNING lease_id
+    `, iso(nowMs + retryMs), now);
+    for (const { lease_id: leaseId } of rows) {
+      await query("UPDATE marketplace_task_attempts SET ended_at = ?, outcome = 'expired', error = 'Lease expired' WHERE lease_id = ?", now, leaseId);
+    }
+  }
+
+  function materializeDue(nowMs = clock()) {
+    const now = iso(nowMs);
+    return transaction(async (query) => {
+      await reapExpired(query, nowMs);
+      const rows = await query(`
+        SELECT * FROM marketplace_task_schedules AS schedule
+        WHERE enabled = 1 AND next_run_at <= ? AND NOT EXISTS (
+          SELECT 1 FROM marketplace_tasks WHERE schedule_id = schedule.id AND status IN (${ACTIVE})
+        )
+        ORDER BY next_run_at, id LIMIT 100
+        ${postgres ? 'FOR UPDATE SKIP LOCKED' : ''}
+      `, now);
+      const tasks = [];
+      for (const row of rows) {
+        const [updated] = await query(`
+          UPDATE marketplace_task_schedules SET next_run_at = ?
+          WHERE id = ? AND enabled = 1 AND next_run_at = ? RETURNING id
+        `, iso(nowMs + Number(row.interval_ms)), row.id, row.next_run_at);
+        if (!updated) continue;
+        const task = { ...JSON.parse(row.envelope_json), taskId: randomUUID(), createdAt: now };
+        tasks.push(await insertTask(query, task, { scheduleId: row.id, maxAttempts: row.max_attempts }, now));
+      }
+      return tasks;
+    });
+  }
+
+  function claim({ sessionId, capabilities, leaseMs = 180_000 }) {
+    if (!sessionId) throw new Error('A worker session is required');
+    positiveInteger(leaseMs, 'leaseMs');
+    if (!Array.isArray(capabilities) || !capabilities.length) return Promise.resolve(null);
+    return transaction(async (query) => {
+      if (postgres) await query("SELECT pg_advisory_xact_lock(hashtext('marketplace_task_session:' || ?))", sessionId);
+      const nowMs = clock();
+      const now = iso(nowMs);
+      await reapExpired(query, nowMs);
+      const [busy] = await query(`SELECT id FROM marketplace_tasks WHERE lease_owner = ? AND status IN (${LEASED})`, sessionId);
+      if (busy) return null;
+      const terms = capabilities.map(() => '(worker_type = ? AND strategy = ?)').join(' OR ');
+      const values = capabilities.flatMap(({ workerType, strategy }) => [workerType, strategy]);
+      const lock = postgres ? 'FOR UPDATE SKIP LOCKED' : '';
+      const [row] = await query(`
+        SELECT id FROM marketplace_tasks WHERE status = 'queued' AND ready_at <= ?
+          AND (${terms}) ORDER BY ready_at, created_at, id LIMIT 1 ${lock}
+      `, now, ...values);
+      if (!row) return null;
+      const leaseId = randomUUID();
+      const [leased] = await query(`
+        UPDATE marketplace_tasks SET status = 'leased', attempt = attempt + 1,
+          lease_id = ?, lease_owner = ?, lease_expires_at = ? WHERE id = ? AND status = 'queued'
+        RETURNING *
+      `, leaseId, sessionId, iso(nowMs + leaseMs), row.id);
+      if (!leased) return null;
+      await query(`
+        INSERT INTO marketplace_task_attempts (task_id, attempt, lease_id, session_id, started_at)
+        VALUES (?, ?, ?, ?, ?)
+      `, row.id, leased.attempt, leaseId, sessionId, now);
+      return taskFromRow(leased);
+    });
+  }
+
+  function withLease({ taskId, sessionId, leaseId }, update) {
+    return transaction(async (query) => {
+      const nowMs = clock();
+      const now = iso(nowMs);
+      const rows = await update(query, nowMs, [
+        taskId, sessionId, leaseId, now,
+      ]);
+      if (!rows[0]) throw conflict('Attempt no longer owns this task or the transition is invalid.', 'stale_task_lease');
+      return taskFromRow(rows[0]);
+    });
+  }
+  const leaseFilter = 'id = ? AND lease_owner = ? AND lease_id = ? AND lease_expires_at > ?';
+
+  return {
+    submit(task, { maxAttempts, readyAt } = {}) {
+      const envelope = normalizeTaskEnvelope(task);
+      if (readyAt != null) readyAt = iso(Date.parse(readyAt));
+      return transaction((query) => insertTask(query, envelope, { maxAttempts, readyAt }, iso(clock())));
+    },
+    get(taskId) {
+      return transaction(async (query) => taskFromRow((await query('SELECT * FROM marketplace_tasks WHERE id = ?', taskId))[0]));
+    },
+    createSchedule({ id, task, intervalMs, maxAttempts = 3, firstRunAt = iso(clock()) }) {
+      if (typeof id !== 'string' || !id.trim()) throw new Error('A schedule ID is required');
+      positiveInteger(intervalMs, 'intervalMs');
+      positiveInteger(maxAttempts, 'maxAttempts');
+      firstRunAt = iso(Date.parse(firstRunAt));
+      const envelope = normalizeTaskEnvelope({ ...task, taskId: id });
+      return transaction(async (query) => {
+        await query(`
+          INSERT INTO marketplace_task_schedules (id, envelope_json, interval_ms, next_run_at, max_attempts)
+          VALUES (?, ?, ?, ?, ?)
+        `, id, JSON.stringify(envelope), intervalMs, firstRunAt, maxAttempts);
+        return { id, intervalMs, nextRunAt: firstRunAt, enabled: true };
+      });
+    },
+    setScheduleEnabled(id, enabled) {
+      return transaction(async (query) => Boolean((await query(
+        'UPDATE marketplace_task_schedules SET enabled = ? WHERE id = ? RETURNING id',
+        enabled ? 1 : 0, id,
+      ))[0]));
+    },
+    materializeDue,
+    claim,
+    start(lease) {
+      return withLease(lease, (query, _now, key) => query(
+        `UPDATE marketplace_tasks SET status = 'running' WHERE ${leaseFilter} AND status = 'leased' RETURNING *`, ...key,
+      ));
+    },
+    sync(lease) {
+      return withLease(lease, (query, _now, key) => query(
+        `UPDATE marketplace_tasks SET status = 'syncing' WHERE ${leaseFilter} AND status = 'running' RETURNING *`, ...key,
+      ));
+    },
+    renew(lease, leaseMs = 180_000) {
+      positiveInteger(leaseMs, 'leaseMs');
+      return withLease(lease, (query, now, key) => query(
+        `UPDATE marketplace_tasks SET lease_expires_at = ?
+         WHERE ${leaseFilter} AND status IN (${LEASED}) RETURNING *`, iso(now + leaseMs), ...key,
+      ));
+    },
+    finish(lease, { result = null, error = null, retryable = false } = {}) {
+      return withLease(lease, async (query, now, key) => {
+        const success = error == null;
+        const rows = await query(`
+          UPDATE marketplace_tasks SET status = CASE
+            WHEN ? = 1 THEN 'succeeded'
+            WHEN ? = 1 AND attempt < max_attempts THEN 'queued' ELSE 'failed' END,
+            ready_at = ?, result_json = ?, last_error = ?, lease_owner = NULL, lease_expires_at = NULL
+          WHERE ${leaseFilter} AND ${success ? "status = 'syncing'" : `status IN (${LEASED})`}
+          RETURNING *
+        `, success ? 1 : 0, retryable ? 1 : 0, iso(now + retryMs), JSON.stringify(result), error, ...key);
+        if (rows[0]) {
+          await query('UPDATE marketplace_task_attempts SET ended_at = ?, outcome = ?, error = ? WHERE lease_id = ?',
+            iso(now), success ? 'succeeded' : 'failed', error, lease.leaseId);
+        }
+        return rows;
+      });
+    },
+    cancel(taskId) {
+      return transaction(async (query) => {
+        const [row] = await query(`
+          UPDATE marketplace_tasks SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL
+          WHERE id = ? AND status IN (${ACTIVE}) RETURNING *
+        `, taskId);
+        if (row?.lease_id) {
+          await query("UPDATE marketplace_task_attempts SET ended_at = ?, outcome = 'cancelled' WHERE lease_id = ? AND ended_at IS NULL",
+            iso(clock()), row.lease_id);
+        }
+        return taskFromRow(row);
+      });
+    },
+    async close() {
+      await pending;
+      sqlite?.close();
+    },
+  };
+}
+
+module.exports = { openMarketplaceTaskStore };
