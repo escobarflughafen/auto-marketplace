@@ -77,7 +77,7 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
 
       if (method === 'GET' && ['/api/tasks', '/api/task-schedules'].includes(pathname)) {
         const store = await getStore();
-        writeJson(response, 200, await store.list());
+        writeJson(response, 200, { ...await store.list(), canWrite: access.canWrite });
       } else if (method === 'POST' && pathname === '/api/tasks') {
         checkWorkflow(body);
         const task = buildTask(requestId(body.id), body);

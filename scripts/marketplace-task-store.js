@@ -249,7 +249,15 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     },
     list() {
       return transaction(async (query) => {
-        const schedules = await query('SELECT * FROM marketplace_task_schedules ORDER BY next_run_at, id LIMIT 100');
+        const schedules = await query(`
+          SELECT schedule.*, latest.id AS latest_id, latest.status AS latest_status
+          FROM marketplace_task_schedules AS schedule
+          LEFT JOIN marketplace_tasks AS latest ON latest.id = (
+            SELECT id FROM marketplace_tasks WHERE schedule_id = schedule.id
+            ORDER BY created_at DESC, id DESC LIMIT 1
+          )
+          ORDER BY next_run_at, schedule.id LIMIT 100
+        `);
         const tasks = await query('SELECT * FROM marketplace_tasks ORDER BY created_at DESC, id LIMIT 100');
         return {
           schedules: schedules.map((row) => ({
@@ -258,6 +266,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
             intervalMs: Number(row.interval_ms),
             nextRunAt: row.next_run_at,
             enabled: row.enabled === 1,
+            latestTask: row.latest_id ? { id: row.latest_id, status: row.latest_status } : null,
           })),
           tasks: tasks.map(taskFromRow),
         };

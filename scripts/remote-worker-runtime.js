@@ -1155,8 +1155,9 @@ class RemoteWorkerRuntime {
   }
 
   async runOnce() {
-    await this.registerSession();
-    await this.sendHeartbeat('starting');
+    const registration = await this.registerSession();
+    await this.sendHeartbeat(this.shutdownRequested ? 'stopping'
+      : this.drainRequested ? 'draining' : registration.resumed ? 'idle' : 'starting');
     await this.syncPendingUploads({ drainAll: true });
     await this.syncPendingCommandAcks();
     if (this.goofish && !this.savedSession.leasedGoofish) {

@@ -3728,3 +3728,35 @@ a.tab {
   border: 0;
   background: var(--panel);
 }
+
+.task-queue-card {
+  padding: 14px;
+}
+.task-queue-card h2,
+.task-queue-card h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+.task-queue-card h3 {
+  margin-top: 14px;
+}
+.task-queue-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: end;
+}
+.task-queue-form label {
+  min-width: 10rem;
+}
+.task-queue-form label:first-child {
+  flex: 1 1 18rem;
+}
+.task-queue-card [data-task-status]:empty {
+  display: none;
+}
+.task-legacy > summary {
+  cursor: pointer;
+  padding: 10px;
+  color: var(--muted);
+}

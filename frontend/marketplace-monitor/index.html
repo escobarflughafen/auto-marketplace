@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=ui-consistency-20261204">
+  <link rel="stylesheet" href="/app/styles.css?v=task-schedules-20261204">
   <link rel="stylesheet" href="/app/terminal.css?v=ui-consistency-20261204">
 </head>
 <body>
@@ -385,6 +385,41 @@
 
       <section class="panel" id="opsPanel">
       <div class="ops-grid">
+        <section class="card task-queue-card" id="taskQueue" aria-label="Explore tasks">
+          <h2>Explore Goofish</h2>
+          <form class="task-queue-form">
+            <label class="settings-field">Search keywords<input type="text" name="query" required maxlength="300" placeholder="e.g. Pentax 67" disabled></label>
+            <label class="settings-field"><span id="taskScheduleLabel">Schedule</span>
+              <select name="frequency" aria-labelledby="taskScheduleLabel" disabled>
+                <option value="">Run once</option>
+                <option value="300">Every 5 minutes</option>
+                <option value="900">Every 15 minutes</option>
+                <option value="3600">Hourly</option>
+                <option value="86400">Daily</option>
+              </select>
+            </label>
+            <button type="submit" disabled>Queue search</button>
+          </form>
+          <p class="process-meta" data-task-readiness>Checking worker availability…</p>
+          <p class="process-meta" data-task-status role="status"></p>
+
+          <h3>Schedules</h3>
+          <div class="tablewrap" tabindex="0">
+            <table aria-label="Explore schedules">
+              <thead><tr><th>Search</th><th>Repeats</th><th>Next run</th><th>Last run</th><th>Actions</th></tr></thead>
+              <tbody data-task-schedules></tbody>
+            </table>
+          </div>
+          <h3>Recent tasks</h3>
+          <div class="tablewrap" tabindex="0">
+            <table aria-label="Recent queued tasks">
+              <thead><tr><th>Task</th><th>Status</th><th>Worker</th><th>Result</th><th>Actions</th></tr></thead>
+              <tbody data-task-runs></tbody>
+            </table>
+          </div>
+        </section>
+        <details class="task-legacy" id="legacyTaskSetup">
+        <summary>Other task options and legacy runs</summary>
         <div id="workerControl" class="worker-control"></div>
         <select id="workflowSelect" hidden></select>
         <div id="workflowForm" hidden></div>
@@ -393,6 +428,7 @@
         <button type="button" class="secondary" id="refreshWorkflowsButton" hidden>Refresh</button>
         <button type="button" class="secondary" id="reconcileWorkflowsButton" hidden>OS Check</button>
         <div id="processList" class="process-list"></div>
+        </details>
       </div>
       </section>
 
@@ -683,6 +719,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=tasks-workers-20261204"></script>
+  <script type="module" src="/app/app.js?v=task-schedules-20261204"></script>
 </body>
 </html>

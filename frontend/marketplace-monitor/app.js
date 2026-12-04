@@ -1,4 +1,5 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
+import { bindTaskQueue } from './task-queue.js?v=20261204';
 import { createListingsViewer } from './listings-viewer.js?v=live-open-20261204';
 import {
   listingDisplayTitle,
@@ -357,6 +358,11 @@ async function fetchJson(url, options) {
   }
   return payload;
 }
+
+const taskQueue = bindTaskQueue({
+  root: document.getElementById('taskQueue'),
+  fetchJson,
+});
 
 function parseMoney(value) {
   const number = Number.parseFloat(String(value ?? '').replace(/[$,\s]/g, ''));
@@ -4894,6 +4900,7 @@ function remoteWorkerRenderSignature(workers = store.remoteWorkers) {
     eventCount: worker.eventCount,
     latestEventType: worker.latestEventType,
     lastSeenAt: worker.lastSeenAt,
+    leasedGoofish: worker.capabilities?.leasedGoofish === true,
     selected: worker.sessionId === store.selectedRemoteWorkerSessionId,
   })));
 }
@@ -4905,6 +4912,7 @@ function remoteWorkerRows(workers = store.remoteWorkers) {
     label: remoteWorkerDisplayLabel(worker),
     workerType: worker.workerType || '',
     strategy: worker.strategy || '',
+    tasks: worker.capabilities?.leasedGoofish === true ? 'Goofish Explore' : '—',
     state: remoteWorkerStateLabel(worker),
     runtimeState: worker.runtimeState || '',
     livenessState: worker.livenessState || '',
@@ -4941,6 +4949,7 @@ function renderRemoteWorkerHealthTable(rows) {
       width: 104,
       formatter: (cell) => `<span class="status ${html(cell.getValue())}">${html(cell.getValue())}</span>`,
     },
+    { title: 'Accepts', field: 'tasks', minWidth: 118, formatter: 'plaintext' },
     { title: 'Runtime', field: 'runtimeState', minWidth: 96, formatter: 'plaintext' },
     { title: 'Liveness', field: 'livenessState', width: 96, formatter: 'plaintext' },
     { title: 'Pending', field: 'pending', width: 82, hozAlign: 'right', headerHozAlign: 'right' },
@@ -6065,7 +6074,7 @@ async function loadWorkflows(options = {}) {
 }
 
 function scheduleWorkflowSync(delay = workflowsPollDelayMs()) {
-  if (!store.workflowContinuousRefresh) {
+  if (!store.workflowContinuousRefresh && !isPanelActive('workersPanel')) {
     if (store.workflowPollTimer) {
       clearTimeout(store.workflowPollTimer);
       store.workflowPollTimer = null;
@@ -6261,6 +6270,7 @@ function activateRouteView(routePath, options = {}) {
     setHistoryView(route.historyView);
   }
   updateLocationRoute(normalized, options);
+  taskQueue.setActive(route.panel === 'opsPanel' && hasApiToken());
   if (route.panel === 'opsPanel') {
     scheduleWorkerLiveSync(0);
   } else {

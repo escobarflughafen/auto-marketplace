@@ -23,6 +23,7 @@ test('worker config query mode submits mutually exclusive search explorer args',
 
   try {
     await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.locator('#legacyTaskSetup > summary').click();
     await page.locator('#workerControlTypeSelect').waitFor({ timeout: 10_000 });
     await page.selectOption('#workerExecutionTargetSelect', 'local');
 
@@ -113,6 +114,7 @@ test('worker config can assign a normal workflow to a healthy remote endpoint', 
 
   try {
     await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.locator('#legacyTaskSetup > summary').click();
     await page.locator('#workerControlWorkflowSelect').waitFor({ timeout: 10_000 });
     await page.getByText('Task Overview', { exact: true }).waitFor({ timeout: 5_000 });
     await page.getByText('Task setup', { exact: true }).waitFor({ timeout: 5_000 });
@@ -157,6 +159,7 @@ test('resolver mode can assign work to a healthy remote endpoint', async () => {
 
   try {
     await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.locator('#legacyTaskSetup > summary').click();
     await page.locator('#workerControlWorkflowSelect').waitFor({ timeout: 10_000 });
     await page.selectOption('#workerControlTypeSelect', 'resolver');
     await page.locator('#workerExecutionTargetSelect').waitFor({ timeout: 5_000 });
@@ -185,6 +188,7 @@ test('homepage collector submits per-keyword target settings', async () => {
 
   try {
     await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.locator('#legacyTaskSetup > summary').click();
     await page.locator('#workerControlWorkflowSelect').waitFor({ timeout: 10_000 });
     await page.selectOption('#workerControlWorkflowSelect', 'home-collect');
     await page.selectOption('#workerExecutionTargetSelect', 'local');
@@ -284,6 +288,7 @@ test('Tasks and Workers separate task setup from worker lifecycle controls', asy
   const page = await browser.newPage();
   try {
     await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.locator('#legacyTaskSetup > summary').click();
     await page.locator('#workerControlWorkflowSelect').waitFor();
     assert.equal(await page.locator('#workerFleet').isVisible(), false);
 
@@ -296,6 +301,50 @@ test('Tasks and Workers separate task setup from worker lifecycle controls', asy
     await page.locator('#workerControlWorkflowSelect').waitFor();
     assert.equal(await page.locator('#workerFleet').isVisible(), false);
     assert.match(page.url(), /#\/tasks$/);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('Explore scheduling does not require choosing or waiting for a worker', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  const schedules = [];
+  const submissions = [];
+  try {
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [], schedules, canWrite: true } }));
+    await page.route(/\/api\/task-schedules(?:\/[^?]+)?\?/, (route) => {
+      const body = route.request().postDataJSON();
+      if (route.request().method() === 'PATCH') {
+        schedules[0].enabled = body.enabled;
+        return route.fulfill({ json: { updated: true } });
+      }
+      submissions.push(body);
+      schedules.push({
+        id: body.id, task: { payload: { adapterArgs: body.args } }, intervalMs: body.intervalSeconds * 1000,
+        nextRunAt: '2026-12-04T20:00:00Z', enabled: true, latestTask: { status: 'queued' },
+      });
+      return route.fulfill({ status: 201, json: { schedule: schedules[0] } });
+    });
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.getByText('No Goofish worker ready. Work will wait in the queue.').waitFor();
+    assert.equal(await page.locator('#workerControl').isVisible(), false);
+    await page.getByLabel('Search keywords').fill('Pentax 67');
+    await page.getByLabel('Schedule', { exact: true }).selectOption('300');
+    await page.getByRole('button', { name: 'Save schedule' }).click();
+    const row = page.getByRole('table', { name: 'Explore schedules' }).getByRole('row').filter({ hasText: 'Pentax 67' });
+    await row.waitFor();
+    assert.match(await row.innerText(), /Every 5 min/);
+    assert.match(await row.innerText(), /Queued/);
+    assert.deepEqual(submissions.map(({ args, intervalSeconds }) => ({ args, intervalSeconds })),
+      [{ args: ['--query', 'Pentax 67'], intervalSeconds: 300 }]);
+    await row.getByRole('button', { name: 'Pause schedule' }).click();
+    await row.getByText('Paused', { exact: true }).waitFor();
+    await row.getByRole('button', { name: 'Resume schedule' }).waitFor();
   } finally {
     await browser.close();
     await mockServer.close();
