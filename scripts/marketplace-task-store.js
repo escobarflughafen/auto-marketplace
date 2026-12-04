@@ -24,6 +24,8 @@ const SCHEMA = [
     envelope_json TEXT NOT NULL,
     schedule_id TEXT REFERENCES marketplace_task_schedules(id),
     active_key TEXT,
+    preferred_profile TEXT,
+    preferred_worker TEXT,
     status TEXT NOT NULL CHECK (status IN (${ACTIVE}, 'succeeded', 'failed', 'cancelled')),
     worker_type TEXT NOT NULL,
     strategy TEXT NOT NULL,
@@ -36,6 +38,14 @@ const SCHEMA = [
     lease_expires_at TEXT,
     result_json TEXT,
     last_error TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS marketplace_task_workers (
+    session_id TEXT PRIMARY KEY,
+    worker_id TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    readiness TEXT NOT NULL,
+    resolving INTEGER NOT NULL,
+    seen_until TEXT NOT NULL
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_schedule
     ON marketplace_tasks(schedule_id) WHERE status IN (${ACTIVE})`,
@@ -125,10 +135,10 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     await transaction(async (query) => {
       if (postgres) await query("SELECT pg_advisory_xact_lock(hashtext('marketplace_task_schema'))");
       for (const statement of SCHEMA) await query(statement);
-      if (postgres) {
-        await query('ALTER TABLE marketplace_tasks ADD COLUMN IF NOT EXISTS active_key TEXT');
-      } else if (!(await query('PRAGMA table_info(marketplace_tasks)')).some((column) => column.name === 'active_key')) {
-        await query('ALTER TABLE marketplace_tasks ADD COLUMN active_key TEXT');
+      const columns = postgres ? [] : await query('PRAGMA table_info(marketplace_tasks)');
+      for (const name of ['active_key', 'preferred_profile', 'preferred_worker']) {
+        if (postgres) await query(`ALTER TABLE marketplace_tasks ADD COLUMN IF NOT EXISTS ${name} TEXT`);
+        else if (!columns.some((column) => column.name === name)) await query(`ALTER TABLE marketplace_tasks ADD COLUMN ${name} TEXT`);
       }
       await query(`CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_key
         ON marketplace_tasks(active_key) WHERE active_key IS NOT NULL AND status IN (${ACTIVE})`);
@@ -138,7 +148,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     throw error;
   }
 
-  async function insertTask(query, task, { scheduleId = null, maxAttempts = 3, readyAt, activeKey = null }, now) {
+  async function insertTask(query, task, { scheduleId = null, maxAttempts = 3, readyAt, activeKey = null, preferredProfile = null, preferredWorker = null }, now) {
     if (activeKey) {
       if (postgres) await query('SELECT pg_advisory_xact_lock(hashtext(?))', activeKey);
       const [active] = await query(`SELECT * FROM marketplace_tasks WHERE active_key = ? AND status IN (${ACTIVE})`, activeKey);
@@ -147,11 +157,12 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     positiveInteger(maxAttempts, 'maxAttempts');
     const envelope = JSON.stringify(task);
     const [inserted] = await query(`
-      INSERT INTO marketplace_tasks (id, envelope_json, schedule_id, active_key, status, worker_type,
-        strategy, created_at, ready_at, max_attempts)
-      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
+      INSERT INTO marketplace_tasks (id, envelope_json, schedule_id, active_key, preferred_profile, preferred_worker, status,
+        worker_type, strategy, created_at, ready_at, max_attempts)
+      VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO NOTHING RETURNING *
-    `, task.taskId, envelope, scheduleId, activeKey, task.workerType, task.strategy, now, readyAt || now, maxAttempts);
+    `, task.taskId, envelope, scheduleId, activeKey, preferredProfile, preferredWorker,
+      task.workerType, task.strategy, now, readyAt || now, maxAttempts);
     if (inserted) return taskFromRow(inserted);
     const [previous] = await query('SELECT * FROM marketplace_tasks WHERE id = ?', task.taskId);
     // A repeated submission can carry a regenerated creation timestamp.
@@ -204,7 +215,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     });
   }
 
-  function claim({ sessionId, capabilities, leaseMs = 180_000 }) {
+  function claim({ sessionId, capabilities, leaseMs = 180_000, worker = null }) {
     if (!sessionId) throw new Error('A worker session is required');
     positiveInteger(leaseMs, 'leaseMs');
     if (!Array.isArray(capabilities) || !capabilities.length) return Promise.resolve(null);
@@ -212,6 +223,17 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       if (postgres) await query("SELECT pg_advisory_xact_lock(hashtext('marketplace_task_session:' || ?))", sessionId);
       const nowMs = clock();
       const now = iso(nowMs);
+      if (worker) {
+        await query(`
+          INSERT INTO marketplace_task_workers (session_id, worker_id, profile_id, readiness, resolving, seen_until)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT (session_id) DO UPDATE SET worker_id = excluded.worker_id,
+            profile_id = excluded.profile_id, readiness = excluded.readiness,
+            resolving = excluded.resolving, seen_until = excluded.seen_until
+        `, sessionId, worker.id, worker.profileId || '', worker.readiness,
+          worker.resolving ? 1 : 0, iso(nowMs + 30_000));
+        if (worker.readiness === 'blocked' || worker.readiness === 'draining') return null;
+      }
       await reapExpired(query, nowMs);
       const [busy] = await query(`SELECT id FROM marketplace_tasks WHERE lease_owner = ? AND status IN (${LEASED})`, sessionId);
       if (busy) return null;
@@ -219,9 +241,28 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       const values = capabilities.flatMap(({ workerType, strategy }) => [workerType, strategy]);
       const lock = postgres ? 'FOR UPDATE SKIP LOCKED' : '';
       const [row] = await query(`
-        SELECT id FROM marketplace_tasks WHERE status = 'queued' AND ready_at <= ?
-          AND (${terms}) ORDER BY ready_at, created_at, id LIMIT 1 ${lock}
-      `, now, ...values);
+        SELECT task.id FROM marketplace_tasks AS task WHERE task.status = 'queued' AND task.ready_at <= ?
+          AND (${terms})
+          AND (
+            task.preferred_profile = ?
+            OR (task.preferred_profile IS NULL AND task.preferred_worker = ?)
+            OR NOT EXISTS (
+              SELECT 1 FROM marketplace_task_workers AS preferred
+              WHERE preferred.session_id <> ? AND preferred.readiness = 'ready'
+                AND preferred.resolving = 1 AND preferred.seen_until > ?
+                AND ((task.preferred_profile IS NOT NULL AND preferred.profile_id = task.preferred_profile)
+                  OR (task.preferred_profile IS NULL AND preferred.worker_id = task.preferred_worker))
+                AND NOT EXISTS (
+                  SELECT 1 FROM marketplace_tasks AS busy
+                  WHERE busy.lease_owner = preferred.session_id AND busy.status IN (${LEASED})
+                )
+            )
+          )
+        ORDER BY CASE WHEN task.preferred_profile = ? OR
+          (task.preferred_profile IS NULL AND task.preferred_worker = ?) THEN 0 ELSE 1 END,
+          ready_at, created_at, id LIMIT 1 ${lock}
+      `, now, ...values, worker?.profileId || '', worker?.id || '',
+        sessionId, now, worker?.profileId || '', worker?.id || '');
       if (!row) return null;
       const leaseId = randomUUID();
       const [leased] = await query(`
@@ -252,10 +293,10 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
   const leaseFilter = 'id = ? AND lease_owner = ? AND lease_id = ? AND lease_expires_at > ?';
 
   return {
-    submit(task, { maxAttempts, readyAt, activeKey } = {}) {
+    submit(task, { maxAttempts, readyAt, activeKey, preferredProfile, preferredWorker } = {}) {
       const envelope = normalizeTaskEnvelope(task);
       if (readyAt != null) readyAt = iso(Date.parse(readyAt));
-      return transaction((query) => insertTask(query, envelope, { maxAttempts, readyAt, activeKey }, iso(clock())));
+      return transaction((query) => insertTask(query, envelope, { maxAttempts, readyAt, activeKey, preferredProfile, preferredWorker }, iso(clock())));
     },
     get(taskId) {
       return transaction(async (query) => taskFromRow((await query('SELECT * FROM marketplace_tasks WHERE id = ?', taskId))[0]));
@@ -272,7 +313,16 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           ORDER BY next_run_at, schedule.id LIMIT 100
         `);
         const tasks = await query('SELECT * FROM marketplace_tasks ORDER BY created_at DESC, id LIMIT 100');
+        const workers = await query(`
+          SELECT w.session_id, w.worker_id,
+            CASE WHEN EXISTS (
+              SELECT 1 FROM marketplace_tasks AS task WHERE task.lease_owner = w.session_id
+              AND task.status IN (${LEASED}) AND task.lease_expires_at > ?
+            ) THEN 'busy' ELSE w.readiness END AS readiness
+          FROM marketplace_task_workers AS w WHERE w.seen_until > ? ORDER BY w.worker_id, w.session_id
+        `, iso(clock()), iso(clock()));
         return {
+          workers: workers.map((row) => ({ sessionId: row.session_id, workerId: row.worker_id, readiness: row.readiness })),
           schedules: schedules.map((row) => ({
             id: row.id,
             task: JSON.parse(row.envelope_json),

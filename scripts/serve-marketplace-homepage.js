@@ -15,6 +15,7 @@ const {
   closeMarketplaceHomepageDatabase,
   getHomepageListingCounts,
   getHomepageListing,
+  getLatestListingEvent,
   upsertHomepageListingWithStatus,
   upsertListingSearchKeyword,
   upsertSearchTitleBagKeyword,
@@ -106,6 +107,7 @@ const { buildDetailEventContent } = require('./marketplace-listing-events');
 const { INACTIVE_STATUSES, detailMediaItems, sharedListingContent, storeListingDetail } = require('./marketplace-sites');
 const { createMarketplaceHomepageListingsPostgresStore } = require('./marketplace-homepage-listings-postgres-store');
 const { createMarketplaceListingMediaPostgresStore } = require('./marketplace-listing-media-postgres-store');
+const { previousLocalBrowserProfileId } = require('./marketplace-task-profile');
 const { openMarketplaceTaskStore } = require('./marketplace-task-store');
 const { createMarketplaceTaskApi } = require('./marketplace-task-api');
 const {
@@ -5926,6 +5928,7 @@ async function projectGoofishTaskResults(client, attempt, worker, observations, 
   }
   if (detail) throw workflowArgError('Search tasks publish listing observations rather than details.');
   const taskId = attempt.task.taskId;
+  const { goofishProfileId } = parseSafeJsonObject(worker.capabilities_json);
   const seen = new Set();
   for (const observation of observations) {
     const listingId = observation?.listingId;
@@ -5949,6 +5952,7 @@ async function projectGoofishTaskResults(client, attempt, worker, observations, 
       listingId,
       href: `https://www.goofish.com/item?id=${listingId.slice('goofish:'.length)}`,
       source: 'goofish',
+      ...(goofishProfileId && { taskBrowserProfileId: goofishProfileId }),
       sourceKeyword: String(observation.query || '').slice(0, 300),
       cardTitle: String(observation.title || '').slice(0, 500),
       cardText: String(observation.text || '').slice(0, 4000),
@@ -6680,6 +6684,10 @@ function createServer(options) {
             writeJson(response, 404, { error: 'Listing no longer exists.' });
             return;
           }
+          const previous = db.pool
+            ? await db.stores.workerEvents.getLatestListingEvent(listingId, { eventType: 'listing_observed' })
+            : getLatestListingEvent(db, listingId, { eventType: 'listing_observed' });
+          const provenance = previous?.content || parseSafeJsonObject(previous?.content_json);
           const task = await (await getTaskStore()).submit({
             taskId: crypto.randomUUID(),
             taskSource: 'marketplace-workflow',
@@ -6693,7 +6701,12 @@ function createServer(options) {
               listingTitle: String(listing.card_title || listing.detail_title || '').slice(0, 500),
               listing: { listing_id: listingId, source: 'goofish', href: `https://www.goofish.com/item?id=${listingId.slice('goofish:'.length)}` },
             },
-          }, { activeKey: `listing-resolution:${listingId}` });
+          }, {
+            activeKey: `listing-resolution:${listingId}`,
+            preferredProfile: provenance.taskBrowserProfileId
+              || previousLocalBrowserProfileId(previous?.worker_id, path.resolve('profiles')),
+            preferredWorker: previous?.worker_id || null,
+          });
           writeJson(response, 202, { task, listingCount: 1 });
           return;
         }

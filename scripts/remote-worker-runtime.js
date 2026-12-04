@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const { browserProfileId } = require('./marketplace-task-profile');
 const { createGoofishTaskExecutor } = require('./goofish-task-executor');
 const { DatabaseSync } = require('node:sqlite');
 const { listedAgoToUnixRange } = require('./marketplace-listed-time-normalizer');
@@ -475,6 +476,9 @@ class RemoteWorkerRuntime {
       workerToken: this.options.workerToken,
       timeoutMs: this.options.timeoutMs,
     });
+    this.goofishProfileId = options.persistentGoofishProfile
+      ? browserProfileId(options.persistentGoofishProfile)
+      : '';
     this.savedSession = getState(this.db, 'session', {}) || {};
     this.sessionId = this.savedSession.sessionId || '';
     this.shutdownRequested = false;
@@ -507,6 +511,7 @@ class RemoteWorkerRuntime {
         taskEnvelope: true,
         leasedGoofish: Boolean(this.goofish),
         leasedGoofishResolve: Boolean(this.goofish),
+        goofishProfileId: this.goofishProfileId,
       },
       lastCheckpoint: {
         lastAckedSequence: getState(this.db, 'checkpoint', { lastAckedSequence: 0 })?.lastAckedSequence || 0,
@@ -518,12 +523,14 @@ class RemoteWorkerRuntime {
       registeredAt: new Date().toISOString(),
       leasedGoofish: Boolean(this.goofish),
       leasedGoofishResolve: Boolean(this.goofish),
+      goofishProfileId: this.goofishProfileId,
     };
     setState(this.db, 'session', this.savedSession);
     return registered;
   }
 
   async sendHeartbeat(runtimeState = 'working') {
+    if (runtimeState === 'idle' && this.goofish && this.goofishReadiness() === 'blocked') runtimeState = 'needs_sign_in';
     const pendingEventCount = countPendingOutboxEvents(this.db);
     const pendingArtifacts = countPendingArtifacts(this.db);
     return this.api.heartbeat(this.sessionId, {
@@ -1038,9 +1045,25 @@ class RemoteWorkerRuntime {
     return result;
   }
 
+  goofishReadiness() {
+    if (this.drainRequested || this.shutdownRequested) return 'draining';
+    const check = getState(this.db, 'goofishReadiness');
+    return check?.profileId === this.goofishProfileId && check.validUntil > Date.now()
+      ? check.readiness : 'unknown';
+  }
+
+  rememberGoofishReadiness(readiness) {
+    setState(this.db, 'goofishReadiness', {
+      profileId: this.goofishProfileId,
+      readiness,
+      validUntil: Date.now() + (readiness === 'ready' ? 30 * 60_000 : 60_000),
+    });
+  }
+
   taskLease(attempt, action, input = {}) {
     return this.api.taskLease(this.sessionId, {
-      workerId: this.options.workerId, leaseId: attempt?.leaseId, ...input,
+      workerId: this.options.workerId, leaseId: attempt?.leaseId,
+      ...(!attempt && { readiness: this.goofishReadiness() }), ...input,
     }, attempt?.task?.taskId, action);
   }
 
@@ -1122,11 +1145,13 @@ class RemoteWorkerRuntime {
       let output;
       try {
         output = await this.executeLeasedGoofishTask(task, attempt.leaseId);
+        if (output.detail || output.observations?.length) this.rememberGoofishReadiness('ready');
       } catch (error) {
+        const blocked = error.stopsRun || ['auth_required', 'no_results_signed_out', 'challenge', 'access_blocked'].includes(error.collectorStopReason);
+        if (blocked) this.rememberGoofishReadiness('blocked');
         output = {
           error: error.message || String(error),
-          retryable: !error.stopsRun && error.code !== 'LISTING_UNAVAILABLE'
-            && !['auth_required', 'no_results_signed_out', 'challenge', 'access_blocked'].includes(error.collectorStopReason),
+          retryable: error.code !== 'LISTING_UNAVAILABLE',
         };
       }
       if (leaseLost) return { status: 'lease_lost', task };
@@ -1174,7 +1199,7 @@ class RemoteWorkerRuntime {
     await this.syncPendingCommandAcks();
     const pendingTask = this.goofish && getState(this.db, 'goofishTaskCompletion');
     if (pendingTask?.attempt && pendingTask.output) await this.publishTaskCompletion(pendingTask);
-    if (this.goofish && !this.savedSession.leasedGoofishResolve) {
+    if (this.goofish && (!this.savedSession.leasedGoofishResolve || this.savedSession.goofishProfileId !== this.goofishProfileId)) {
       // Finish syncing the old protocol session before registering its replacement.
       this.sessionId = '';
       await this.registerSession();
@@ -1189,6 +1214,7 @@ class RemoteWorkerRuntime {
         : this.executeCollectorCommand(command)));
     }
     if (executableCommands.length > 0) {
+      if (this.goofish && this.goofishReadiness() === 'draining') await this.taskLease();
       await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
       return {
         sessionId: this.sessionId,
@@ -1216,9 +1242,10 @@ class RemoteWorkerRuntime {
     }
     if (this.goofish) {
       let taskResult = null;
-      if (!this.drainRequested && !this.shutdownRequested) {
-        const { attempt } = await this.taskLease();
-        if (attempt) taskResult = await this.whileWorking(() => this.runLeasedGoofish(attempt));
+      const { attempt } = await this.taskLease();
+      if (attempt) taskResult = await this.whileWorking(() => this.runLeasedGoofish(attempt));
+      if (this.goofishReadiness() === 'draining' || (attempt && this.goofishReadiness() === 'blocked')) {
+        await this.taskLease();
       }
       await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
       return { sessionId: this.sessionId, taskResult, drainRequested: this.drainRequested };

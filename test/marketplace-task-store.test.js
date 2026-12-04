@@ -100,3 +100,41 @@ test('repeating work survives a restart and never accumulates overlapping runs',
   fixture.advance(5000);
   assert.deepEqual(await host.materializeDue(), []);
 });
+
+test('Resolve prefers the collecting profile while it is ready and falls back when it is busy or stale', async (t) => {
+  const fixture = setup(t);
+  const host = await fixture.open();
+  const resolver = (sessionId, profileId, readiness = 'ready') => ({
+    sessionId, capabilities: [{ workerType: 'resolver', strategy: 'goofish_detail' }],
+    worker: { id: sessionId, profileId, readiness, resolving: true },
+  });
+  const submitResolve = (id) => host.submit({
+    ...envelope(id), workerType: 'resolver', strategy: 'goofish_detail', taskType: 'resolve_backlog_listing',
+  }, { preferredProfile: 'original-profile', preferredWorker: 'original-session' });
+
+  // The original browser profile has returned under a new worker session.
+  const origin = resolver('renewed-session', 'original-profile');
+  const fallback = resolver('other-session', 'different-profile');
+  assert.equal(await host.claim(origin), null);
+  await submitResolve('first');
+  assert.equal(await host.claim(fallback), null);
+  const first = await host.claim(origin);
+  assert.equal(first.task.taskId, 'first');
+  assert.equal(first.sessionId, 'renewed-session');
+
+  await submitResolve('second');
+  const second = await host.claim(fallback);
+  assert.equal(second.task.taskId, 'second');
+  await host.cancel(first.task.taskId);
+  await host.cancel(second.task.taskId);
+
+  fixture.advance(30_001);
+  await submitResolve('third');
+  const third = await host.claim(fallback);
+  assert.equal(third.task.taskId, 'third');
+  await host.cancel(third.task.taskId);
+
+  assert.equal(await host.claim(resolver('renewed-session', 'original-profile', 'blocked')), null);
+  await submitResolve('fourth');
+  assert.equal((await host.claim(fallback)).task.taskId, 'fourth');
+});

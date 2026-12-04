@@ -48,11 +48,14 @@ export function bindTaskQueue({ root, fetchJson }) {
 
   function setWorkers(nextWorkers) {
     workers = nextWorkers;
-    const matching = workers.filter((worker) => worker.capabilities?.leasedGoofish === true);
-    const ready = matching.filter((worker) => worker.displayState === 'standby');
+    const ready = workers.filter((worker) => worker.readiness === 'ready');
+    const unknown = workers.some((worker) => worker.readiness === 'unknown');
+    const blocked = workers.some((worker) => worker.readiness === 'blocked');
     readiness.textContent = ready.length
       ? `${ready.length} Goofish ${ready.length === 1 ? 'worker' : 'workers'} ready`
-      : 'No Goofish worker ready. Work will wait in the queue.';
+      : unknown ? 'A Goofish worker is available. Sign-in has not been verified.'
+        : blocked ? 'A Goofish worker needs sign-in. Work will wait for an available session.'
+          : 'No Goofish worker ready. Work will wait in the queue.';
   }
 
   function actionCell(row, { label, url, method = 'POST', body }) {
@@ -132,12 +135,8 @@ export function bindTaskQueue({ root, fetchJson }) {
 
   function refresh() {
     if (inFlight) return inFlight;
-    inFlight = Promise.all([
-      fetchJson('/api/tasks'),
-      fetchJson('/api/remote-workers').catch(() => null),
-    ]).then(([payload, fleet]) => {
-        if (fleet) setWorkers(fleet.workers || []);
-        else readiness.textContent = 'Worker availability could not be checked.';
+    inFlight = fetchJson('/api/tasks').then((payload) => {
+        setWorkers(payload.workers || []);
         const signature = JSON.stringify([payload, workers.map(({ workerId, sessionId }) => [workerId, sessionId])]);
         if (signature !== previous) {
           previous = signature;

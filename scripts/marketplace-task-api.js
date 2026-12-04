@@ -54,8 +54,13 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         const action = workerRoute[3];
         if (!action) {
           await store.materializeDue();
-          writeJson(response, 200, { attempt: await store.claim({ sessionId, capabilities: capabilities.leasedGoofishResolve === true
-            ? [GOOFISH_SEARCH, GOOFISH_RESOLVE] : [GOOFISH_SEARCH] }) });
+          const resolver = capabilities.leasedGoofishResolve === true;
+          const readiness = ['ready', 'blocked', 'draining'].includes(body.readiness) ? body.readiness : 'unknown';
+          writeJson(response, 200, { attempt: await store.claim({
+            sessionId,
+            capabilities: resolver ? [GOOFISH_SEARCH, GOOFISH_RESOLVE] : [GOOFISH_SEARCH],
+            worker: { id: worker.worker_id, profileId: capabilities.goofishProfileId, readiness, resolving: resolver },
+          }) });
         } else {
           const lease = { sessionId, taskId: decodeURIComponent(workerRoute[2]), leaseId: body.leaseId };
           if (typeof lease.leaseId !== 'string' || !lease.leaseId) throw badRequest('A lease ID is required.');

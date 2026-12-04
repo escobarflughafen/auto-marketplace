@@ -22,7 +22,7 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
       hostUrl: base, workerToken: 'worker', workerId: 'goofish-worker',
       workerType: 'worker_endpoint', strategy: 'endpoint',
       localDbPath: path.join(dir, 'worker.db'),
-      persistentGoofishProfile: path.join(dir, 'browser'),
+      persistentGoofishProfile: path.resolve('profiles', 'goofish-search-explorer'),
     });
   }
   startWorker();
@@ -99,6 +99,18 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
   assert.equal(queued.task.status, 'queued');
   assert.equal(queued.process, undefined);
   assert.equal(queued.task.task.entityId, listingId);
+  // A different ready worker polls first. The profile that observed this
+  // listing has recently reported good access, so it keeps first refusal.
+  const backup = await post('/api/v2/remote-workers/sessions', 'worker', {
+    workerId: 'backup', workerType: 'worker_endpoint', strategy: 'endpoint',
+    capabilities: { leasedGoofish: true, leasedGoofishResolve: true, goofishProfileId: 'backup-profile' },
+  }).then((reply) => reply.json());
+  async function claimBackup() {
+    return post(`/api/v2/remote-workers/sessions/${backup.sessionId}/task-queue`, 'worker', {
+      workerId: 'backup', readiness: 'ready',
+    }).then((reply) => reply.json());
+  }
+  assert.equal((await claimBackup()).attempt, null);
   worker.goofish.resolve = async (listing) => {
     assert.equal(listing.href, 'https://www.goofish.com/item?id=123456789');
     return {
@@ -112,6 +124,22 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
   const resolved = await worker.runOnce();
   assert.equal(resolved.taskResult.status, 'succeeded');
   assert.equal(resolved.taskResult.task.taskId, queued.task.task.taskId);
+
+  // Manual captures predating task provenance identify the local Live View profile.
+  const manualId = 'goofish:456789123';
+  const manual = openMarketplaceHomepageDatabase(dbPath).db;
+  try {
+    const href = 'https://www.goofish.com/item?id=456789123';
+    upsertHomepageListingWithStatus(manual, { listingId: manualId, href, title: 'Manual capture', source: 'goofish' });
+    appendListingEvent(manual, {
+      workerId: 'live-view:goofish-search-explorer', eventType: 'listing_observed', listingId: manualId,
+    });
+  } finally {
+    manual.close();
+  }
+  const manualTask = await post('/api/listings/resolve', 'admin', { listingId: manualId, mode: 'listing' }).then((reply) => reply.json());
+  assert.equal((await claimBackup()).attempt, null);
+  assert.equal((await worker.taskLease()).attempt.task.taskId, manualTask.task.task.taskId);
 
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
