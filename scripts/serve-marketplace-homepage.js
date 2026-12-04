@@ -14,6 +14,7 @@ const {
   openMarketplaceHomepageDatabase,
   closeMarketplaceHomepageDatabase,
   getHomepageListingCounts,
+  getHomepageListing,
   upsertHomepageListingWithStatus,
   upsertListingSearchKeyword,
   upsertSearchTitleBagKeyword,
@@ -101,6 +102,10 @@ const {
   validateRemoteEventEnvelope,
   validateArtifactManifest,
 } = require('./remote-worker-contracts');
+const { buildDetailEventContent } = require('./marketplace-listing-events');
+const { INACTIVE_STATUSES, detailMediaItems, sharedListingContent, storeListingDetail } = require('./marketplace-sites');
+const { createMarketplaceHomepageListingsPostgresStore } = require('./marketplace-homepage-listings-postgres-store');
+const { createMarketplaceListingMediaPostgresStore } = require('./marketplace-listing-media-postgres-store');
 const { openMarketplaceTaskStore } = require('./marketplace-task-store');
 const { createMarketplaceTaskApi } = require('./marketplace-task-api');
 const {
@@ -5854,7 +5859,72 @@ function startPurchaseHistoryMatchScanner(db, options = {}) {
   });
 }
 
-async function projectGoofishTaskResults(client, attempt, worker, observations, postgresStore) {
+async function projectGoofishDetail(client, attempt, worker, detail, postgresStore) {
+  const listingId = attempt.task.entityId;
+  const listing = attempt.task.payload.listing;
+  const sourceContent = detail?.listingContent;
+  if (!sourceContent || sourceContent.site !== 'goofish'
+    || String(sourceContent.itemId) !== listingId.slice('goofish:'.length)
+    || typeof detail.title !== 'string' || !detail.title.trim()) {
+    throw workflowArgError('The captured Goofish detail does not match the requested listing.');
+  }
+  // Keep the shared fields and remote media references. Worker filesystem paths
+  // are private to the browser host and cannot be served by the dashboard.
+  const content = sharedListingContent();
+  for (const key of Object.keys(content)) {
+    if (typeof sourceContent[key] === 'string') content[key] = sourceContent[key].slice(0, 12000);
+  }
+  content.itemId = listingId.slice('goofish:'.length);
+  content.photos = (Array.isArray(sourceContent.photos) ? sourceContent.photos : [])
+    .filter((photo) => typeof photo?.url === 'string' && /^https:\/\//i.test(photo.url))
+    .slice(0, 32).map(({ url, major }) => ({ url: url.slice(0, 2048), major: Boolean(major) }));
+  content.attributes = (Array.isArray(sourceContent.attributes) ? sourceContent.attributes : [])
+    .slice(0, 80).filter((attribute) => typeof attribute?.name === 'string' && typeof attribute?.value === 'string')
+    .map(({ name, value }) => ({ name: name.slice(0, 200), value: value.slice(0, 1000) }));
+  content.tags = (Array.isArray(sourceContent.tags) ? sourceContent.tags : [])
+    .filter((tag) => typeof tag === 'string').slice(0, 50).map((tag) => tag.slice(0, 150));
+  for (const key of Object.keys(content.stats)) {
+    if (Number.isFinite(sourceContent.stats?.[key])) content.stats[key] = sourceContent.stats[key];
+  }
+  const record = { title: detail.title.slice(0, 500), listingContent: content, capturedFrom: 'task_resolver' };
+  const inactive = INACTIVE_STATUSES.has(content.availabilityStatus);
+  if (postgresStore) {
+    const media = createMarketplaceListingMediaPostgresStore({ pool: client });
+    const listings = createMarketplaceHomepageListingsPostgresStore({ pool: client, mediaStore: media });
+    if (inactive) {
+      await listings.markHomepageListingInactive(listingId, content.availabilityStatus, record, content.availabilityReason);
+    } else {
+      // PostgreSQL's normalizer reads detail_listed_ago, including exact time.
+      await listings.markHomepageListingProcessed(listingId, { ...record, listingContent: {
+        ...content, listedAgo: content.listedAgo || content.listedAt,
+      } });
+    }
+    const items = detailMediaItems(record);
+    if (items.length) await media.upsertListingMediaForListing(listingId, items, { source: 'goofish_detail_photo' });
+  } else {
+    storeListingDetail(client, listingId, record);
+  }
+  const event = {
+    eventId: `${attempt.leaseId}:${listingId}:detail`,
+    eventScope: 'listing',
+    eventType: inactive ? 'detail_capture_bypassed' : 'detail_capture_succeeded',
+    eventAt: nowIso(),
+    listingId,
+    workerType: 'resolver',
+    strategy: 'goofish_detail',
+    status: inactive ? content.availabilityStatus : 'done',
+  };
+  const payload = buildDetailEventContent(listing, record, worker.worker_id);
+  const session = { ...worker, session_id: attempt.task.taskId };
+  if (postgresStore) await postgresStore.projectRemoteWorkerEvent(session, event, payload, client);
+  else projectRemoteWorkerEvent(client, session, event, payload);
+}
+
+async function projectGoofishTaskResults(client, attempt, worker, observations, detail, postgresStore) {
+  if (attempt.task.taskType === 'resolve_backlog_listing') {
+    return projectGoofishDetail(client, attempt, worker, detail, postgresStore);
+  }
+  if (detail) throw workflowArgError('Search tasks publish listing observations rather than details.');
   const taskId = attempt.task.taskId;
   const seen = new Set();
   for (const observation of observations) {
@@ -5905,20 +5975,21 @@ function createServer(options) {
   const stopPurchaseHistoryMatchScanner = startPurchaseHistoryMatchScanner(db);
   let taskStore;
   const taskPostgresProjection = db.pool ? createRemoteWorkerPostgresStore({ pool: db.pool }) : null;
+  function getTaskStore() {
+    taskStore ||= openMarketplaceTaskStore({
+      dbPath,
+      pool: db.pool,
+      projectTaskResults: (client, task, worker, observations, detail) => projectGoofishTaskResults(
+        client, task, worker, observations, detail, taskPostgresProjection,
+      ),
+    }).catch((error) => {
+      taskStore = null;
+      throw error;
+    });
+    return taskStore;
+  }
   const taskApi = createMarketplaceTaskApi({
-    getStore: () => {
-      taskStore ||= openMarketplaceTaskStore({
-        dbPath,
-        pool: db.pool,
-        projectTaskResults: (client, task, worker, observations) => projectGoofishTaskResults(
-          client, task, worker, observations, taskPostgresProjection,
-        ),
-      }).catch((error) => {
-        taskStore = null;
-        throw error;
-      });
-      return taskStore;
-    },
+    getStore: getTaskStore,
     getWorker: (sessionId) => remoteWorkerStore.getRemoteWorkerSession(sessionId),
     workerAccess: (request) => remoteWorkerAccessForRequest(options, request),
     readJson: readRequestJson,
@@ -6602,6 +6673,30 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
+        const listingId = body?.listingId;
+        if (['listing', 'update'].includes(body?.mode) && typeof listingId === 'string' && /^goofish:[0-9]{9,20}$/.test(listingId)) {
+          const listing = db.pool ? await db.stores.listings.getHomepageListing(listingId) : getHomepageListing(db, listingId);
+          if (!listing) {
+            writeJson(response, 404, { error: 'Listing no longer exists.' });
+            return;
+          }
+          const task = await (await getTaskStore()).submit({
+            taskId: crypto.randomUUID(),
+            taskSource: 'marketplace-workflow',
+            taskType: 'resolve_backlog_listing',
+            workerType: 'resolver',
+            strategy: 'goofish_detail',
+            entityType: 'listing',
+            entityId: listingId,
+            payload: {
+              workflowLabel: 'Resolve Goofish listing',
+              listingTitle: String(listing.card_title || listing.detail_title || '').slice(0, 500),
+              listing: { listing_id: listingId, source: 'goofish', href: `https://www.goofish.com/item?id=${listingId.slice('goofish:'.length)}` },
+            },
+          }, { activeKey: `listing-resolution:${listingId}` });
+          writeJson(response, 202, { task, listingCount: 1 });
+          return;
+        }
         const result = await resolveListingsFromViewer(db, body);
         writeJson(response, 201, result);
       } catch (error) {

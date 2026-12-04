@@ -1,3 +1,5 @@
+const { captureDetail } = require('./marketplace-site-goofish');
+const { safeGoto } = require('./marketplace-utils');
 const { launchWorkerBrowser } = require('./marketplace-browser-boot');
 const { parseArgs, runGoofishSearchTask } = require('./collect-goofish-search-explorer');
 
@@ -6,6 +8,7 @@ function createGoofishTaskExecutor({
   idleMs = 10 * 60 * 1000,
   launch = launchWorkerBrowser,
   runTask = runGoofishSearchTask,
+  capture = captureDetail,
 }) {
   let browser;
   let closing = Promise.resolve();
@@ -21,38 +24,60 @@ function createGoofishTaskExecutor({
     return closing;
   }
 
+  async function withBrowser(execute) {
+    if (closed || running) throw new Error('Goofish executor is unavailable');
+    clearTimeout(timer);
+    running = true;
+    try {
+      await closing;
+      browser ??= await launch({
+        userDataDir: profile,
+        browserMode: 'headless',
+        headless: true,
+        locale: 'zh-CN',
+      });
+      return await execute(browser.context);
+    } catch (error) {
+      await releaseBrowser().catch(() => { closing = Promise.resolve(); });
+      throw error;
+    } finally {
+      running = false;
+      if (browser) {
+        timer = setTimeout(() => {
+          releaseBrowser().catch(() => { closing = Promise.resolve(); });
+        }, idleMs);
+        timer.unref();
+      }
+    }
+  }
+
   return {
-    async run(args) {
-      if (closed || running) throw new Error('Goofish executor is unavailable');
+    run(args) {
       const options = parseArgs(args);
-      clearTimeout(timer);
-      running = true;
-      try {
-        await closing;
-        browser ??= await launch({
-          userDataDir: profile,
-          browserMode: 'headless',
-          headless: true,
-          locale: 'zh-CN',
-        });
-        const result = await runTask(browser.context, options);
+      return withBrowser(async (context) => {
+        const result = await runTask(context, options);
         const reason = result.cycleSummary.collectionStats.stopReason;
         if (['browser_crashed', 'challenge', 'access_blocked', 'auth_required', 'no_results_signed_out'].includes(reason)) {
           throw Object.assign(new Error(`Goofish search stopped: ${reason}`), { collectorStopReason: reason });
         }
         return result;
-      } catch (error) {
-        await releaseBrowser().catch(() => { closing = Promise.resolve(); });
-        throw error;
-      } finally {
-        running = false;
-        if (browser) {
-          timer = setTimeout(() => {
-            releaseBrowser().catch(() => { closing = Promise.resolve(); });
-          }, idleMs);
-          timer.unref();
+      });
+    },
+    resolve(listing) {
+      return withBrowser(async (context) => {
+        const page = await context.newPage();
+        let activePage = page;
+        try {
+          const result = await capture(context, page, listing, {}, {
+            safeGoto: async (...args) => { activePage = await safeGoto(...args); return activePage; },
+          });
+          activePage = result.page;
+          return { title: result.detailRecord.title, listingContent: result.detailRecord.listingContent };
+        } finally {
+          await page.close().catch(() => {});
+          if (activePage && activePage !== page) await activePage.close().catch(() => {});
         }
-      }
+      });
     },
     async close() {
       if (running) throw new Error('Wait for the Goofish task before closing its executor');

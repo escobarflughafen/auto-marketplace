@@ -1,6 +1,6 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=20261204';
-import { createListingsViewer } from './listings-viewer.js?v=live-open-20261204';
+import { bindTaskQueue } from './task-queue.js?v=resolve-20261204';
+import { createListingsViewer } from './listings-viewer.js?v=leased-resolve-20261204';
 import {
   listingDisplayTitle,
   listingHasFetchedDetail,

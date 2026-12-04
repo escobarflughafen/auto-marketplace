@@ -91,10 +91,38 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
     observations: [{ listingId: cancelledListing, title: 'Late result' }],
   }), { status: 409 });
 
+  const queueResolve = () => post('/api/listings/resolve', 'admin', { listingId, mode: 'listing' });
+  const submissions = await Promise.all([queueResolve(), queueResolve()]);
+  assert.deepEqual(submissions.map((reply) => reply.status), [202, 202]);
+  const [queued, duplicate] = await Promise.all(submissions.map((reply) => reply.json()));
+  assert.equal(queued.task.task.taskId, duplicate.task.task.taskId);
+  assert.equal(queued.task.status, 'queued');
+  assert.equal(queued.process, undefined);
+  assert.equal(queued.task.task.entityId, listingId);
+  worker.goofish.resolve = async (listing) => {
+    assert.equal(listing.href, 'https://www.goofish.com/item?id=123456789');
+    return {
+      title: 'Pentax 67 with lens',
+      listingContent: {
+        site: 'goofish', itemId: '123456789', availabilityStatus: 'available', price: '¥1200',
+        photos: [{ url: 'https://img.alicdn.com/sample.jpg', artifactPath: '/private/worker-only.jpg' }],
+      },
+    };
+  };
+  const resolved = await worker.runOnce();
+  assert.equal(resolved.taskResult.status, 'succeeded');
+  assert.equal(resolved.taskResult.task.taskId, queued.task.task.taskId);
+
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     assert.equal(db.prepare('SELECT 1 FROM homepage_listings WHERE listing_id = ?').get(cancelledListing), undefined);
     assert.equal(db.prepare('SELECT card_title FROM homepage_listings WHERE listing_id = ?').get(listingId).card_title, 'Pentax 67');
+    const saved = db.prepare('SELECT detail_title, detail_status, detail_json FROM homepage_listings WHERE listing_id = ?').get(listingId);
+    assert.equal(saved.detail_title, 'Pentax 67 with lens');
+    assert.equal(saved.detail_status, 'done');
+    assert.equal(JSON.parse(saved.detail_json).listingContent.photos[0].artifactPath, undefined);
+    assert.equal(db.prepare("SELECT event_type FROM listing_events WHERE workflow_run_id = ? AND listing_id = ?")
+      .get(queued.task.task.taskId, listingId).event_type, 'detail_capture_succeeded');
     assert.equal(db.prepare('SELECT count(*) AS count FROM listing_events WHERE listing_id = ? AND workflow_run_id = ?')
       .get(listingId, view.tasks[0].task.taskId).count, 1);
   } finally {

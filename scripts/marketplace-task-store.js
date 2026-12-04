@@ -23,6 +23,7 @@ const SCHEMA = [
     id TEXT PRIMARY KEY,
     envelope_json TEXT NOT NULL,
     schedule_id TEXT REFERENCES marketplace_task_schedules(id),
+    active_key TEXT,
     status TEXT NOT NULL CHECK (status IN (${ACTIVE}, 'succeeded', 'failed', 'cancelled')),
     worker_type TEXT NOT NULL,
     strategy TEXT NOT NULL,
@@ -124,21 +125,33 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     await transaction(async (query) => {
       if (postgres) await query("SELECT pg_advisory_xact_lock(hashtext('marketplace_task_schema'))");
       for (const statement of SCHEMA) await query(statement);
+      if (postgres) {
+        await query('ALTER TABLE marketplace_tasks ADD COLUMN IF NOT EXISTS active_key TEXT');
+      } else if (!(await query('PRAGMA table_info(marketplace_tasks)')).some((column) => column.name === 'active_key')) {
+        await query('ALTER TABLE marketplace_tasks ADD COLUMN active_key TEXT');
+      }
+      await query(`CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_key
+        ON marketplace_tasks(active_key) WHERE active_key IS NOT NULL AND status IN (${ACTIVE})`);
     });
   } catch (error) {
     sqlite?.close();
     throw error;
   }
 
-  async function insertTask(query, task, { scheduleId = null, maxAttempts = 3, readyAt }, now) {
+  async function insertTask(query, task, { scheduleId = null, maxAttempts = 3, readyAt, activeKey = null }, now) {
+    if (activeKey) {
+      if (postgres) await query('SELECT pg_advisory_xact_lock(hashtext(?))', activeKey);
+      const [active] = await query(`SELECT * FROM marketplace_tasks WHERE active_key = ? AND status IN (${ACTIVE})`, activeKey);
+      if (active) return taskFromRow(active);
+    }
     positiveInteger(maxAttempts, 'maxAttempts');
     const envelope = JSON.stringify(task);
     const [inserted] = await query(`
-      INSERT INTO marketplace_tasks (id, envelope_json, schedule_id, status, worker_type,
+      INSERT INTO marketplace_tasks (id, envelope_json, schedule_id, active_key, status, worker_type,
         strategy, created_at, ready_at, max_attempts)
-      VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO NOTHING RETURNING *
-    `, task.taskId, envelope, scheduleId, task.workerType, task.strategy, now, readyAt || now, maxAttempts);
+    `, task.taskId, envelope, scheduleId, activeKey, task.workerType, task.strategy, now, readyAt || now, maxAttempts);
     if (inserted) return taskFromRow(inserted);
     const [previous] = await query('SELECT * FROM marketplace_tasks WHERE id = ?', task.taskId);
     // A repeated submission can carry a regenerated creation timestamp.
@@ -239,10 +252,10 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
   const leaseFilter = 'id = ? AND lease_owner = ? AND lease_id = ? AND lease_expires_at > ?';
 
   return {
-    submit(task, { maxAttempts, readyAt } = {}) {
+    submit(task, { maxAttempts, readyAt, activeKey } = {}) {
       const envelope = normalizeTaskEnvelope(task);
       if (readyAt != null) readyAt = iso(Date.parse(readyAt));
-      return transaction((query) => insertTask(query, envelope, { maxAttempts, readyAt }, iso(clock())));
+      return transaction((query) => insertTask(query, envelope, { maxAttempts, readyAt, activeKey }, iso(clock())));
     },
     get(taskId) {
       return transaction(async (query) => taskFromRow((await query('SELECT * FROM marketplace_tasks WHERE id = ?', taskId))[0]));
@@ -317,7 +330,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
          WHERE ${leaseFilter} AND status IN (${LEASED}) RETURNING *`, iso(now + leaseMs), ...key,
       ));
     },
-    finish(lease, { result = null, error = null, retryable = false, observations = [], worker } = {}) {
+    finish(lease, { result = null, error = null, retryable = false, observations = [], detail = null, worker } = {}) {
       return withLease(lease, async (query, now, key, client) => {
         const success = error == null;
         const rows = await query(`
@@ -329,9 +342,9 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           RETURNING *
         `, success ? 1 : 0, retryable ? 1 : 0, iso(now + retryMs), JSON.stringify(result), error, ...key);
         if (rows[0]) {
-          if (success && observations.length) {
+          if (success && (observations.length || detail || JSON.parse(rows[0].envelope_json).taskType === 'resolve_backlog_listing')) {
             if (!projectTaskResults) throw new Error('Task result projection is not configured.');
-            await projectTaskResults(client, taskFromRow(rows[0]), worker, observations);
+            await projectTaskResults(client, taskFromRow(rows[0]), worker, observations, detail);
           }
           await query('UPDATE marketplace_task_attempts SET ended_at = ?, outcome = ?, error = ? WHERE lease_id = ?',
             iso(now), success ? 'succeeded' : 'failed', error, lease.leaseId);

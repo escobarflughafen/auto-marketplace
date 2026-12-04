@@ -506,6 +506,7 @@ class RemoteWorkerRuntime {
         artifactManifests: true,
         taskEnvelope: true,
         leasedGoofish: Boolean(this.goofish),
+        leasedGoofishResolve: Boolean(this.goofish),
       },
       lastCheckpoint: {
         lastAckedSequence: getState(this.db, 'checkpoint', { lastAckedSequence: 0 })?.lastAckedSequence || 0,
@@ -516,6 +517,7 @@ class RemoteWorkerRuntime {
       sessionId: this.sessionId,
       registeredAt: new Date().toISOString(),
       leasedGoofish: Boolean(this.goofish),
+      leasedGoofishResolve: Boolean(this.goofish),
     };
     setState(this.db, 'session', this.savedSession);
     return registered;
@@ -1068,6 +1070,38 @@ class RemoteWorkerRuntime {
     }
   }
 
+  async executeLeasedGoofishTask(task, leaseId) {
+    if (task.taskType === 'resolve_backlog_listing') {
+      const detail = await this.goofish.resolve(task.payload.listing);
+      return { detail, result: { listingId: task.entityId, availability: detail.listingContent.availabilityStatus } };
+    }
+    if (task.taskType !== 'collect_search_results') throw new Error('Unsupported Goofish task type.');
+    const paths = this.collectorAdapterPaths('goofish_search');
+    const adapterRunId = `leased-goofish:${leaseId}`;
+    await fs.promises.mkdir(path.dirname(paths.adapterDbPath), { recursive: true });
+    const { cycleSummary } = await this.goofish.run([
+      ...task.payload.adapterArgs,
+      '--db-path', paths.adapterDbPath,
+      '--worker-id', adapterRunId,
+      '--log-file', paths.logFile,
+      '--snapshot-file', paths.snapshotFile,
+      '--once',
+    ]);
+    const { listingEvents } = readCollectorRunEvents(paths.adapterDbPath, adapterRunId);
+    const observations = listingEvents.map((event) => ({
+      listingId: event.listingId,
+      query: String(event.payload.sourceKeyword || '').slice(0, 300),
+      title: String(event.payload.cardTitle || '').slice(0, 500),
+      text: String(event.payload.cardText || '').slice(0, 1200),
+      price: String(event.payload.price || '').slice(0, 100),
+      rank: event.payload.rank,
+    }));
+    if (observations.length !== cycleSummary.totalCollected) {
+      throw new Error('Collected listings are missing from the worker event store.');
+    }
+    return { observations, result: { count: observations.length, stopReason: cycleSummary.collectionStats.stopReason } };
+  }
+
   async runLeasedGoofish(attempt) {
     const task = normalizeTaskEnvelope(attempt.task);
     try {
@@ -1085,36 +1119,14 @@ class RemoteWorkerRuntime {
       }).finally(() => { renewal = null; });
     }, 30_000);
     try {
-      const paths = this.collectorAdapterPaths('goofish_search');
-      const adapterRunId = `leased-goofish:${attempt.leaseId}`;
       let output;
       try {
-        await fs.promises.mkdir(path.dirname(paths.adapterDbPath), { recursive: true });
-        const { cycleSummary } = await this.goofish.run([
-          ...task.payload.adapterArgs,
-          '--db-path', paths.adapterDbPath,
-          '--worker-id', adapterRunId,
-          '--log-file', paths.logFile,
-          '--snapshot-file', paths.snapshotFile,
-          '--once',
-        ]);
-        const { listingEvents } = readCollectorRunEvents(paths.adapterDbPath, adapterRunId);
-        const observations = listingEvents.map((event) => ({
-          listingId: event.listingId,
-          query: String(event.payload.sourceKeyword || '').slice(0, 300),
-          title: String(event.payload.cardTitle || '').slice(0, 500),
-          text: String(event.payload.cardText || '').slice(0, 1200),
-          price: String(event.payload.price || '').slice(0, 100),
-          rank: event.payload.rank,
-        }));
-        if (observations.length !== cycleSummary.totalCollected) {
-          throw new Error('Collected listings are missing from the worker event store.');
-        }
-        output = { observations, result: { count: observations.length, stopReason: cycleSummary.collectionStats.stopReason } };
+        output = await this.executeLeasedGoofishTask(task, attempt.leaseId);
       } catch (error) {
         output = {
           error: error.message || String(error),
-          retryable: !['auth_required', 'no_results_signed_out', 'challenge', 'access_blocked'].includes(error.collectorStopReason),
+          retryable: !error.stopsRun && error.code !== 'LISTING_UNAVAILABLE'
+            && !['auth_required', 'no_results_signed_out', 'challenge', 'access_blocked'].includes(error.collectorStopReason),
         };
       }
       if (leaseLost) return { status: 'lease_lost', task };
@@ -1160,13 +1172,13 @@ class RemoteWorkerRuntime {
       : this.drainRequested ? 'draining' : registration.resumed ? 'idle' : 'starting');
     await this.syncPendingUploads({ drainAll: true });
     await this.syncPendingCommandAcks();
-    if (this.goofish && !this.savedSession.leasedGoofish) {
+    const pendingTask = this.goofish && getState(this.db, 'goofishTaskCompletion');
+    if (pendingTask?.attempt && pendingTask.output) await this.publishTaskCompletion(pendingTask);
+    if (this.goofish && !this.savedSession.leasedGoofishResolve) {
       // Finish syncing the old protocol session before registering its replacement.
       this.sessionId = '';
       await this.registerSession();
     }
-    const pendingTask = this.goofish && getState(this.db, 'goofishTaskCompletion');
-    if (pendingTask) await this.publishTaskCompletion(pendingTask);
     const commands = await this.pollCommands();
     const executableCommands = commands;
     const commandResults = [];

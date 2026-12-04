@@ -1801,6 +1801,10 @@ export function createListingsViewer(config = {}) {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ ...payload, runtimeArgs: runtimeArgs() }),
       });
+      if (result.task) {
+        renderResolveControls('Listing detail queued for the next available worker. Check Tasks for progress.');
+        return result;
+      }
       const processId = result.process?.id || '';
       renderResolveControls(`${result.listingCount} listing(s) sent to detail worker${processId ? ' ' + processId : ''}.`);
       watchResolveProcess(processId);

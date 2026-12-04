@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto');
 
-const GOOFISH_CAPABILITY = { workerType: 'collector', strategy: 'goofish_search' };
+const GOOFISH_SEARCH = { workerType: 'collector', strategy: 'goofish_search' };
+const GOOFISH_RESOLVE = { workerType: 'resolver', strategy: 'goofish_detail' };
 
 function badRequest(message) {
   return Object.assign(new Error(message), { statusCode: 400, code: 'invalid_task_request' });
@@ -53,7 +54,8 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         const action = workerRoute[3];
         if (!action) {
           await store.materializeDue();
-          writeJson(response, 200, { attempt: await store.claim({ sessionId, capabilities: [GOOFISH_CAPABILITY] }) });
+          writeJson(response, 200, { attempt: await store.claim({ sessionId, capabilities: capabilities.leasedGoofishResolve === true
+            ? [GOOFISH_SEARCH, GOOFISH_RESOLVE] : [GOOFISH_SEARCH] }) });
         } else {
           const lease = { sessionId, taskId: decodeURIComponent(workerRoute[2]), leaseId: body.leaseId };
           if (typeof lease.leaseId !== 'string' || !lease.leaseId) throw badRequest('A lease ID is required.');
@@ -67,6 +69,7 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
               error: body.error == null ? null : String(body.error).slice(0, 2048),
               retryable: body.retryable === true,
               observations,
+              detail: body.detail ?? null,
               worker,
             })
             : await store[action](lease);

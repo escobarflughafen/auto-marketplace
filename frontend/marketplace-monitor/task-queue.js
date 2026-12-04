@@ -9,6 +9,9 @@ const TASK_STATES = {
 };
 
 function queryLabel(task) {
+  if (task?.taskType === 'resolve_backlog_listing') {
+    return `Resolve ${task.payload.listingTitle || task.entityId}`;
+  }
   const args = task?.payload?.adapterArgs || [];
   const query = args.indexOf('--query');
   return query >= 0 ? args[query + 1] : task?.payload?.workflowLabel || 'Search';
@@ -117,7 +120,7 @@ export function bindTaskQueue({ root, fetchJson }) {
       cell(row, run.status === 'queued'
         ? (run.attempt > 0 ? `Retry after ${dateLabel(run.readyAt)}` : 'Next available worker')
         : (worker?.workerId || (run.attempt ? `Attempt ${run.attempt}` : '—')));
-      cell(row, run.lastError || (Number.isInteger(run.result?.count) ? `${run.result.count} listings` : '—'));
+      cell(row, run.lastError || (Number.isInteger(run.result?.count) ? `${run.result.count} listings` : run.result?.availability || '—'));
       if (['queued', 'leased', 'running', 'syncing'].includes(run.status)) {
         actionCell(row, { label: 'Cancel task', url: '/api/tasks/' + encodeURIComponent(run.task.taskId) + '/cancel' });
       } else {
