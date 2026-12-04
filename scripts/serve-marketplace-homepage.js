@@ -104,7 +104,7 @@ const {
   validateArtifactManifest,
 } = require('./remote-worker-contracts');
 const { buildDetailEventContent } = require('./marketplace-listing-events');
-const { INACTIVE_STATUSES, detailMediaItems, sharedListingContent, storeListingDetail } = require('./marketplace-sites');
+const { INACTIVE_STATUSES, classifyListingUrl, detailMediaItems, sharedListingContent, storeListingDetail } = require('./marketplace-sites');
 const { createMarketplaceHomepageListingsPostgresStore } = require('./marketplace-homepage-listings-postgres-store');
 const { createMarketplaceListingMediaPostgresStore } = require('./marketplace-listing-media-postgres-store');
 const { previousLocalBrowserProfileId } = require('./marketplace-task-profile');
@@ -4991,7 +4991,7 @@ function remoteTaskSpecForWorkflow(workflowId, workflow = {}) {
 
 function remoteWorkerSupportsTaskProtocol(worker = {}) {
   const capabilities = worker.capabilities && typeof worker.capabilities === 'object' ? worker.capabilities : {};
-  return capabilities.commands === true
+  return capabilities.commands === true && capabilities.leasedFacebookResolve !== true
     && (capabilities.apiVersion === 'v2' || capabilities.taskEnvelope === true || capabilities.localOutbox === true);
 }
 
@@ -5861,14 +5861,15 @@ function startPurchaseHistoryMatchScanner(db, options = {}) {
   });
 }
 
-async function projectGoofishDetail(client, attempt, worker, detail, postgresStore) {
+async function projectQueuedDetail(client, attempt, worker, detail, postgresStore) {
   const listingId = attempt.task.entityId;
   const listing = attempt.task.payload.listing;
   const sourceContent = detail?.listingContent;
-  if (!sourceContent || sourceContent.site !== 'goofish'
-    || String(sourceContent.itemId) !== listingId.slice('goofish:'.length)
+  const kind = classifyListingUrl(listing.href);
+  if (!sourceContent || kind.type !== 'detail' || sourceContent.site !== kind.site
+    || String(sourceContent.itemId) !== kind.itemId
     || typeof detail.title !== 'string' || !detail.title.trim()) {
-    throw workflowArgError('The captured Goofish detail does not match the requested listing.');
+    throw workflowArgError('The captured detail does not match the requested listing.');
   }
   // Keep the shared fields and remote media references. Worker filesystem paths
   // are private to the browser host and cannot be served by the dashboard.
@@ -5876,7 +5877,7 @@ async function projectGoofishDetail(client, attempt, worker, detail, postgresSto
   for (const key of Object.keys(content)) {
     if (typeof sourceContent[key] === 'string') content[key] = sourceContent[key].slice(0, 12000);
   }
-  content.itemId = listingId.slice('goofish:'.length);
+  content.itemId = kind.itemId;
   content.photos = (Array.isArray(sourceContent.photos) ? sourceContent.photos : [])
     .filter((photo) => typeof photo?.url === 'string' && /^https:\/\//i.test(photo.url))
     .slice(0, 32).map(({ url, major }) => ({ url: url.slice(0, 2048), major: Boolean(major) }));
@@ -5902,7 +5903,7 @@ async function projectGoofishDetail(client, attempt, worker, detail, postgresSto
       } });
     }
     const items = detailMediaItems(record);
-    if (items.length) await media.upsertListingMediaForListing(listingId, items, { source: 'goofish_detail_photo' });
+    if (items.length) await media.upsertListingMediaForListing(listingId, items, { source: `${kind.site}_detail_photo` });
   } else {
     storeListingDetail(client, listingId, record);
   }
@@ -5913,7 +5914,7 @@ async function projectGoofishDetail(client, attempt, worker, detail, postgresSto
     eventAt: nowIso(),
     listingId,
     workerType: 'resolver',
-    strategy: 'goofish_detail',
+    strategy: attempt.task.strategy,
     status: inactive ? content.availabilityStatus : 'done',
   };
   const payload = buildDetailEventContent(listing, record, worker.worker_id);
@@ -5924,7 +5925,7 @@ async function projectGoofishDetail(client, attempt, worker, detail, postgresSto
 
 async function projectGoofishTaskResults(client, attempt, worker, observations, detail, postgresStore) {
   if (attempt.task.taskType === 'resolve_backlog_listing') {
-    return projectGoofishDetail(client, attempt, worker, detail, postgresStore);
+    return projectQueuedDetail(client, attempt, worker, detail, postgresStore);
   }
   if (detail) throw workflowArgError('Search tasks publish listing observations rather than details.');
   const taskId = attempt.task.taskId;
@@ -6678,10 +6679,16 @@ function createServer(options) {
       try {
         const body = await readRequestJson(request);
         const listingId = body?.listingId;
-        if (['listing', 'update'].includes(body?.mode) && typeof listingId === 'string' && /^goofish:[0-9]{9,20}$/.test(listingId)) {
+        const singleListing = ['listing', 'update'].includes(body?.mode) && typeof listingId === 'string' && listingId;
+        if (singleListing) {
           const listing = db.pool ? await db.stores.listings.getHomepageListing(listingId) : getHomepageListing(db, listingId);
           if (!listing) {
             writeJson(response, 404, { error: 'Listing no longer exists.' });
+            return;
+          }
+          const kind = classifyListingUrl(listing.href);
+          if (kind.type !== 'detail' || kind.listingId !== listingId || !['goofish', 'facebook'].includes(kind.site)) {
+            writeJson(response, 400, { error: 'No resolver is available for this marketplace listing.' });
             return;
           }
           const previous = db.pool
@@ -6693,13 +6700,13 @@ function createServer(options) {
             taskSource: 'marketplace-workflow',
             taskType: 'resolve_backlog_listing',
             workerType: 'resolver',
-            strategy: 'goofish_detail',
+            strategy: `${kind.site}_detail`,
             entityType: 'listing',
             entityId: listingId,
             payload: {
-              workflowLabel: 'Resolve Goofish listing',
+              workflowLabel: `Resolve ${kind.site === 'facebook' ? 'Facebook' : 'Goofish'} listing`,
               listingTitle: String(listing.card_title || listing.detail_title || '').slice(0, 500),
-              listing: { listing_id: listingId, source: 'goofish', href: `https://www.goofish.com/item?id=${listingId.slice('goofish:'.length)}` },
+              listing: { listing_id: listingId, source: listing.source, href: kind.href, card_title: String(listing.card_title || '').slice(0, 500) },
             },
           }, {
             activeKey: `listing-resolution:${listingId}`,

@@ -1,5 +1,5 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=profile-readiness-20261204';
+import { bindTaskQueue } from './task-queue.js?v=facebook-resolve-20261204';
 import { createListingsViewer } from './listings-viewer.js?v=leased-resolve-20261204';
 import {
   listingDisplayTitle,
@@ -3045,7 +3045,7 @@ function hasExecutionTargetChoice(workflow) {
 
 function remoteWorkerSupportsTaskProtocol(worker = {}) {
   const capabilities = worker.capabilities && typeof worker.capabilities === 'object' ? worker.capabilities : {};
-  return capabilities.commands === true
+  return capabilities.commands === true && capabilities.leasedFacebookResolve !== true
     && (capabilities.apiVersion === 'v2' || capabilities.taskEnvelope === true || capabilities.localOutbox === true);
 }
 
@@ -4902,6 +4902,7 @@ function remoteWorkerRenderSignature(workers = store.remoteWorkers) {
     latestEventType: worker.latestEventType,
     lastSeenAt: worker.lastSeenAt,
     leasedGoofish: worker.capabilities?.leasedGoofish === true,
+    leasedFacebookResolve: worker.capabilities?.leasedFacebookResolve === true,
     selected: worker.sessionId === store.selectedRemoteWorkerSessionId,
   })));
 }
@@ -4913,7 +4914,8 @@ function remoteWorkerRows(workers = store.remoteWorkers) {
     label: remoteWorkerDisplayLabel(worker),
     workerType: worker.workerType || '',
     strategy: worker.strategy || '',
-    tasks: worker.capabilities?.leasedGoofish === true ? 'Goofish Explore' : '—',
+    tasks: worker.capabilities?.leasedGoofish === true ? 'Goofish Explore / Resolve'
+      : worker.capabilities?.leasedFacebookResolve === true ? 'Facebook Resolve' : '—',
     state: remoteWorkerStateLabel(worker),
     runtimeState: worker.runtimeState || '',
     livenessState: worker.livenessState || '',

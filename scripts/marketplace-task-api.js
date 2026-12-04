@@ -2,6 +2,7 @@ const { randomUUID } = require('node:crypto');
 
 const GOOFISH_SEARCH = { workerType: 'collector', strategy: 'goofish_search' };
 const GOOFISH_RESOLVE = { workerType: 'resolver', strategy: 'goofish_detail' };
+const FACEBOOK_RESOLVE = { workerType: 'resolver', strategy: 'facebook_detail' };
 
 function badRequest(message) {
   return Object.assign(new Error(message), { statusCode: 400, code: 'invalid_task_request' });
@@ -46,20 +47,30 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         const sessionId = decodeURIComponent(workerRoute[1]);
         const worker = await getWorker(sessionId);
         const capabilities = worker && JSON.parse(worker.capabilities_json || '{}');
-        if (capabilities?.leasedGoofish !== true || worker.ended_at || worker.worker_id !== body.workerId) {
-          writeJson(response, 403, { error: { code: 'ineligible_task_worker', message: 'A registered Goofish lease worker is required.' } });
+        const goofish = capabilities?.leasedGoofish === true;
+        const facebook = capabilities?.leasedFacebookResolve === true;
+        if ((!goofish && !facebook) || worker.ended_at || worker.worker_id !== body.workerId) {
+          writeJson(response, 403, { error: { code: 'ineligible_task_worker', message: 'A registered marketplace lease worker is required.' } });
           return true;
         }
         const store = await getStore();
         const action = workerRoute[3];
         if (!action) {
           await store.materializeDue();
-          const resolver = capabilities.leasedGoofishResolve === true;
+          const supported = goofish
+            ? (capabilities.leasedGoofishResolve === true ? [GOOFISH_SEARCH, GOOFISH_RESOLVE] : [GOOFISH_SEARCH])
+            : [FACEBOOK_RESOLVE];
           const readiness = ['ready', 'blocked', 'draining', 'profile_busy'].includes(body.readiness) ? body.readiness : 'unknown';
           writeJson(response, 200, { attempt: await store.claim({
             sessionId,
-            capabilities: resolver ? [GOOFISH_SEARCH, GOOFISH_RESOLVE] : [GOOFISH_SEARCH],
-            worker: { id: worker.worker_id, profileId: capabilities.goofishProfileId, readiness, resolving: resolver },
+            capabilities: supported,
+            worker: {
+              id: worker.worker_id,
+              profileId: goofish ? capabilities.goofishProfileId : capabilities.facebookProfileId,
+              readiness,
+              marketplace: goofish ? 'goofish' : 'facebook',
+              resolving: supported.some((capability) => capability.workerType === 'resolver'),
+            },
           }) });
         } else {
           const lease = { sessionId, taskId: decodeURIComponent(workerRoute[2]), leaseId: body.leaseId };

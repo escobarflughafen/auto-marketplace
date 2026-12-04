@@ -1,15 +1,17 @@
 const { chromiumProfileInUse, isProfileLaunchConflict, profileInUseError } = require('./chromium-profile-availability');
-const { captureDetail } = require('./marketplace-site-goofish');
+const { captureDetail: captureGoofish } = require('./marketplace-site-goofish');
+const { captureDetail: captureFacebook } = require('./marketplace-site-facebook');
 const { safeGoto } = require('./marketplace-utils');
 const { launchWorkerBrowser } = require('./marketplace-browser-boot');
 const { parseArgs, runGoofishSearchTask } = require('./collect-goofish-search-explorer');
 
-function createGoofishTaskExecutor({
+function createMarketplaceBrowserTaskExecutor({
   profile,
+  site = 'goofish',
   idleMs = 10 * 60 * 1000,
   launch = launchWorkerBrowser,
   runTask = runGoofishSearchTask,
-  capture = captureDetail,
+  capture = site === 'facebook' ? captureFacebook : captureGoofish,
   profileInUse = chromiumProfileInUse,
 }) {
   let browser;
@@ -43,7 +45,7 @@ function createGoofishTaskExecutor({
             userDataDir: profile,
             browserMode: 'headless',
             headless: true,
-            locale: 'zh-CN',
+            locale: site === 'goofish' ? 'zh-CN' : undefined,
           });
         } catch (error) {
           if (isProfileLaunchConflict(error)) throw profileInUseError(error);
@@ -83,7 +85,7 @@ function createGoofishTaskExecutor({
         const page = await context.newPage();
         let activePage = page;
         try {
-          const result = await capture(context, page, listing, {}, {
+          const result = await capture(context, page, listing, { taskCapture: true }, {
             safeGoto: async (...args) => { activePage = await safeGoto(...args); return activePage; },
           });
           activePage = result.page;
@@ -102,4 +104,4 @@ function createGoofishTaskExecutor({
   };
 }
 
-module.exports = { createGoofishTaskExecutor };
+module.exports = { createMarketplaceBrowserTaskExecutor, createGoofishTaskExecutor: createMarketplaceBrowserTaskExecutor };

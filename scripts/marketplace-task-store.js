@@ -45,6 +45,7 @@ const SCHEMA = [
     worker_id TEXT NOT NULL,
     profile_id TEXT NOT NULL,
     readiness TEXT NOT NULL,
+    marketplace TEXT NOT NULL DEFAULT 'goofish',
     resolving INTEGER NOT NULL,
     seen_until TEXT NOT NULL
   )`,
@@ -144,6 +145,10 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         if (postgres) await query(`ALTER TABLE marketplace_tasks ADD COLUMN IF NOT EXISTS ${name} ${type}`);
         else if (!columns.some((column) => column.name === name)) await query(`ALTER TABLE marketplace_tasks ADD COLUMN ${name} ${type}`);
       }
+      if (postgres) await query("ALTER TABLE marketplace_task_workers ADD COLUMN IF NOT EXISTS marketplace TEXT NOT NULL DEFAULT 'goofish'");
+      else if (!(await query('PRAGMA table_info(marketplace_task_workers)')).some((column) => column.name === 'marketplace')) {
+        await query("ALTER TABLE marketplace_task_workers ADD COLUMN marketplace TEXT NOT NULL DEFAULT 'goofish'");
+      }
       await query(`CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_key
         ON marketplace_tasks(active_key) WHERE active_key IS NOT NULL AND status IN (${ACTIVE})`);
     });
@@ -232,12 +237,12 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       const now = iso(nowMs);
       if (worker) {
         await query(`
-          INSERT INTO marketplace_task_workers (session_id, worker_id, profile_id, readiness, resolving, seen_until)
-          VALUES (?, ?, ?, ?, ?, ?)
+          INSERT INTO marketplace_task_workers (session_id, worker_id, profile_id, readiness, marketplace, resolving, seen_until)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (session_id) DO UPDATE SET worker_id = excluded.worker_id,
             profile_id = excluded.profile_id, readiness = excluded.readiness,
-            resolving = excluded.resolving, seen_until = excluded.seen_until
-        `, sessionId, worker.id, worker.profileId || '', worker.readiness,
+            marketplace = excluded.marketplace, resolving = excluded.resolving, seen_until = excluded.seen_until
+        `, sessionId, worker.id, worker.profileId || '', worker.readiness, worker.marketplace || 'goofish',
           worker.resolving ? 1 : 0, iso(nowMs + 30_000));
         if (['blocked', 'draining', 'profile_busy'].includes(worker.readiness)) return null;
       }
@@ -265,6 +270,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
               SELECT 1 FROM marketplace_task_workers AS preferred
               WHERE preferred.session_id <> ? AND preferred.readiness = 'ready'
                 AND preferred.resolving = 1 AND preferred.seen_until > ?
+                AND task.strategy = (preferred.marketplace || '_detail')
                 AND ((task.preferred_profile IS NOT NULL AND preferred.profile_id = task.preferred_profile)
                   OR (task.preferred_profile IS NULL AND preferred.worker_id = task.preferred_worker))
                 AND NOT EXISTS (
@@ -329,7 +335,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         `);
         const tasks = await query('SELECT * FROM marketplace_tasks ORDER BY created_at DESC, id LIMIT 100');
         const workers = await query(`
-          SELECT w.session_id, w.worker_id,
+          SELECT w.session_id, w.worker_id, w.marketplace,
             CASE WHEN EXISTS (
               SELECT 1 FROM marketplace_tasks AS task WHERE task.lease_owner = w.session_id
               AND task.status IN (${LEASED}) AND task.lease_expires_at > ?
@@ -337,7 +343,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           FROM marketplace_task_workers AS w WHERE w.seen_until > ? ORDER BY w.worker_id, w.session_id
         `, iso(clock()), iso(clock()));
         return {
-          workers: workers.map((row) => ({ sessionId: row.session_id, workerId: row.worker_id, readiness: row.readiness })),
+          workers: workers.map((row) => ({ sessionId: row.session_id, workerId: row.worker_id, marketplace: row.marketplace, readiness: row.readiness })),
           schedules: schedules.map((row) => ({
             id: row.id,
             task: JSON.parse(row.envelope_json),

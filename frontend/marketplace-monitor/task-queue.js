@@ -48,10 +48,11 @@ export function bindTaskQueue({ root, fetchJson }) {
 
   function setWorkers(nextWorkers) {
     workers = nextWorkers;
-    const ready = workers.filter((worker) => worker.readiness === 'ready');
-    const unknown = workers.some((worker) => worker.readiness === 'unknown');
-    const blocked = workers.some((worker) => worker.readiness === 'blocked');
-    const inUse = workers.some((worker) => worker.readiness === 'profile_busy');
+    const goofishWorkers = workers.filter((worker) => worker.marketplace !== 'facebook');
+    const ready = goofishWorkers.filter((worker) => worker.readiness === 'ready');
+    const unknown = goofishWorkers.some((worker) => worker.readiness === 'unknown');
+    const blocked = goofishWorkers.some((worker) => worker.readiness === 'blocked');
+    const inUse = goofishWorkers.some((worker) => worker.readiness === 'profile_busy');
     readiness.textContent = ready.length
       ? `${ready.length} Goofish ${ready.length === 1 ? 'worker' : 'workers'} ready`
       : unknown ? 'A Goofish worker is available. Sign-in has not been verified.'

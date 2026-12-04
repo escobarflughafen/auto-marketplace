@@ -995,6 +995,7 @@ async function captureListingThumbnails(page, captureDir, baseName, options = {}
     minSize = 48,
     maxSize = 240,
     maxThumbnails = 20,
+    metadataOnly = false,
   } = options;
 
   const thumbnails = [];
@@ -1018,6 +1019,12 @@ async function captureListingThumbnails(page, captureDir, baseName, options = {}
     const width = Number(metadata.width) || 0;
     const height = Number(metadata.height) || 0;
     if (width < minSize || height < minSize || width > maxSize || height > maxSize) {
+      continue;
+    }
+
+    if (metadataOnly) {
+      thumbnails.push({ src: metadata.src, alt: cleanText(metadata.alt), width, height });
+      seenSources.add(metadata.src);
       continue;
     }
 

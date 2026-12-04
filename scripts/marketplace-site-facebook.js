@@ -20,7 +20,7 @@ const {
   writeListingDetailHtmlArtifact,
 } = require('./marketplace-utils');
 const { canonicalizeListingUrl, extractListingId } = require('./marketplace-homepage-db');
-const { listingUnavailableError, sharedListingContent } = require('./marketplace-sites');
+const { listingUnavailableError, sharedListingContent, siteBlockedError } = require('./marketplace-sites');
 
 const id = 'facebook';
 const FACEBOOK_HOST = /(^|\.)facebook\.com$/i;
@@ -109,6 +109,19 @@ async function captureDetail(context, page, listing, options = {}, deps = {}) {
   const log = deps.log || (() => {});
   const captureDir = options.captureDir;
   const activePage = await deps.safeGoto(context, page, listing.href);
+  if (options.taskCapture) {
+    const { describeFacebookMarketplaceSession, isFacebookAdditionalVerificationPage } = require('./marketplace-profile-auth');
+    if (await isFacebookAdditionalVerificationPage(activePage)) {
+      throw siteBlockedError(id, 'FACEBOOK_VERIFICATION_REQUIRED', 'Facebook needs verification on this profile.');
+    }
+    const session = await describeFacebookMarketplaceSession(context, activePage);
+    if (!session.loggedIn) {
+      throw siteBlockedError(id, 'FACEBOOK_LOGIN_REQUIRED', 'Sign in to Facebook on the worker profile before resolving listings.');
+    }
+    if (classifyUrl(activePage.url()).listingId !== String(listing.listing_id)) {
+      throw listingUnavailableError('Facebook did not open the requested listing');
+    }
+  }
   await waitForListingPage(activePage);
   await expandMarketplaceListingDetails(activePage, { logger: log });
 
@@ -118,6 +131,13 @@ async function captureDetail(context, page, listing, options = {}, deps = {}) {
 
   const fallbackTitle = listing.card_title || listing.card_text || listing.listing_id;
   const { listingContent, detailPanel, title } = await readDetailContent(activePage, fallbackTitle, log);
+  if (options.taskCapture) {
+    const photos = await captureListingThumbnails(activePage, null, '', { metadataOnly: true });
+    return {
+      page: activePage,
+      detailRecord: { title, listingContent: facebookListingContent(listingContent, listing.listing_id, photos) },
+    };
+  }
   const baseName = `${listing.listing_id}-${slugify(title)}`;
   const screenshotPath = path.join(captureDir, `${baseName}.${options.screenshotFormat === 'png' ? 'png' : 'jpg'}`);
 
