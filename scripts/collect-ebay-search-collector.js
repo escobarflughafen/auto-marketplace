@@ -1,8 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('playwright');
+const { applyBrowserBootArg, isBrowserBootArg, launchWorkerBrowser } = require('./marketplace-browser-boot');
 const {
-  buildChromiumLaunchOptions,
   createLogger,
   ensureDir,
   cleanText,
@@ -273,13 +272,11 @@ function parseArgs(argv) {
         options.workerScreenshotQuality = parseIntegerFlag(readFlagValue(argv, index, arg), arg, 1);
         index += 1;
         break;
-      case '--headed':
-        options.headless = false;
-        break;
-      case '--headless':
-        options.headless = true;
-        break;
       default:
+        if (isBrowserBootArg(arg)) {
+          index += applyBrowserBootArg(options, argv, index) - 1;
+          break;
+        }
         if (!arg.startsWith('--') && !options.query) {
           options.query = arg;
           options.queryInputs.push(options.query);
@@ -966,16 +963,17 @@ async function main() {
     },
   });
 
-  const context = await chromium.launchPersistentContext(resolvedUserDataDir, buildChromiumLaunchOptions({
+  const browser = await launchWorkerBrowser({
+    userDataDir: resolvedUserDataDir,
+    browserMode: options.browserMode,
     headless: options.headless,
-    viewport: { width: 1440, height: 1200 },
-  }));
+    xvfbScreen: options.xvfbScreen,
+    log: (message) => appendLog(options.logFile, message),
+  });
+  const { context } = browser;
   appendCollectorWorkflowEvent(db, options, 'browser_context_ready', {
     status: 'running',
-    payload: {
-      userDataDir: resolvedUserDataDir,
-      headless: options.headless,
-    },
+    payload: browser.describe(),
   });
   appendCollectorWorkflowEvent(db, options, 'session_ready', {
     status: 'ready',
@@ -1088,7 +1086,7 @@ async function main() {
       status: 'closing',
       payload: { reason: lifecycle.shutdownRequested ? 'shutdown' : 'complete' },
     });
-    await context.close().catch(() => {});
+    await browser.close();
     appendCollectorWorkflowEvent(db, options, 'browser_context_closed', {
       status: 'closed',
       payload: { reason: lifecycle.shutdownRequested ? 'shutdown' : 'complete' },

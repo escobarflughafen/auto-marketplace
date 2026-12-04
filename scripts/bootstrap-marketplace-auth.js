@@ -1,7 +1,6 @@
 const path = require('path');
-const { chromium } = require('playwright');
+const { applyBrowserBootArg, isBrowserBootArg, launchWorkerBrowser } = require('./marketplace-browser-boot');
 const {
-  buildChromiumLaunchOptions,
   createLogger,
   ensureDir,
 } = require('./marketplace-utils');
@@ -76,16 +75,14 @@ function parseArgs(argv) {
       case '--use-credentials':
         options.useCredentials = true;
         break;
-      case '--headed':
-        options.headless = false;
-        break;
-      case '--headless':
-        options.headless = true;
-        break;
       case '--json':
         options.json = true;
         break;
       default:
+        if (isBrowserBootArg(arg)) {
+          index += applyBrowserBootArg(options, argv, index) - 1;
+          break;
+        }
         throw new Error(`Unknown argument: ${arg}`);
     }
   }
@@ -106,10 +103,13 @@ async function runBootstrap(options) {
   await ensureDir(resolvedUserDataDir);
   log(`auth_bootstrap_start user_data_dir=${resolvedUserDataDir} headless=${options.headless} auth_mode=${options.authMode}`);
 
-  const context = await chromium.launchPersistentContext(resolvedUserDataDir, buildChromiumLaunchOptions({
+  const browser = await launchWorkerBrowser({
+    userDataDir: resolvedUserDataDir,
+    browserMode: options.browserMode,
     headless: options.headless,
-    viewport: { width: 1440, height: 1200 },
-  }));
+    xvfbScreen: options.xvfbScreen,
+  });
+  const { context } = browser;
 
   try {
     const page = await ensureFacebookMarketplaceLogin(context, {
@@ -134,7 +134,7 @@ async function runBootstrap(options) {
       ...session,
     };
   } finally {
-    await context.close().catch(() => {});
+    await browser.close();
   }
 }
 

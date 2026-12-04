@@ -10,11 +10,10 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
-const { buildChromiumLaunchOptions } = require('./marketplace-utils');
+const { applyBrowserBootArg, isBrowserBootArg, launchWorkerBrowser } = require('./marketplace-browser-boot');
 
 function usage() {
-  return 'Usage: node scripts/live-operator-browser.js --user-data-dir DIR [--url URL] [--headed] [--heartbeat-file FILE] [--idle-seconds N]';
+  return 'Usage: node scripts/live-operator-browser.js --user-data-dir DIR [--url URL] [--headless|--headed|--gui|--xvfb|--browser-mode MODE] [--xvfb-screen WxHxD] [--heartbeat-file FILE] [--idle-seconds N]';
 }
 
 function parseArgs(argv) {
@@ -24,7 +23,7 @@ function parseArgs(argv) {
     const next = () => { const v = argv[++i]; if (v === undefined) throw new Error(`${arg} needs a value`); return v; };
     if (arg === '--user-data-dir') options.userDataDir = next();
     else if (arg === '--url') options.url = next();
-    else if (arg === '--headed') options.headless = false;
+    else if (isBrowserBootArg(arg)) i += applyBrowserBootArg(options, argv, i) - 1;
     else if (arg === '--heartbeat-file') options.heartbeatFile = next();
     else if (arg === '--idle-seconds') options.idleSeconds = Number.parseInt(next(), 10);
     else if (arg === '--help') { console.log(usage()); process.exit(0); }
@@ -40,17 +39,21 @@ const log = (line) => process.stdout.write(`[${new Date().toISOString()}] ${line
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const userDataDir = path.resolve(options.userDataDir);
-  fs.mkdirSync(userDataDir, { recursive: true });
-  const context = await chromium.launchPersistentContext(userDataDir, buildChromiumLaunchOptions({
+  // same boot as the workers, so pages look alike
+  const browser = await launchWorkerBrowser({
+    userDataDir,
+    browserMode: options.browserMode,
     headless: options.headless,
-    viewport: { width: 1440, height: 1200 }, // same as the workers, so pages look alike
-  }));
+    xvfbScreen: options.xvfbScreen,
+    log,
+  });
+  const { context } = browser;
   let closing = false;
   const close = async (reason) => {
     if (closing) return;
     closing = true;
     log(`operator_browser_closing reason=${reason}`);
-    await context.close().catch(() => {});
+    await browser.close();
     process.exit(0);
   };
   process.on('SIGTERM', () => close('sigterm'));

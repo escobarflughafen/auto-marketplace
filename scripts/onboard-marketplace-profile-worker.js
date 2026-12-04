@@ -1,8 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('playwright');
+const { applyBrowserBootArg, isBrowserBootArg, launchWorkerBrowser } = require('./marketplace-browser-boot');
 const {
-  buildChromiumLaunchOptions,
   createLogger,
   ensureDir,
 } = require('./marketplace-utils');
@@ -106,16 +105,14 @@ function parseArgs(argv) {
         options.screenshotDir = readFlagValue(argv, index, arg);
         index += 1;
         break;
-      case '--headed':
-        options.headless = false;
-        break;
-      case '--headless':
-        options.headless = true;
-        break;
       case '--json':
         options.json = true;
         break;
       default:
+        if (isBrowserBootArg(arg)) {
+          index += applyBrowserBootArg(options, argv, index) - 1;
+          break;
+        }
         throw new Error(`Unknown argument: ${arg}`);
     }
   }
@@ -324,6 +321,7 @@ async function handleCommands(page, db, options, state) {
 async function run(options) {
   const { db } = openMarketplaceHomepageDatabase(options.dbPath);
   const resolvedUserDataDir = resolvePath(options.userDataDir);
+  let browser = null;
   let context = null;
   let screenshotIndex = 0;
   const state = {
@@ -355,10 +353,13 @@ async function run(options) {
         headless: options.headless,
       },
     });
-    context = await chromium.launchPersistentContext(resolvedUserDataDir, buildChromiumLaunchOptions({
+    browser = await launchWorkerBrowser({
+      userDataDir: resolvedUserDataDir,
+      browserMode: options.browserMode,
       headless: options.headless,
-      viewport: { width: 1440, height: 1200 },
-    }));
+      xvfbScreen: options.xvfbScreen,
+    });
+    context = browser.context;
     let page = await currentFacebookPage(context);
     await page.goto(options.startUrl, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(async () => {
       await page.goto('https://www.facebook.com/login', { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
@@ -497,8 +498,8 @@ async function run(options) {
     });
     throw new Error(reason);
   } finally {
-    if (context) {
-      await context.close().catch(() => {});
+    if (browser) {
+      await browser.close();
     }
     closeMarketplaceHomepageDatabase(db);
   }
