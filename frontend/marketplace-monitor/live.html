@@ -36,7 +36,9 @@
     .live-stage.control img { touch-action: none; }
     .live-stage:focus-visible { box-shadow: inset 0 0 0 3px var(--accent); }
     .live-stage.control:focus-visible { box-shadow: inset 0 0 0 3px var(--bad); }
-    .live-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; color: #b8b8b8; font: 13px/1.5 var(--sans); text-align: center; white-space: pre-line; }
+    .live-msg[hidden] { display: none; }
+    /* the message never blocks the picture's mouse input, even while it is showing */
+    .live-msg { pointer-events: none; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; color: #b8b8b8; font: 13px/1.5 var(--sans); text-align: center; white-space: pre-line; }
     .live-meta { padding: 7px 10px; gap: 6px 12px; }
     .live-meta .status.live { color: var(--good); }
     .live-meta .status.on { color: var(--bad); }

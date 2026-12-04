@@ -92,6 +92,12 @@
     showMsg('Connecting…');
     const img = $('screen');
     img.onload = () => { state.frames += 1; showMsg(''); };
+    // Chrome does not reliably fire load for each part of a live (MJPEG) stream: hide the
+    // "Connecting…" message as soon as the first picture has arrived
+    clearInterval(state.firstFrameTimer);
+    state.firstFrameTimer = setInterval(() => {
+      if (img.naturalWidth > 0) { clearInterval(state.firstFrameTimer); showMsg(''); }
+    }, 150);
     img.onerror = () => { if (state.streamKey === key) { showMsg('The stream stopped. Retrying…'); state.streamKey = ''; } };
     img.src = withToken(`/api/live-browsers/${encodeURIComponent(state.browserId)}/stream?target=${encodeURIComponent(state.targetId)}&_=${Date.now()}`);
     img.alt = `Live picture of browser ${state.browserId}`;
