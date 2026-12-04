@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const { createGoofishTaskExecutor } = require('./goofish-task-executor');
 const { DatabaseSync } = require('node:sqlite');
 const { listedAgoToUnixRange } = require('./marketplace-listed-time-normalizer');
 const { RemoteWorkerApiClient } = require('./remote-worker-api-client');
@@ -86,6 +87,7 @@ function parseArgs(argv) {
     eventsFile: '',
     json: false,
     adapterArgs: [],
+    persistentGoofishProfile: process.env.REMOTE_WORKER_GOOFISH_PROFILE || '',
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -475,6 +477,9 @@ class RemoteWorkerRuntime {
     this.sessionId = getState(this.db, 'session', {})?.sessionId || '';
     this.shutdownRequested = false;
     this.drainRequested = false;
+    this.goofish = options.persistentGoofishProfile
+      ? createGoofishTaskExecutor({ profile: options.persistentGoofishProfile })
+      : null;
   }
 
   close() {
@@ -685,11 +690,13 @@ class RemoteWorkerRuntime {
     return { acked: pending.length };
   }
 
-  async pollCommands() {
+  async pollCommands({ controlsOnly = false } = {}) {
     const result = await this.api.pollCommands(this.sessionId, { limit: 25 });
     const commands = result.commands || [];
     const executable = [];
     for (const command of commands) {
+      const executableCommand = ['run_collector_once', 'execute_task'].includes(command.commandType);
+      if (controlsOnly && executableCommand) continue;
       const existing = getLocalCommand(this.db, command.commandId);
       appendLocalCommand(this.db, command);
       if (command.commandType === 'drain') {
@@ -701,7 +708,7 @@ class RemoteWorkerRuntime {
       if (existing?.completedAt || existing?.ackedAt) {
         continue;
       }
-      if (!['run_collector_once', 'execute_task'].includes(command.commandType)) {
+      if (!executableCommand) {
         await this.ackCommandDurably(command, {
           status: 'acked',
           payload: { accepted: true },
@@ -765,7 +772,11 @@ class RemoteWorkerRuntime {
       '--snapshot-file', paths.snapshotFile,
       '--once',
     ];
-    const result = await runNodeScript(args);
+    const result = strategy === 'goofish_search' && this.goofish
+      ? await this.goofish.run(args.slice(1))
+          .then(() => ({ code: 0 }))
+          .catch((error) => ({ code: 1, stderr: error.message || String(error) }))
+      : await runNodeScript(args);
     const replay = await this.replayCollectorAdapterRun(paths.adapterDbPath, adapterRunId, {
       workerType: overrides.workerType || 'collector',
       strategy,
@@ -1020,23 +1031,49 @@ class RemoteWorkerRuntime {
     return result;
   }
 
+  async whileWorking(execute) {
+    let heartbeat;
+    let controls;
+    const tick = () => {
+      if (!heartbeat) {
+        heartbeat = this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'working')
+          .catch(() => null).finally(() => { heartbeat = null; });
+      }
+    };
+    const poll = () => {
+      if (!controls) {
+        controls = this.pollCommands({ controlsOnly: true })
+          .catch(() => null).finally(() => { controls = null; });
+      }
+    };
+    tick();
+    const heartbeatTimer = setInterval(tick, this.options.heartbeatIntervalMs || 30000);
+    const controlTimer = setInterval(poll, this.options.pollIntervalMs || 5000);
+    try {
+      return await execute();
+    } finally {
+      clearInterval(heartbeatTimer);
+      clearInterval(controlTimer);
+      await Promise.all([heartbeat, controls]);
+    }
+  }
+
   async runOnce() {
     await this.registerSession();
     await this.sendHeartbeat('starting');
     await this.syncPendingUploads({ drainAll: true });
     await this.syncPendingCommandAcks();
     const commands = await this.pollCommands();
-    const executableCommands = commands.filter((command) => ['run_collector_once', 'execute_task'].includes(command.commandType));
+    const executableCommands = commands;
     const commandResults = [];
     for (const command of executableCommands) {
-      if (command.commandType === 'execute_task') {
-        commandResults.push(await this.executeTaskCommand(command));
-      } else {
-        commandResults.push(await this.executeCollectorCommand(command));
-      }
+      if (this.drainRequested || this.shutdownRequested) break;
+      commandResults.push(await this.whileWorking(() => command.commandType === 'execute_task'
+        ? this.executeTaskCommand(command)
+        : this.executeCollectorCommand(command)));
     }
     if (executableCommands.length > 0) {
-      await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : 'idle');
+      await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
       return {
         sessionId: this.sessionId,
         commands,
@@ -1047,9 +1084,9 @@ class RemoteWorkerRuntime {
         backpressure: null,
       };
     }
-    if (isCollectorRuntime(this.options)) {
-      const collectorResult = await this.executeCollectorAdapterRun();
-      await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : 'idle');
+    if (isCollectorRuntime(this.options) && !this.drainRequested && !this.shutdownRequested && !this.goofish) {
+      const collectorResult = await this.whileWorking(() => this.executeCollectorAdapterRun());
+      await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
       return {
         sessionId: this.sessionId,
         commands,
@@ -1066,7 +1103,7 @@ class RemoteWorkerRuntime {
     for (const claim of claimsResult.claims || []) {
       claimResults.push(await this.executeClaim(claim));
     }
-    await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : 'idle');
+    await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
     return {
       sessionId: this.sessionId,
       commands,
@@ -1112,7 +1149,11 @@ async function run(options) {
   try {
     return await (options.once ? runtime.runOnce() : runtime.runContinuous());
   } finally {
-    runtime.close();
+    try {
+      await runtime.goofish?.close();
+    } finally {
+      runtime.close();
+    }
   }
 }
 

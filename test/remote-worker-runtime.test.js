@@ -724,3 +724,45 @@ test('parseArgs forwards collector-specific flags to the adapter runtime', () =>
     '--homepage-search',
   ]);
 });
+
+test('a drain received during a task prevents the next command from starting', { timeout: 2000 }, async (t) => {
+  const root = createTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = new RemoteWorkerRuntime({
+    localDbPath: path.join(root, 'worker.db'),
+    workerId: 'worker',
+    workerToken: 'test-token',
+    hostUrl: 'http://127.0.0.1',
+    heartbeatIntervalMs: 5,
+    pollIntervalMs: 20,
+  });
+  t.after(() => runtime.close());
+  runtime.sessionId = 'session';
+  runtime.syncPendingUploads = async () => {};
+  runtime.syncPendingCommandAcks = async () => {};
+  const heartbeats = [];
+  runtime.sendHeartbeat = async (state) => heartbeats.push(state);
+  const first = { commandId: 'first', commandType: 'execute_task' };
+  const second = { commandId: 'second', commandType: 'execute_task' };
+  const drain = { commandId: 'drain', commandType: 'drain' };
+  let polls = 0;
+  let drainAck;
+  const drained = new Promise((resolve) => { drainAck = resolve; });
+  runtime.api.pollCommands = async () => ({
+    commands: polls++ === 0 ? [first, second] : [first, second, drain],
+  });
+  runtime.api.ackCommand = async (sessionId, commandId) => {
+    assert.equal(commandId, drain.commandId);
+    drainAck();
+  };
+  const executed = [];
+  runtime.executeTaskCommand = async (command) => {
+    executed.push(command.commandId);
+    await drained;
+  };
+  const result = await runtime.runOnce();
+  assert.deepEqual(executed, ['first']);
+  assert.equal(result.drainRequested, true);
+  assert.ok(heartbeats.filter((state) => state === 'working').length >= 2);
+  assert.equal(heartbeats.at(-1), 'draining');
+});

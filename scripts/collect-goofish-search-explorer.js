@@ -1033,6 +1033,24 @@ async function runRound(page, db, options, state, apiCapture) {
   return { cycleSummary };
 }
 
+// Each invocation owns its page and DB connection. The caller owns the browser.
+async function runGoofishSearchTask(context, options) {
+  const { db } = openMarketplaceHomepageDatabase(options.dbPath);
+  let page;
+  try {
+    page = await context.newPage();
+    const capture = createGoofishApiCapture(options);
+    await capture.attach(page);
+    return await runRound(page, db, options, { roundNumber: 1, seedIndex: 0 }, capture);
+  } finally {
+    try {
+      if (page) await page.close();
+    } finally {
+      closeMarketplaceHomepageDatabase(db);
+    }
+  }
+}
+
 function computeJitteredRefreshMs(refreshSeconds, jitterMin, jitterMax) {
   const baseMs = refreshSeconds * 1000;
   const multiplier = jitterMin + (Math.random() * (jitterMax - jitterMin));
@@ -1198,5 +1216,6 @@ module.exports = {
   goofishPriceText,
   normalizeGoofishApiCard,
   parseArgs,
+  runGoofishSearchTask,
   shouldRetryGoofishSearchViaHomepage,
 };

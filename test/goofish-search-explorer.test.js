@@ -145,3 +145,39 @@ test('Goofish search explorer retries loading-only direct pages through homepage
   assert.equal(shouldRetryGoofishSearchViaHomepage({ isLoadingOnly: true, isChallenge: true }, 1), false);
   assert.equal(shouldRetryGoofishSearchViaHomepage({ isLoadingOnly: true, isChallenge: false }, 2), false);
 });
+
+test('persistent Goofish executor reuses its profile browser and recovers after a crash', async () => {
+  const { createGoofishTaskExecutor } = require('../scripts/goofish-task-executor');
+  const contexts = [];
+  const closed = [];
+  const calls = [];
+  const worker = createGoofishTaskExecutor({
+    profile: '/worker/profile',
+    launch: async (options) => {
+      assert.equal(options.userDataDir, '/worker/profile');
+      const context = {};
+      contexts.push(context);
+      return { context, close: async () => closed.push(context) };
+    },
+    runTask: async (context, options) => {
+      calls.push([context, options.query]);
+      return { cycleSummary: { collectionStats: {
+        stopReason: options.query === 'crash' ? 'browser_crashed' : 'max_pages',
+      } } };
+    },
+  });
+
+  try {
+    await worker.run(['--query', 'Leica']);
+    await worker.run(['--query', 'Pentax']);
+    assert.equal(contexts.length, 1);
+    assert.deepEqual(calls, [[contexts[0], 'Leica'], [contexts[0], 'Pentax']]);
+    await assert.rejects(worker.run(['--query', 'crash']), /browser_crashed/);
+    assert.deepEqual(closed, [contexts[0]]);
+    await worker.run(['--query', 'Nikon']);
+    assert.equal(contexts.length, 2);
+  } finally {
+    await worker.close();
+  }
+  assert.deepEqual(closed, contexts);
+});
