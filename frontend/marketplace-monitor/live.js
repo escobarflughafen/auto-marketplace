@@ -110,6 +110,7 @@
     const c = browser?.control;
     if (c?.held && c.workerWaiting) chip(`worker paused before ${c.waitingBefore} (pid ${c.workerPid})`, 'pending');
     else if (c?.held && c.workerPaused) chip(`worker pausing… finishing its current step (pid ${c.workerPid})`, 'processing');
+    else if (browser?.operator) chip('opened by hand · closes after 10 min unused', '');
     else if (c?.held) chip('no worker attached to pause', '');
     if (c?.held && !state.control) chip('someone else has control', 'error');
     if (state.lastInput) chip(`last input ${state.lastInput.type} · ${state.lastInput.ms} ms`, /failed/.test(state.lastInput.type) ? 'error' : '');
