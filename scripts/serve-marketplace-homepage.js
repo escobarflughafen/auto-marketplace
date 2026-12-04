@@ -1,3 +1,4 @@
+const { summarizeListingPriceCounts, normalizeCountRows } = require('./marketplace-price-review');
 const { createLiveViewApi } = require('./marketplace-live-view');
 const fs = require('fs');
 const path = require('path');
@@ -3654,70 +3655,13 @@ function writeCsv(response, filename, rows, fields) {
   response.end(`${renderCsv(rows, fields)}\n`);
 }
 
-function nullableNumber(value) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function normalizeCountRows(rows) {
-  return (rows || [])
-    .map((row) => [String(row.label || 'unknown'), Number.parseInt(row.count, 10) || 0])
-    .filter((item) => item[1] > 0);
-}
-
-function buildPriceHistogramFromBuckets(bucketRows, histogramQuery, pricedCount) {
-  const min = nullableNumber(histogramQuery.min);
-  const max = nullableNumber(histogramQuery.max);
-  const total = Number.parseInt(pricedCount, 10) || 0;
-  if (!total || min === null || max === null) {
-    return [];
-  }
-  if (min === max) {
-    return [{ min, max, count: total }];
-  }
-
-  const binCount = Math.max(2, histogramQuery.binCount || 6);
-  const width = Number(histogramQuery.width) > 0 ? Number(histogramQuery.width) : (max - min) / binCount;
-  const counts = new Map((bucketRows || []).map((row) => [
-    Number.parseInt(row.bucket, 10) || 0,
-    Number.parseInt(row.count, 10) || 0,
-  ]));
-  return Array.from({ length: binCount }, (_item, index) => ({
-    min: min + width * index,
-    max: index === binCount - 1 ? max : min + width * (index + 1),
-    count: counts.get(index) || 0,
-  }));
-}
-
 function readListingsResultStats(db, options = {}) {
   const queries = buildListingsStatsQueries(options);
-  const summary = db.prepare(queries.priceSummary.sql).get(...queries.priceSummary.params) || {};
-  const pricedCount = Number.parseInt(summary.pricedCount, 10) || 0;
-  const priceMin = nullableNumber(summary.priceMin);
-  const priceMax = nullableNumber(summary.priceMax);
-  const histogramQuery = queries.priceHistogram({
-    min: priceMin,
-    max: priceMax,
-    binCount: 6,
-  });
-  const histogramRows = pricedCount > 0
-    ? db.prepare(histogramQuery.sql).all(...histogramQuery.params)
-    : [];
-  const median = pricedCount > 0
-    ? db.prepare(queries.priceMedian.sql).get(...queries.priceMedian.params)
-    : {};
-
-  const totalRows = Number.parseInt(summary.totalRows, 10) || 0;
+  const rows = (query) => db.prepare(query.sql).all(...query.params);
   return {
-    pricedCount,
-    unpricedCount: Math.max(0, totalRows - pricedCount),
-    priceMin,
-    priceMax,
-    priceAverage: nullableNumber(summary.priceAverage),
-    priceMedian: nullableNumber(median?.priceMedian),
-    priceHistogram: buildPriceHistogramFromBuckets(histogramRows, histogramQuery, pricedCount),
-    statusCounts: normalizeCountRows(db.prepare(queries.statusCounts.sql).all(...queries.statusCounts.params)),
-    sourceCounts: normalizeCountRows(db.prepare(queries.sourceCounts.sql).all(...queries.sourceCounts.params)),
+    ...summarizeListingPriceCounts(rows(queries.priceCounts)),
+    statusCounts: normalizeCountRows(rows(queries.statusCounts)),
+    sourceCounts: normalizeCountRows(rows(queries.sourceCounts)),
   };
 }
 

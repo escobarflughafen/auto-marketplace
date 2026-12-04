@@ -78,9 +78,9 @@ function createSqliteBackedPsqlRunner(dbPath) {
       if (/COUNT\(\*\) AS total/.test(sql)) {
         const spec = sqliteQueries.buildCountQuery({ query });
         rows = [db.prepare(spec.sql).get(...spec.params) || {}];
-      } else if (/COUNT\(\*\) AS "totalRows"/.test(sql) || /COUNT\(\*\) AS totalRows/.test(sql)) {
-        const spec = sqliteQueries.buildListingsStatsQueries({ query }).priceSummary;
-        rows = [db.prepare(spec.sql).get(...spec.params) || {}];
+      } else if (/GROUP BY amount, currency/.test(sql)) {
+        const spec = sqliteQueries.buildListingsStatsQueries({ query }).priceCounts;
+        rows = db.prepare(spec.sql).all(...spec.params);
       } else {
         const spec = sqliteQueries.buildListingsQuery({ query, limit, offset: 0, sort: query.includes('leica') ? 'price' : 'recent', sortDirection: query.includes('leica') ? 'desc' : '' });
         rows = db.prepare(spec.sql).all(...spec.params);

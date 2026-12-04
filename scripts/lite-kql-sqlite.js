@@ -1,3 +1,4 @@
+const { sqlite: reviewPrice, listingStatsQueries } = require('./marketplace-price-review');
 const { LISTING_PRICE_SQL, resolveField } = require('./lite-kql-fields');
 const { parseLiteKql, looksLikeLiteKql } = require('./lite-kql-parser');
 const { planLiteKql, clampLimit } = require('./lite-kql-planner');
@@ -58,7 +59,7 @@ function textConditionForColumn(column, operator, value) {
 }
 
 function textConditionForField(field, operator, value) {
-  const columns = field.columns || [field.column].filter(Boolean);
+  const columns = field.columns || [sqlExpressionForField(field)].filter(Boolean);
   const parts = columns.map((column) => textConditionForColumn(column, operator, value));
   if (parts.length === 1) return parts[0];
   const joiner = operator.startsWith('!') || operator === '!=' ? ' AND ' : ' OR ';
@@ -247,7 +248,8 @@ function buildLiteListingsQuery(options = {}) {
         detail_seller_name,
         screenshot_path,
         snapshot_path,
-        ${LISTING_PRICE_SQL} AS numeric_price
+        ${LISTING_PRICE_SQL} AS numeric_price,
+        ${reviewPrice.currency} AS price_currency
       FROM homepage_listings
       ${where.sql}
       ${orderByFromPlan(plan, options)}
@@ -290,105 +292,13 @@ function buildLiteCountQuery(options = {}) {
   };
 }
 
-function statsQueriesFromWhere(parsedQuery, where) {
-  const pricedRowsSql = `
-    SELECT ${LISTING_PRICE_SQL} AS numeric_price
-    FROM homepage_listings
-    ${where.sql}
-  `;
-  return {
-    parsedQuery,
-    priceSummary: {
-      sql: `
-        SELECT
-          COUNT(*) AS totalRows,
-          COUNT(numeric_price) AS pricedCount,
-          MIN(numeric_price) AS priceMin,
-          MAX(numeric_price) AS priceMax,
-          AVG(numeric_price) AS priceAverage
-        FROM (${pricedRowsSql}) priced_rows
-      `,
-      params: where.params,
-    },
-    priceMedian: {
-      sql: `
-        WITH priced_rows AS (
-          ${pricedRowsSql}
-        ),
-        numbered AS (
-          SELECT
-            numeric_price,
-            ROW_NUMBER() OVER (ORDER BY numeric_price) AS rowNumber,
-            COUNT(*) OVER () AS rowCount
-          FROM priced_rows
-          WHERE numeric_price IS NOT NULL
-        )
-        SELECT AVG(numeric_price) AS priceMedian
-        FROM numbered
-        WHERE rowNumber IN ((rowCount + 1) / 2, (rowCount + 2) / 2)
-      `,
-      params: where.params,
-    },
-    statusCounts: {
-      sql: `
-        SELECT COALESCE(NULLIF(detail_status, ''), 'unknown') AS label, COUNT(*) AS count
-        FROM homepage_listings
-        ${where.sql}
-        GROUP BY label
-        ORDER BY count DESC, label ASC
-        LIMIT 12
-      `,
-      params: where.params,
-    },
-    sourceCounts: {
-      sql: `
-        SELECT COALESCE(NULLIF(source, ''), 'unknown') AS label, COUNT(*) AS count
-        FROM homepage_listings
-        ${where.sql}
-        GROUP BY label
-        ORDER BY count DESC, label ASC
-        LIMIT 12
-      `,
-      params: where.params,
-    },
-    priceHistogram(range = {}) {
-      const min = Number(range.min);
-      const max = Number(range.max);
-      const binCount = Math.max(2, Math.min(Number.parseInt(range.binCount, 10) || 6, 20));
-      const width = Number.isFinite(min) && Number.isFinite(max) && max > min
-        ? (max - min) / binCount
-        : 1;
-      return {
-        sql: `
-          SELECT bucket, COUNT(*) AS count
-          FROM (
-            SELECT
-              CASE
-                WHEN numeric_price >= ? THEN ?
-                ELSE CAST((numeric_price - ?) / ? AS INTEGER)
-              END AS bucket
-            FROM (${pricedRowsSql}) priced_rows
-            WHERE numeric_price IS NOT NULL
-          ) bucketed
-          GROUP BY bucket
-          ORDER BY bucket ASC
-        `,
-        params: [max, binCount - 1, min, width, ...where.params],
-        binCount,
-        min,
-        max,
-        width,
-      };
-    },
-  };
-}
-
 function buildLiteListingsStatsQueries(options = {}) {
   const plan = ensurePlan(options.query || '', options);
   const where = whereFromPlan(plan, options.excludeListingIds);
-  return statsQueriesFromWhere(
+  return listingStatsQueries(
     { mode: 'lite-kql', source: plan.source, plan, diagnostics: plan.diagnostics, warnings: plan.warnings },
     where,
+    reviewPrice,
   );
 }
 

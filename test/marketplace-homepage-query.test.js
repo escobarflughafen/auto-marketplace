@@ -145,16 +145,11 @@ test('buildListingsStatsQueries aggregates the full filtered result without pagi
     excludeListingIds: ['queued-a'],
   });
 
-  assert.match(stats.priceSummary.sql, /COUNT\(numeric_price\) AS pricedCount/);
-  assert.doesNotMatch(stats.priceSummary.sql, /LIMIT \? OFFSET \?/);
+  assert.match(stats.priceCounts.sql, /GROUP BY amount, currency/);
+  assert.doesNotMatch(stats.priceCounts.sql, /LIMIT \? OFFSET \?/);
   assert.match(stats.statusCounts.sql, /GROUP BY label/);
-  assert.deepEqual(stats.priceSummary.params, ['%pentax%', '%pentax%', 2000, 'queued-a']);
+  assert.deepEqual(stats.priceCounts.params, ['%pentax%', '%pentax%', 2000, 'queued-a']);
 
-  const histogram = stats.priceHistogram({ min: 2000, max: 5000, binCount: 6 });
-  assert.match(histogram.sql, /GROUP BY bucket/);
-  assert.equal(histogram.binCount, 6);
-  assert.deepEqual(histogram.params.slice(0, 4), [5000, 5, 2000, 500]);
-  assert.deepEqual(histogram.params.slice(4), stats.priceSummary.params);
 });
 
 test('buildListingsStatsQueries supports lite KQL filters', () => {
@@ -164,9 +159,9 @@ test('buildListingsStatsQueries supports lite KQL filters', () => {
   });
 
   assert.equal(stats.parsedQuery.mode, 'lite-kql');
-  assert.match(stats.priceSummary.sql, /FROM homepage_listings/);
-  assert.doesNotMatch(stats.priceSummary.sql, /LIMIT \? OFFSET \?/);
-  assert.deepEqual(stats.priceSummary.params, [1000, '%leica%', '%leica%', 'queued-b']);
+  assert.match(stats.priceCounts.sql, /FROM homepage_listings/);
+  assert.doesNotMatch(stats.priceCounts.sql, /LIMIT \? OFFSET \?/);
+  assert.deepEqual(stats.priceCounts.params, [1000, '%leica%', '%leica%', 'queued-b']);
 });
 
 
@@ -180,7 +175,7 @@ test('PostgreSQL listing query compiles legacy filters with dollar placeholders'
   assert.equal(query.parsedQuery.dialect, 'postgres');
   assert.match(query.sql, /FROM homepage_listings/);
   assert.match(query.sql, /detail_status = \$11/);
-  assert.ok(query.sql.includes("REPLACE(REPLACE(REPLACE(detail_price, 'CA$'"));
+  assert.match(query.sql, /AS price_currency/);
   assert.match(query.sql, /LIMIT \$13 OFFSET \$14/);
   assert.doesNotMatch(query.sql, /LIMIT \? OFFSET \?/);
   assert.equal(query.limit, 25);
@@ -188,7 +183,7 @@ test('PostgreSQL listing query compiles legacy filters with dollar placeholders'
   assert.deepEqual(query.params.slice(-4), ['done', 500, 25, 10]);
 });
 
-test('PostgreSQL query helpers compile ids, count, stats, and histogram shapes', () => {
+test('PostgreSQL query helpers compile ids, count, and currency stats', () => {
   const ids = buildPostgresListingIdsQuery({
     query: 'status != done and title contains "nikon"',
     sort: 'latest',
@@ -213,12 +208,7 @@ test('PostgreSQL query helpers compile ids, count, stats, and histogram shapes',
     query: 'title contains "pentax" and price >= 2000',
     excludeListingIds: ['queued-a'],
   });
-  assert.match(stats.priceSummary.sql, /COUNT\(\*\) AS "totalRows"/);
-  assert.ok(stats.priceSummary.sql.includes("REPLACE(REPLACE(REPLACE(detail_price, 'CA$'"));
-  assert.deepEqual(stats.priceSummary.params, ['%pentax%', '%pentax%', 2000, 'queued-a']);
-
-  const histogram = stats.priceHistogram({ min: 2000, max: 5000, binCount: 6 });
-  assert.match(histogram.sql, /FLOOR\(\(numeric_price - \$7\) \/ \$8\)::BIGINT/);
-  assert.doesNotMatch(histogram.sql, /CAST\(/);
-  assert.deepEqual(histogram.params, ['%pentax%', '%pentax%', 2000, 'queued-a', 5000, 5, 2000, 500]);
+  assert.match(stats.priceCounts.sql, /GROUP BY amount, currency/);
+  assert.match(stats.priceCounts.sql, /AS DOUBLE PRECISION/);
+  assert.deepEqual(stats.priceCounts.params, ['%pentax%', '%pentax%', 2000, 'queued-a']);
 });

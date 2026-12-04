@@ -243,6 +243,43 @@ test('homepage collector submits per-keyword target settings', async () => {
   }
 });
 
+test('price reviewer separates currency charts and filters by currency', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5_000);
+  const listingsQueries = [];
+  try {
+    await page.route(/\/api\/listings\?/, async (route) => {
+      listingsQueries.push(new URL(route.request().url()).searchParams.get('q'));
+      const response = await route.fetch();
+      const data = await response.json();
+      return route.fulfill({ response, json: { ...data, stats: { ...data.stats, resultStatsDeferred: true } } });
+    });
+    await page.route(/\/api\/listings\/stats\?/, (route) => route.fulfill({
+      json: { resultStats: {
+        pricedCount: 2,
+        priceByCurrency: [
+          { currency: 'CAD', priceMin: 200, priceMax: 200, priceMedian: 200, priceAverage: 200, priceHistogram: [{ min: 200, max: 200, count: 1 }] },
+          { currency: 'CNY', priceMin: 800, priceMax: 800, priceMedian: 800, priceAverage: 800, priceHistogram: [{ min: 800, max: 800, count: 1 }] },
+        ],
+      } },
+    }));
+    await page.goto(baseUrl + '/?token=test-token');
+    await page.locator('#queryResultMetaButton').click();
+    await page.getByText('CAD price distribution').waitFor();
+    await page.getByText('CNY price distribution').waitFor();
+    const queryRequest = page.waitForRequest((req) => new URL(req.url()).searchParams.get('q')?.includes('currency == "CNY"'));
+    await page.getByRole('button', { name: /Filter to CNY\s+800/ }).click();
+    await queryRequest;
+    assert.ok(listingsQueries.some((query) => query?.includes('currency == "CNY"')));
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
 test('listing table freezes title and opens detail from visible row content', async () => {
   const mockServer = createMockMarketplaceMonitorServer();
   const baseUrl = await mockServer.start();

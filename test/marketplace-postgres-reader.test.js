@@ -60,13 +60,17 @@ test('createMarketplacePostgresReader executes listing and count queries through
   assert.equal(pool.ended, true);
 });
 
-test('createMarketplacePostgresReader reads result stats with pg camelCase aliases intact', async () => {
+test('createMarketplacePostgresReader reads result stats per currency', async () => {
   const pool = createFakePool((sql) => {
-    if (/AS "totalRows"/.test(sql)) {
-      return [{ totalRows: '4', pricedCount: '3', priceMin: '100', priceMax: '700', priceAverage: '400' }];
+    if (/GROUP BY amount, currency/.test(sql)) {
+      return [
+        { currency: 'CAD', amount: '100', count: '1' },
+        { currency: 'CAD', amount: '500', count: '1' },
+        { currency: 'CAD', amount: '700', count: '1' },
+        { currency: 'CNY', amount: '900.5', count: '2' },
+        { currency: 'UNK', amount: null, count: '1' },
+      ];
     }
-    if (/AS "priceMedian"/.test(sql)) return [{ priceMedian: '500' }];
-    if (/GROUP BY bucket/.test(sql)) return [{ bucket: '0', count: '1' }, { bucket: '5', count: '2' }];
     if (/detail_status/.test(sql)) return [{ label: 'done', count: '3' }];
     if (/source/.test(sql)) return [{ label: 'search', count: '4' }];
     return [];
@@ -77,16 +81,16 @@ test('createMarketplacePostgresReader reads result stats with pg camelCase alias
     excludeListingIds: ['queued-a'],
   });
 
-  assert.equal(stats.pricedCount, 3);
+  assert.equal(stats.pricedCount, 5);
   assert.equal(stats.unpricedCount, 1);
-  assert.equal(stats.priceMin, 100);
-  assert.equal(stats.priceMax, 700);
-  assert.equal(stats.priceAverage, 400);
-  assert.equal(stats.priceMedian, 500);
+  assert.equal(stats.priceMedian, null);
+  const [cad, cny] = stats.priceByCurrency;
+  assert.equal(cad.priceMedian, 500);
+  assert.equal(cad.priceHistogram.length, 6);
+  assert.equal(cny.priceAverage, 900.5);
+  assert.deepEqual(cny.priceHistogram, [{ min: 900.5, max: 900.5, count: 2 }]);
   assert.deepEqual(stats.statusCounts, [['done', 3]]);
   assert.deepEqual(stats.sourceCounts, [['search', 4]]);
-  assert.equal(stats.priceHistogram.length, 6);
-  assert.equal(pool.calls.length, 5);
-  assert.match(pool.calls[0].sql, /COUNT\(\*\) AS "totalRows"/);
-  assert.match(pool.calls[1].sql, /FLOOR\(\(numeric_price - \$7\) \/ \$8\)::BIGINT/);
+  assert.equal(pool.calls.length, 3);
+  assert.match(pool.calls[0].sql, /GROUP BY amount, currency/);
 });
