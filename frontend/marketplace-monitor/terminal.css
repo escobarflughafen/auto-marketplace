@@ -129,6 +129,11 @@
   font-family: var(--mono);
   letter-spacing: 0.02em;
 }
+:root[data-theme="terminal"] a.tab {
+  /* link tabs follow the terminal button type like the button tabs */
+  font-family: var(--mono);
+  letter-spacing: 0.02em;
+}
 :root[data-theme="terminal"] .subtabs .subtab {
   font-size: 11px;
   letter-spacing: 0.06em;

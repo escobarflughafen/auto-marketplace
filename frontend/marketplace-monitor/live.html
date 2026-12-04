@@ -21,15 +21,21 @@
       document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', colorScheme);
     })();
   </script>
-  <link rel="stylesheet" href="/app/styles.css?v=live-browser-20261203">
-  <link rel="stylesheet" href="/app/terminal.css?v=terminal-theme-20260905">
+  <link rel="stylesheet" href="/app/styles.css?v=ui-consistency-20261204">
+  <link rel="stylesheet" href="/app/terminal.css?v=ui-consistency-20261204">
   <style>
-    /* live-browser-only layout; colours, type, buttons and fields all come from styles.css */
-    .live-toolbar, .live-navbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 10px; background: var(--fill); }
-    .live-toolbar label { display: flex; align-items: center; gap: 6px; flex: 1 1 260px; min-width: 0; color: var(--muted); font-size: 12px; font-weight: 600; }
-    .live-toolbar select { flex: 1 1 auto; }
-    .live-navbar input[type="text"] { flex: 1 1 300px; width: auto; font-family: var(--mono); font-size: 12px; background: var(--field-bg); color: var(--ink); }
-    .live-navbar button { min-width: 38px; }
+    /* Live-browser-only layout. Colours, type and controls come from styles.css; the sizes
+       below repeat the dashboard's own values (measured on the Workers panel) so both pages
+       read as one app: 13px controls, 30px compact buttons, bold 12px muted labels, 12px mono
+       meta text, 12px sans tables. */
+    .live-toolbar, .live-navbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 10px; background: var(--fill); font-size: 13px; }
+    .live-toolbar button, .live-navbar button { padding: 6px 8px; }
+    .live-toolbar label { display: flex; align-items: center; gap: 6px; flex: 1 1 260px; min-width: 0; color: var(--muted); font-size: 12px; font-weight: 700; }
+    .live-toolbar label select { flex: 1 1 auto; font-size: 13px; font-weight: 600; color: var(--ink); }
+    .live-toolbar input[type="text"], .live-navbar input[type="text"] { font-size: 13px; background: var(--field-bg); color: var(--ink); }
+    .live-navbar input[type="text"] { flex: 1 1 300px; width: auto; font-family: var(--mono); }
+    .live-navbar button { min-width: 34px; }
+    .status { line-height: 1.35; }
     .live-stage { position: relative; display: flex; justify-content: center; min-height: 240px; background: #000; line-height: 0; outline: none; }
     .live-stage img { display: block; max-width: 100%; max-height: calc(100vh - 230px); width: auto; height: auto; user-select: none; -webkit-user-drag: none; }
     .live-stage.control { cursor: default; box-shadow: inset 0 0 0 3px var(--bad); }
@@ -44,22 +50,26 @@
     .live-meta .status.on { color: var(--bad); }
     .live-warning { margin: 0; border-bottom: 1px solid var(--line); }
     .live-open .live-open-url { flex: 2 1 360px; }
-    .live-open input[type="text"] { flex: 1 1 auto; width: auto; font-family: var(--mono); font-size: 12px; background: var(--field-bg); color: var(--ink); }
-    .live-hint { flex: 1 1 100%; color: var(--muted); font-size: 12px; }
-    .live-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink); }
+    .live-open input[type="text"] { flex: 1 1 auto; width: auto; font-family: var(--mono); }
+    .live-hint { flex: 1 1 100%; font: 12px var(--mono); color: var(--muted); }
+    .live-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--muted); }
     .live-collected { flex: 1 1 100%; margin: 0; padding: 0 0 0 18px; font: 12px/1.5 var(--mono); color: var(--muted); }
     .live-collected li.ok { color: var(--ink); }
     .live-collected li.bad { color: var(--bad); }
-    .live-rec input[type="text"] { width: auto; flex: 1 1 200px; background: var(--field-bg); color: var(--ink); }
+    .live-rec input[type="text"] { width: auto; flex: 1 1 200px; }
     .live-rec #sessionName { flex: 0 1 150px; }
-    .live-rec select { width: auto; flex: 0 1 180px; }
+    .live-rec select { width: auto; flex: 0 1 180px; font-size: 13px; font-weight: 600; }
     .live-sep { flex: 0 0 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
     .live-rec .status.rec { color: var(--bad); font-weight: 700; }
-    .live-rec-table { width: 100%; border-collapse: collapse; font: 12px var(--mono); }
-    .live-rec-table th, .live-rec-table td { text-align: left; padding: 5px 10px; border-top: 1px solid var(--line-soft); }
-    .live-rec-table th { color: var(--muted); font-weight: 600; background: var(--fill); }
+    .live-section-title { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: none; }
+    /* tables follow the dashboard's Tabulator look */
+    .live-rec-table { width: 100%; border-collapse: collapse; font: 12px/1.35 var(--sans); font-variant-numeric: tabular-nums; background: var(--panel); }
+    .live-rec-table th { text-align: left; padding: 6px 8px; font-weight: 700; color: var(--ink); background: var(--fill-strong); border-bottom: 1px solid var(--line); }
+    .live-rec-table td { text-align: left; padding: 6px 8px; border-top: 1px solid var(--line-soft); }
     .live-recordings a { color: var(--accent); }
-    .live-tips { font-size: 13px; }
+    :root[data-theme="terminal"] .live-rec-table th { font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; }
+    :root[data-theme="terminal"] .live-rec-table td { padding-top: 3px; padding-bottom: 3px; }
+    :root[data-theme="terminal"] .live-toolbar label, :root[data-theme="terminal"] .live-check { font-family: var(--mono); }
     @media (max-width: 640px) {
       .live-toolbar label { flex-basis: 100%; }
       .live-navbar input[type="text"] { flex-basis: 100%; order: -1; }
@@ -157,7 +167,7 @@
       <div class="results-meta live-meta workspace-row" id="status" aria-live="polite"></div>
 
       <div class="workspace-row live-recordings">
-        <div class="live-toolbar"><strong>Recordings</strong><span class="live-hint" style="flex:1 1 auto">Each recording keeps every page visited (picture, HTML, text) and every click and key with the element it hit.</span></div>
+        <div class="live-toolbar"><span class="live-section-title">Recordings</span><span class="live-hint" style="flex:1 1 auto">Each recording keeps every page visited (picture, HTML, text) and every click and key with the element it hit.</span></div>
         <table class="live-rec-table"><thead><tr><th>Started</th><th>Label</th><th>Pages</th><th>Events</th><th>Sign-in</th><th></th></tr></thead><tbody id="recList"><tr><td colspan="6">–</td></tr></tbody></table>
       </div>
 

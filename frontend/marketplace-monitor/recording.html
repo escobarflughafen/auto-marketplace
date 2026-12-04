@@ -17,11 +17,11 @@
       document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme === 'escobarflughafen-noir' || theme === 'terminal' ? 'dark' : 'light');
     })();
   </script>
-  <link rel="stylesheet" href="/app/styles.css?v=live-browser-20261203">
-  <link rel="stylesheet" href="/app/terminal.css?v=terminal-theme-20260905">
+  <link rel="stylesheet" href="/app/styles.css?v=ui-consistency-20261204">
+  <link rel="stylesheet" href="/app/terminal.css?v=ui-consistency-20261204">
   <style>
     .rec-head { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 10px; background: var(--fill); }
-    .rec-head h2 { margin: 0; font-size: 18px; }
+    .rec-head h2 { margin: 0; font-size: 16px; font-weight: 700; }
     .rec-facts { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; }
     .rec-pages { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; padding: 10px; }
     .rec-page { border: 1px solid var(--line-soft); background: var(--panel); font-size: 12px; }
@@ -29,9 +29,13 @@
     .rec-page div { padding: 6px 8px; display: grid; gap: 3px; }
     .rec-page .url { font-family: var(--mono); color: var(--muted); word-break: break-all; }
     .rec-page a { color: var(--accent); margin-right: 8px; }
-    .rec-events { width: 100%; border-collapse: collapse; font: 12px var(--mono); }
-    .rec-events th, .rec-events td { text-align: left; vertical-align: top; padding: 4px 10px; border-top: 1px solid var(--line-soft); }
-    .rec-events th { position: sticky; top: var(--sticky-tabs-height); background: var(--fill); color: var(--muted); }
+    .rec-events { width: 100%; border-collapse: collapse; font: 12px/1.35 var(--mono); background: var(--panel); }
+    .rec-events th, .rec-events td { text-align: left; vertical-align: top; padding: 6px 8px; border-top: 1px solid var(--line-soft); }
+    .rec-events th { position: sticky; top: var(--sticky-tabs-height); font: 700 12px/1.35 var(--sans); color: var(--ink); background: var(--fill-strong); border-bottom: 1px solid var(--line); }
+    :root[data-theme="terminal"] .rec-events th { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; }
+    .status { line-height: 1.35; }
+    .rec-head strong { font-size: 12px; font-weight: 700; color: var(--muted); }
+    .rec-filter label { font-weight: 700; color: var(--muted); }
     .rec-events td.d { word-break: break-word; }
     .rec-events tr.page td { background: var(--accent-soft); }
     .rec-events tr.auth td { font-weight: 700; }

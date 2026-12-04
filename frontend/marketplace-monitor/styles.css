@@ -3706,9 +3706,14 @@ textarea {
   :root[data-theme="classic"] h1 { font-size: 24px; }
 }
 
-/* Live browser link sits among the tab buttons */
+/* Link tabs (Live browser, and every tab on the live/recording pages) must look exactly
+   like the button tabs, which take their text style from the button rule */
 a.tab {
   text-decoration: none;
   display: inline-flex;
   align-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
 }
