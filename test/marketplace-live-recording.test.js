@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { sensitiveField, stripScripts } = require('../scripts/marketplace-live-recording');
+const { redactionReason, sensitiveField, stripScripts } = require('../scripts/marketplace-live-recording');
 const { summarizeState } = require('../scripts/marketplace-live-sessions');
 
 test('recorder never keeps text typed into login, password or code fields', () => {
@@ -41,4 +41,15 @@ test('session summary says whether Facebook is signed in without exposing values
   assert.deepEqual(s.domains, ['facebook.com', 'google.com']);
   assert.ok(!JSON.stringify(s).includes('secret') && !JSON.stringify(s).includes('1000123'), 'no cookie values in the summary');
   assert.equal(summarizeState({ cookies: [{ name: 'c_user', value: '1', domain: '.facebook.com', expires: 1 }] }).facebookLoggedIn, false, 'expired login is not signed in');
+});
+
+test('typed text is kept only for fields known to be ordinary text boxes', () => {
+  assert.equal(redactionReason({ tag: 'input', type: 'search', name: 'q' }), '', 'search box kept');
+  assert.equal(redactionReason({ tag: 'textarea', type: '' }), '', 'message box kept');
+  assert.equal(redactionReason(null), 'unknown field', 'nothing focused: redacted');
+  assert.equal(redactionReason({ tag: 'div', type: '' }), 'unknown field', 'focus on a layer, as when a click misses the field: redacted');
+  assert.equal(redactionReason({ tag: 'iframe', type: '' }), 'unknown field', 'a field inside a frame cannot be checked: redacted');
+  assert.equal(redactionReason({ tag: 'div', type: '', editable: true }), 'unknown field');
+  assert.equal(redactionReason({ tag: 'input', type: 'text', name: 'name', formHasPassword: true }), 'field in a login form');
+  assert.equal(redactionReason({ tag: 'input', type: 'password' }), 'password field');
 });

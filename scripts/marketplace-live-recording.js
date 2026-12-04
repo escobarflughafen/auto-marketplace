@@ -65,8 +65,23 @@ const ACTIVE_FIELD = `(() => {
     autocomplete: (el.getAttribute('autocomplete') || '').toLowerCase(),
     ariaLabel: (el.getAttribute('aria-label') || '').slice(0, 120),
     placeholder: (el.getAttribute('placeholder') || '').slice(0, 120),
+    editable: el.isContentEditable === true,
+    formHasPassword: Boolean(el.closest('form') && el.closest('form').querySelector('input[type=password]')),
   };
 })()`;
+
+// Typed text is kept only when the focused field is positively known to be an ordinary
+// text box (search, plain text, text area). Anything else — no focus, a frame, a widget, a
+// login/password/code field, or a field in a form with a password — is redacted.
+function redactionReason(field) {
+  if (!field) return 'unknown field';
+  const why = sensitiveField(field);
+  if (why) return why;
+  if (field.formHasPassword) return 'field in a login form';
+  const plainInput = field.tag === 'input' && ['', 'text', 'search', 'url', 'number'].includes(field.type);
+  if (plainInput || field.tag === 'textarea') return '';
+  return 'unknown field';
+}
 
 function sensitiveField(field) {
   if (!field) return '';
@@ -230,12 +245,12 @@ function createRecorder({ rootDir, CdpConnection, classify, log = () => {} }) {
         write(rec, { ...base, x: point?.x, y: point?.y, deltaX: action.deltaX || 0, deltaY: action.deltaY || 0 });
       } else if (type === 'text') {
         const field = (await rec.cdp.send('Runtime.evaluate', { expression: ACTIVE_FIELD, returnByValue: true })).result?.value || null;
-        const why = sensitiveField(field);
+        const why = redactionReason(field);
         const text = String(action.text || '');
         write(rec, { ...base, field, text: why ? `[redacted: ${why}, ${text.length} chars]` : text, redacted: Boolean(why) });
       } else if (type === 'key') {
         const field = (await rec.cdp.send('Runtime.evaluate', { expression: ACTIVE_FIELD, returnByValue: true })).result?.value || null;
-        write(rec, { ...base, key: action.key, field, submitsLogin: action.key === 'Enter' && Boolean(sensitiveField(field)) });
+        write(rec, { ...base, key: action.key, field, submitsLogin: action.key === 'Enter' && Boolean(sensitiveField(field) || field?.formHasPassword) });
       } else if (['navigate', 'back', 'forward', 'reload'].includes(type)) {
         write(rec, { ...base, type: `operator_${type}`, url: action.url || '' });
       }
@@ -279,4 +294,4 @@ function createRecorder({ rootDir, CdpConnection, classify, log = () => {} }) {
   return { start, stop, stopAll, beforeInput, list, read, filePath, status, snapshot: (browserId) => { const r = active.get(browserId); return r ? snapshot(r, 'manual') : null; } };
 }
 
-module.exports = { createRecorder, sensitiveField, stripScripts };
+module.exports = { createRecorder, redactionReason, sensitiveField, stripScripts };
