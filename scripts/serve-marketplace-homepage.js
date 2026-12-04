@@ -5815,7 +5815,7 @@ function createServer(options) {
   const remoteWorkerStore = createRemoteWorkerApiStore(options, db);
   const listingReadStore = createListingReadStore(options, db);
   const stopPurchaseHistoryMatchScanner = startPurchaseHistoryMatchScanner(db);
-  const liveView = createLiveViewApi({ rootDir: process.cwd() });
+  const liveView = createLiveViewApi({ rootDir: process.cwd(), db, dbDialect: options.dbDialect || process.env.MARKETPLACE_DB_DIALECT || 'sqlite' });
 
   const handleRequest = async (request, response) => {
     const requestUrl = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
@@ -7000,6 +7000,16 @@ function createServer(options) {
           const remoteTask = await createRemoteWorkflowTaskCommand(db, body.workflowId, body.args || [], body, remoteWorkerStore);
           logSlowSection('api_workflows_start', sectionStartedAt, { workflowId: body.workflowId || '', remoteTask: true });
           writeJson(response, 202, { remoteTask });
+          return;
+        }
+        // a browser opened by hand in the Live browser view holds its profile; Chromium
+        // allows one browser per profile, so the worker would fail to launch
+        const argList = Array.isArray(body.args) ? body.args : [];
+        const dirIndex = argList.indexOf('--user-data-dir');
+        const workerProfile = dirIndex >= 0 ? path.resolve(String(argList[dirIndex + 1] || '')) : path.resolve('profiles', 'facebook-marketplace');
+        const holder = workflow && liveView.operatorSessionForProfile(workerProfile);
+        if (holder) {
+          writeJson(response, 409, { error: `A browser opened from the Live browser page is using this profile (${holder.id}). Close it there first.` });
           return;
         }
         const started = startManagedWorkflow(db, body.workflowId, body.args);

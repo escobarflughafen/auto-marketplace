@@ -45,6 +45,10 @@
     catch (error) { showMsg(error.message); return; }
     state.browsers = data.browsers;
     state.canControl = data.canControl;
+    state.canCollect = data.canCollect;
+    if (!$('openProfile').options.length) fillSelect($('openProfile'), data.profiles.map((p) => ({ value: p })), 'facebook-marketplace', (i) => i.value);
+    $('openProfile').disabled = false;
+    $('openToggle').hidden = !data.canControl;
     $('controlBtn').disabled = !data.canControl;
     $('controlBtn').title = data.canControl ? 'Send your clicks, scrolling and typing to this browser' : 'Needs the admin token';
     if (!data.browsers.length) {
@@ -52,7 +56,12 @@
       fillSelect($('browserSel'), [], '', () => '');
       fillSelect($('pageSel'), [], '', () => '');
       stopStream();
-      showMsg('No worker browser is running.\nStart a collector or resolver from the Workers tab; it will appear here within a few seconds.');
+      showMsg(data.canControl
+        ? 'No browser is running.\nOpen one yourself with “Open browser” above, or start a worker from the Workers tab.'
+        : 'No browser is running.\nStart a worker from the Workers tab; it will appear here within a few seconds.');
+      $('openForm').hidden = !data.canControl;
+      $('closeBrowserBtn').hidden = true;
+      renderKind(null);
       renderStatus();
       return;
     }
@@ -67,6 +76,9 @@
     if (state.control && !browser.control?.held) applyControl(false);   // lease ended on the server
     const { page } = current();
     if (page && document.activeElement !== $('urlBox')) $('urlBox').value = page.url;
+    $('closeBrowserBtn').hidden = !(browser.operator && state.canControl);
+    renderKind(page);
+    autoCollect(page);
     startStream();
     renderStatus();
   }
@@ -102,6 +114,88 @@
     if (c?.held && !state.control) chip('someone else has control', 'error');
     if (state.lastInput) chip(`last input ${state.lastInput.type} · ${state.lastInput.ms} ms`, /failed/.test(state.lastInput.type) ? 'error' : '');
   }
+
+  // ---------------- open / close a browser by hand
+  $('openToggle').addEventListener('click', () => { $('openForm').hidden = !$('openForm').hidden; });
+  $('openForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    $('openBtn').disabled = true; $('openHint').textContent = 'Starting the browser…';
+    try {
+      await api('/api/live-browsers/open', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ profile: $('openProfile').value, url: $('openUrl').value.trim() }) });
+      $('openForm').hidden = true;
+      state.browserId = $('openProfile').value; state.targetId = ''; state.streamKey = '';
+      await refresh();
+      await setControl(true);                 // you opened it to use it
+      $('openHint').textContent = 'Uses the workers\' profile, so a Facebook login you do here is kept for them. It closes by itself after 10 minutes unused.';
+    } catch (error) {
+      $('openHint').textContent = `Could not open: ${error.message}`;
+    } finally { $('openBtn').disabled = false; }
+  });
+  $('closeBrowserBtn').addEventListener('click', async () => {
+    if (state.control) await setControl(false);
+    try { await api(`/api/live-browsers/${encodeURIComponent(state.browserId)}/close`, { method: 'POST' }); }
+    catch (error) { state.lastInput = { type: `close failed: ${error.message}`, ms: 0 }; }
+    stopStream(); setTimeout(refresh, 1500);
+  });
+
+  // ---------------- collect the page on screen
+  const KIND_LABEL = { homepage: 'Marketplace feed', search: 'search results', detail: 'listing', other: 'not a listing page' };
+  function renderKind(page) {
+    const k = page?.kind;
+    let text = 'page: –';
+    if (k) {
+      text = `page: ${KIND_LABEL[k.type] || k.type}`;
+      if (k.type === 'search') text += ` · “${k.query}”`;
+      if (k.type === 'detail') text += ` ${k.listingId}`;
+      if (k.type === 'homepage' && (k.area || k.category)) text += ` · ${[k.area, k.category].filter(Boolean).join(' / ')}`;
+      if (k.type === 'other') text += ` (${k.reason})`;
+    }
+    $('pageKind').textContent = text;
+    $('pageKind').className = `status ${k && k.type !== 'other' ? 'done' : ''}`;
+    const can = Boolean(k && k.type !== 'other' && state.canControl && state.canCollect);
+    $('collectBtn').disabled = !can || state.collecting;
+    $('autoCollect').disabled = !(state.canControl && state.canCollect);
+    $('collectBar').title = state.canCollect ? '' : 'Collecting pages needs the admin token and the SQLite deployment';
+  }
+
+  function logCollected(text, ok) {
+    const li = document.createElement('li');
+    li.className = ok ? 'ok' : 'bad';
+    li.textContent = `${new Date().toLocaleTimeString([], { hour12: false })}  ${text}`;
+    $('collected').prepend(li);
+    while ($('collected').children.length > 6) $('collected').lastChild.remove();
+  }
+
+  async function collect(reason = 'manual') {
+    if (state.collecting) return;
+    state.collecting = true; renderKind(current().page);
+    const { page } = current();
+    try {
+      const r = await api(`/api/live-browsers/${encodeURIComponent(state.browserId)}/capture?target=${encodeURIComponent(state.targetId)}`, { method: 'POST' });
+      state.lastCollectedUrl = r.url;
+      if (!r.stored) logCollected(`not collected: ${r.reason}`, false);
+      else if (r.type === 'detail') logCollected(`listing ${r.listingId} → ${r.status}${r.title ? ` · ${r.title}` : ''}${r.price ? ` · ${r.price}` : ''}`, true);
+      else {
+        const o = Object.entries(r.outcomes || {}).map(([k, v]) => `${k} ${v}`).join(', ');
+        logCollected(`${KIND_LABEL[r.type]}${r.query ? ` “${r.query}”` : ''} → ${r.cards} listing${r.cards === 1 ? '' : 's'}${o ? ` (${o})` : ''}${reason === 'auto' ? ' · auto' : ''}`, r.cards > 0);
+      }
+    } catch (error) {
+      logCollected(`collect failed: ${error.message}`, false);
+      state.lastCollectedUrl = page?.url;      // do not retry the same page in a loop
+    } finally {
+      state.collecting = false; renderKind(current().page);
+    }
+  }
+  $('collectBtn').addEventListener('click', () => collect('manual'));
+
+  // auto-collect: once per address, after the page has stayed on it for a moment
+  function autoCollect(page) {
+    if (!$('autoCollect').checked || !page || page.kind?.type === 'other' || !page.kind) return;
+    if (page.url !== state.settleUrl) { state.settleUrl = page.url; state.settleSince = Date.now(); return; }
+    if (page.url !== state.lastCollectedUrl && Date.now() - state.settleSince >= 2500) collect('auto');
+  }
+  $('autoCollect').addEventListener('change', () => { state.lastCollectedUrl = $('autoCollect').checked ? '' : state.lastCollectedUrl; });
 
   // ---------------- control
   async function send(action) {
@@ -234,4 +328,5 @@
 
   refresh();
   setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+  setInterval(() => { if (!document.hidden && $('autoCollect').checked) refresh(); }, 1000); // notice new pages sooner
 })();

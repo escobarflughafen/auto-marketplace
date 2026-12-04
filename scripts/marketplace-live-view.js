@@ -24,6 +24,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const { liveViewDir, pauseFile, pausedFile } = require('./marketplace-operator-pause');
 
 const DEFAULTS = { quality: 55, maxWidth: 1280, maxFps: 10 };
@@ -354,6 +355,100 @@ function createLiveViewApi(options = {}, env = process.env) {
     fs.renameSync(tmp, pauseFile(pauseDir, pid));
   };
   const clearPause = (pid) => { try { fs.rmSync(pauseFile(pauseDir, pid), { force: true }); } catch {} };
+  // ---- browsers opened by hand (no worker): profile id -> { child, heartbeatFile, startedAt, url }
+  const operatorSessions = new Map();
+  const rootDir = path.resolve(options.rootDir || process.cwd());
+  const touch = (file) => { try { const t = new Date(); fs.utimesSync(file, t, t); } catch { try { fs.writeFileSync(file, ''); } catch {} } };
+  const heartbeat = setInterval(() => {      // keep a session open while someone watches or controls it
+    for (const [id, session] of operatorSessions) {
+      const watched = [...hubs.values()].some((hub) => hub.key.startsWith(`${id}/`) && hub.viewers.size);
+      if (watched || controls.has(id)) touch(session.heartbeatFile);
+    }
+  }, 30000);
+  heartbeat.unref?.();
+
+  function operatorSessionForProfile(profileDir) {
+    const wanted = path.resolve(profileDir);
+    for (const [id, session] of operatorSessions) if (session.profileDir === wanted) return { id, ...session };
+    return null;
+  }
+
+  async function openOperatorBrowser(profileId, url, idleSeconds) {
+    if (!SAFE_ID.test(profileId)) throw Object.assign(new Error('Invalid profile name'), { status: 400 });
+    if ((await listBrowsers()).some((b) => b.id === profileId)) {
+      throw Object.assign(new Error('A browser is already running on this profile; use Take control instead.'), { status: 409 });
+    }
+    const profileDir = path.join(roots[0], profileId);
+    const logDir = path.join(rootDir, 'artifacts', 'live-view');
+    fs.mkdirSync(logDir, { recursive: true });
+    const heartbeatFile = path.join(logDir, `operator-${profileId}.heartbeat`);
+    touch(heartbeatFile);
+    const logFile = path.join(logDir, `operator-${profileId}.log`);
+    const out = fs.openSync(logFile, 'a');
+    try { fs.rmSync(path.join(profileDir, PORT_FILE), { force: true }); } catch {}
+    const child = spawn(process.execPath, [path.join(__dirname, 'live-operator-browser.js'),
+      '--user-data-dir', profileDir, '--url', url, '--heartbeat-file', heartbeatFile, '--idle-seconds', String(idleSeconds)], {
+      cwd: rootDir, env: { ...process.env, MARKETPLACE_LIVE_VIEW: '1' }, stdio: ['ignore', out, out],
+    });
+    fs.closeSync(out);
+    const session = { child, profileDir, heartbeatFile, logFile, startedAt: Date.now(), url };
+    operatorSessions.set(profileId, session);
+    child.on('exit', (code) => {
+      if (operatorSessions.get(profileId) === session) operatorSessions.delete(profileId);
+      releaseControl(profileId, 'operator_browser_closed');
+      log(`live_view_operator_browser_exited profile=${profileId} code=${code}`);
+    });
+    // wait until the browser answers on its DevTools port (or the process gives up)
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      if (child.exitCode !== null) {
+        const tail = fs.readFileSync(logFile, 'utf8').trim().split('\n').slice(-3).join(' ');
+        const inUse = /ProcessSingleton|SingletonLock|already in use|profile.*(?:locked|in use)/i.test(tail);
+        throw Object.assign(new Error(inUse ? 'This profile is in use by another browser (a worker?). Use Take control on that browser instead.' : `The browser did not start: ${tail.slice(-300)}`), { status: inUse ? 409 : 500 });
+      }
+      if ((await listBrowsers()).some((b) => b.id === profileId)) {
+        log(`live_view_operator_browser_opened profile=${profileId} pid=${child.pid}`);
+        return { id: profileId, pid: child.pid };
+      }
+    }
+    child.kill('SIGTERM');
+    throw Object.assign(new Error('The browser took too long to start'), { status: 504 });
+  }
+
+  function closeOperatorBrowser(profileId) {
+    const session = operatorSessions.get(profileId);
+    if (!session) return false;
+    session.child.kill('SIGTERM');
+    setTimeout(() => { if (session.child.exitCode === null) session.child.kill('SIGKILL'); }, 8000).unref();
+    return true;
+  }
+
+  // ---- collect the page on screen (see marketplace-manual-capture.js)
+  async function capturePage(browser, page) {
+    if (!options.db) throw Object.assign(new Error('Page collection is not available here'), { status: 501 });
+    if (options.dbDialect && options.dbDialect !== 'sqlite') {
+      throw Object.assign(new Error('Page collection needs the SQLite deployment'), { status: 501 });
+    }
+    const { chromium } = require('playwright');
+    const { captureMarketplacePage } = require('./marketplace-manual-capture');
+    const remote = await chromium.connectOverCDP(`http://127.0.0.1:${browser.port}`, { timeout: 10000 });
+    try {
+      for (const candidate of remote.contexts().flatMap((c) => c.pages())) {
+        const session = await candidate.context().newCDPSession(candidate);
+        const info = await session.send('Target.getTargetInfo').catch(() => null);
+        await session.detach().catch(() => {});
+        if (info?.targetInfo?.targetId === page.targetId) {
+          const result = await captureMarketplacePage(candidate, options.db, { rootDir });
+          log(`live_view_page_collected browser=${browser.id} type=${result.type} stored=${result.stored} cards=${result.cards ?? ''} listing=${result.listingId || ''}`);
+          return result;
+        }
+      }
+      throw Object.assign(new Error('That page is no longer open'), { status: 404 });
+    } finally {
+      await remote.close().catch(() => {}); // over CDP this only disconnects; the browser keeps running
+    }
+  }
+
   const readWaiting = (pid) => { try { return JSON.parse(fs.readFileSync(pausedFile(pauseDir, pid), 'utf8')); } catch { return null; } };
   const log = options.log || ((line) => console.log(`[${new Date().toISOString()}] ${line}`));
 
@@ -420,10 +515,12 @@ function createLiveViewApi(options = {}, env = process.env) {
             port,
             browser: version.Browser,
             control: controlState(entry.name),
+            operator: operatorSessions.has(entry.name) ? { pid: operatorSessions.get(entry.name).child.pid, startedAt: new Date(operatorSessions.get(entry.name).startedAt).toISOString() } : null,
             pages: targets.filter((t) => t.type === 'page').map((t) => ({
               targetId: t.id,
               url: t.url,
               title: t.title,
+              kind: require('./marketplace-manual-capture').classifyMarketplaceUrl(t.url), // lazy: avoids a require cycle
               webSocketDebuggerUrl: t.webSocketDebuggerUrl,
               streaming: hubs.has(`${entry.name}/${t.id}`) ? hubs.get(`${entry.name}/${t.id}`).viewers.size : 0,
             })),
@@ -443,7 +540,7 @@ function createLiveViewApi(options = {}, env = process.env) {
   }
 
   function publicBrowser(b) {
-    return { id: b.id, port: b.port, browser: b.browser, control: b.control, pages: b.pages.map(({ webSocketDebuggerUrl, ...rest }) => rest) };
+    return { id: b.id, port: b.port, browser: b.browser, control: b.control, operator: b.operator, pages: b.pages.map(({ webSocketDebuggerUrl, ...rest }) => rest) };
   }
 
   async function readJsonBody(request, limit = 16 * 1024) {
@@ -469,11 +566,38 @@ function createLiveViewApi(options = {}, env = process.env) {
 
     if (pathname === '/api/live-browsers' && request.method === 'GET') {
       const browsers = (await listBrowsers()).map(publicBrowser);
-      writeJson(response, 200, { enabled, settings, canControl: Boolean(access.canWrite), browsers });
+      let profiles = [];
+      try { profiles = fs.readdirSync(roots[0], { withFileTypes: true }).filter((e) => e.isDirectory() && SAFE_ID.test(e.name)).map((e) => e.name); } catch {}
+      if (!profiles.includes('facebook-marketplace')) profiles.unshift('facebook-marketplace');
+      writeJson(response, 200, { enabled, settings, canControl: Boolean(access.canWrite), canCollect: Boolean(options.db) && (!options.dbDialect || options.dbDialect === 'sqlite'), profiles, browsers });
       return true;
     }
 
-    const match = pathname.match(/^\/api\/live-browsers\/([^/]+)\/(stream|input|snapshot|control)$/);
+    if (pathname === '/api/live-browsers/open' && request.method === 'POST') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      let body;
+      try { body = await readJsonBody(request); } catch (error) { writeJson(response, 400, { error: error.message }); return true; }
+      const url = String(body.url || 'https://www.facebook.com/marketplace/');
+      if (!/^https?:\/\//i.test(url)) { writeJson(response, 400, { error: 'Only http and https addresses can be opened' }); return true; }
+      try {
+        const opened = await openOperatorBrowser(String(body.profile || 'facebook-marketplace'), url, Number(env.MARKETPLACE_LIVE_VIEW_IDLE_SECONDS) || 600);
+        writeJson(response, 201, { ok: true, ...opened });
+      } catch (error) {
+        writeJson(response, error.status || 500, { error: error.message });
+      }
+      return true;
+    }
+
+    const closeMatch = pathname.match(/^\/api\/live-browsers\/([^/]+)\/close$/);
+    if (closeMatch && request.method === 'POST') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      const id = decodeURIComponent(closeMatch[1]);
+      if (!closeOperatorBrowser(id)) { writeJson(response, 404, { error: 'Only browsers opened from this page can be closed here; stop workers from the Workers tab.' }); return true; }
+      writeJson(response, 200, { ok: true });
+      return true;
+    }
+
+    const match = pathname.match(/^\/api\/live-browsers\/([^/]+)\/(stream|input|snapshot|control|capture)$/);
     if (!match) { writeJson(response, 404, { error: 'Not found' }); return true; }
     const [, browserId, action] = match;
     const targetId = requestUrl.searchParams.get('target') || '';
@@ -511,6 +635,16 @@ function createLiveViewApi(options = {}, env = process.env) {
       });
       request.socket.setNoDelay(true);
       hub.addViewer(response);
+      return true;
+    }
+
+    if (action === 'capture' && request.method === 'POST') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      try {
+        writeJson(response, 200, await capturePage(found.browser, found.page));
+      } catch (error) {
+        writeJson(response, error.status || 500, { error: error.message });
+      }
       return true;
     }
 
@@ -590,10 +724,12 @@ function createLiveViewApi(options = {}, env = process.env) {
 
   function close() {
     for (const id of [...controls.keys()]) releaseControl(id, 'server_shutdown'); // never leave a worker frozen
+    for (const id of [...operatorSessions.keys()]) closeOperatorBrowser(id);
+    clearInterval(heartbeat);
     for (const hub of hubs.values()) hub.shutdown();
   }
 
-  return { enabled, settings, roots, listBrowsers, handle, close };
+  return { enabled, settings, roots, listBrowsers, handle, close, operatorSessionForProfile, openOperatorBrowser, closeOperatorBrowser };
 }
 
 module.exports = {

@@ -41,6 +41,13 @@
     .live-meta .status.live { color: var(--good); }
     .live-meta .status.on { color: var(--bad); }
     .live-warning { margin: 0; border-bottom: 1px solid var(--line); }
+    .live-open .live-open-url { flex: 2 1 360px; }
+    .live-open input[type="text"] { flex: 1 1 auto; width: auto; font-family: var(--mono); font-size: 12px; background: var(--field-bg); color: var(--ink); }
+    .live-hint { flex: 1 1 100%; color: var(--muted); font-size: 12px; }
+    .live-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink); }
+    .live-collected { flex: 1 1 100%; margin: 0; padding: 0 0 0 18px; font: 12px/1.5 var(--mono); color: var(--muted); }
+    .live-collected li.ok { color: var(--ink); }
+    .live-collected li.bad { color: var(--bad); }
     .live-tips { font-size: 13px; }
     @media (max-width: 640px) {
       .live-toolbar label { flex-basis: 100%; }
@@ -81,7 +88,16 @@
         <label for="browserSel">Browser <select id="browserSel"></select></label>
         <label for="pageSel">Page <select id="pageSel"></select></label>
         <button type="button" id="controlBtn" aria-pressed="false" title="Send your clicks, scrolling and typing to this browser">Take control</button>
+        <button type="button" class="secondary" id="closeBrowserBtn" hidden title="Close this browser and give the profile back to the workers">Close browser</button>
+        <button type="button" class="secondary" id="openToggle" title="Open a browser yourself, without a worker">Open browser…</button>
       </div>
+
+      <form class="live-toolbar live-open workspace-row" id="openForm" hidden>
+        <label for="openProfile">Profile <select id="openProfile"></select></label>
+        <label for="openUrl" class="live-open-url">Start at <input type="text" id="openUrl" value="https://www.facebook.com/marketplace/" spellcheck="false"></label>
+        <button type="submit" id="openBtn">Open browser</button>
+        <span class="live-hint" id="openHint">Uses the workers' profile, so a Facebook login you do here is kept for them. It closes by itself after 10 minutes unused.</span>
+      </form>
 
       <div class="access-warning live-warning" id="controlWarn" hidden>
         <div>
@@ -103,6 +119,13 @@
       <div class="live-stage workspace-row" id="stage" tabindex="0" aria-label="Live picture of the browser">
         <img id="screen" alt="">
         <div class="live-msg" id="msg">Looking for running browsers…</div>
+      </div>
+
+      <div class="live-toolbar live-collect workspace-row" id="collectBar">
+        <span class="status" id="pageKind">page: –</span>
+        <button type="button" id="collectBtn" title="Save the listings on this page (or this listing's details) like a worker would">Collect this page</button>
+        <label class="live-check" for="autoCollect"><input type="checkbox" id="autoCollect"> Auto-collect every Marketplace page I open</label>
+        <ol class="live-collected" id="collected" aria-live="polite"></ol>
       </div>
 
       <div class="results-meta live-meta workspace-row" id="status" aria-live="polite"></div>

@@ -1,0 +1,66 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const { classifyMarketplaceUrl, captureMarketplacePage } = require('../scripts/marketplace-manual-capture');
+const { openMarketplaceHomepageDatabase, getHomepageListing, closeMarketplaceHomepageDatabase } = require('../scripts/marketplace-homepage-db');
+
+test('classifyMarketplaceUrl recognises feed, search, listing and everything else', () => {
+  const c = (u) => classifyMarketplaceUrl(u);
+  assert.equal(c('https://www.facebook.com/marketplace/').type, 'homepage');
+  assert.deepEqual(c('https://www.facebook.com/marketplace/vancouver/'), { type: 'homepage', area: 'vancouver', category: '' });
+  assert.equal(c('https://www.facebook.com/marketplace/category/electronics').category, 'electronics');
+  assert.deepEqual(c('https://www.facebook.com/marketplace/vancouver/search?query=pentax%2067&exact=false'), { type: 'search', query: 'pentax 67', area: 'vancouver' });
+  assert.equal(c('https://m.facebook.com/marketplace/search/?query=leica').query, 'leica');
+  assert.deepEqual(c('https://www.facebook.com/marketplace/item/1234567890/?ref=feed'), { type: 'detail', listingId: '1234567890', href: 'https://www.facebook.com/marketplace/item/1234567890/' });
+  assert.equal(c('https://www.facebook.com/marketplace/search/').type, 'other', 'search without words has nothing to record');
+  assert.equal(c('https://www.facebook.com/marketplace/you/selling').type, 'other');
+  assert.equal(c('https://www.facebook.com/groups/123').type, 'other');
+  assert.equal(c('https://www.google.com/search?q=marketplace').type, 'other');
+  assert.equal(c('https://evil.example/facebook.com/marketplace/item/1/').type, 'other');
+  assert.equal(c('not a url').type, 'other');
+});
+
+function fakePage(url, cards) {
+  return { url: () => url, evaluate: async () => cards };
+}
+
+test('collecting a search page stores its cards as search results with the search words', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'manual-capture-'));
+  const { db } = openMarketplaceHomepageDatabase(path.join(dir, 'm.db'));
+  t.after(() => { closeMarketplaceHomepageDatabase(db); fs.rmSync(dir, { recursive: true, force: true }); });
+  const cards = [
+    { listingId: '111', href: 'https://www.facebook.com/marketplace/item/111/?ref=search', lines: ['CA$900', 'Pentax 67 body', 'Vancouver, BC'], text: 'CA$900 | Pentax 67 body | Vancouver, BC', photos: [] },
+    { listingId: '222', href: 'https://www.facebook.com/marketplace/item/222/', lines: ['CA$1,200', 'Pentax 67II', 'Burnaby, BC'], text: 'CA$1,200 | Pentax 67II | Burnaby, BC', photos: [] },
+  ];
+  const r = await captureMarketplacePage(fakePage('https://www.facebook.com/marketplace/vancouver/search?query=pentax%2067', cards), db, { rootDir: dir });
+  assert.equal(r.type, 'search');
+  assert.equal(r.stored, true);
+  assert.equal(r.cards, 2);
+  const row = getHomepageListing(db, '111');
+  assert.equal(row.source, 'search');
+  assert.equal(row.source_keyword, 'pentax 67');
+  assert.equal(row.detail_status, 'pending', 'cards wait for the resolver like any collected listing');
+  assert.equal(row.href, 'https://www.facebook.com/marketplace/item/111/');
+
+  const again = await captureMarketplacePage(fakePage('https://www.facebook.com/marketplace/vancouver/search?query=pentax%2067', cards), db, { rootDir: dir });
+  assert.equal(Object.values(again.outcomes).reduce((a, b) => a + b, 0), 2);
+  assert.ok(!again.outcomes.inserted && !again.outcomes.new, 'collecting the same page twice does not duplicate listings');
+});
+
+test('collecting the feed stores cards as homepage listings; other pages store nothing', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'manual-capture-'));
+  const { db } = openMarketplaceHomepageDatabase(path.join(dir, 'm.db'));
+  t.after(() => { closeMarketplaceHomepageDatabase(db); fs.rmSync(dir, { recursive: true, force: true }); });
+  const r = await captureMarketplacePage(fakePage('https://www.facebook.com/marketplace/', [
+    { listingId: '333', href: 'https://www.facebook.com/marketplace/item/333/', title: 'Canon AE-1', text: 'CA$150 | Canon AE-1', photos: [] },
+  ]), db, { rootDir: dir });
+  assert.equal(r.type, 'homepage');
+  assert.equal(getHomepageListing(db, '333').source, 'homepage');
+  const other = await captureMarketplacePage(fakePage('https://www.google.com/', []), db, { rootDir: dir });
+  assert.deepEqual([other.type, other.stored], ['other', false]);
+});
