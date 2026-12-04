@@ -247,6 +247,22 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     get(taskId) {
       return transaction(async (query) => taskFromRow((await query('SELECT * FROM marketplace_tasks WHERE id = ?', taskId))[0]));
     },
+    list() {
+      return transaction(async (query) => {
+        const schedules = await query('SELECT * FROM marketplace_task_schedules ORDER BY next_run_at, id LIMIT 100');
+        const tasks = await query('SELECT * FROM marketplace_tasks ORDER BY created_at DESC, id LIMIT 100');
+        return {
+          schedules: schedules.map((row) => ({
+            id: row.id,
+            task: JSON.parse(row.envelope_json),
+            intervalMs: Number(row.interval_ms),
+            nextRunAt: row.next_run_at,
+            enabled: row.enabled === 1,
+          })),
+          tasks: tasks.map(taskFromRow),
+        };
+      });
+    },
     createSchedule({ id, task, intervalMs, maxAttempts = 3, firstRunAt = iso(clock()) }) {
       if (typeof id !== 'string' || !id.trim()) throw new Error('A schedule ID is required');
       positiveInteger(intervalMs, 'intervalMs');
@@ -254,11 +270,17 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       firstRunAt = iso(Date.parse(firstRunAt));
       const envelope = normalizeTaskEnvelope({ ...task, taskId: id });
       return transaction(async (query) => {
-        await query(`
+        const [inserted] = await query(`
           INSERT INTO marketplace_task_schedules (id, envelope_json, interval_ms, next_run_at, max_attempts)
-          VALUES (?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING RETURNING *
         `, id, JSON.stringify(envelope), intervalMs, firstRunAt, maxAttempts);
-        return { id, intervalMs, nextRunAt: firstRunAt, enabled: true };
+        const row = inserted || (await query('SELECT * FROM marketplace_task_schedules WHERE id = ?', id))[0];
+        const { createdAt: _first, ...original } = JSON.parse(row.envelope_json);
+        const { createdAt: _second, ...requested } = envelope;
+        if (Number(row.interval_ms) !== intervalMs || row.max_attempts !== maxAttempts || !isDeepStrictEqual(original, requested)) {
+          throw conflict('Schedule ID was already used for different work.', 'schedule_id_conflict');
+        }
+        return { id, intervalMs, nextRunAt: row.next_run_at, enabled: row.enabled === 1 };
       });
     },
     setScheduleEnabled(id, enabled) {

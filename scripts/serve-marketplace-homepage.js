@@ -101,6 +101,8 @@ const {
   validateRemoteEventEnvelope,
   validateArtifactManifest,
 } = require('./remote-worker-contracts');
+const { openMarketplaceTaskStore } = require('./marketplace-task-store');
+const { createMarketplaceTaskApi } = require('./marketplace-task-api');
 const {
   parseWorkerAuthorization,
 } = require('./remote-worker-auth');
@@ -3826,6 +3828,7 @@ function remoteWorkerStoreModeForOptions(options = {}) {
 function createSqliteRemoteWorkerStore(db) {
   return {
     dialect: 'sqlite',
+    getRemoteWorkerSession: (sessionId) => getRemoteWorkerSession(db, sessionId),
     registerRemoteWorkerSession: (body) => registerRemoteWorkerSession(db, body),
     updateRemoteWorkerHeartbeat: (sessionId, body) => updateRemoteWorkerHeartbeat(db, sessionId, body),
     ingestRemoteWorkerEvents: (sessionId, body) => ingestRemoteWorkerEvents(db, sessionId, body),
@@ -5020,6 +5023,27 @@ function buildRemoteTaskEnvelope(workflowId, workflow, spec, safeArgs, body = {}
   });
 }
 
+function buildScheduledGoofishTask(id, body) {
+  const workflowId = 'goofish-search-explore';
+  const workflow = WORKFLOWS[workflowId];
+  const args = validateWorkflowStartArgs(workflowId, body.args || []);
+  const accepted = new Set([
+    '--query', '--min-price', '--max-price', '--max-pages', '--max-items',
+    '--collect-all', '--page-delay-seconds', '--max-runtime-seconds', '--homepage-search', '--direct-search',
+  ]);
+  for (const arg of args) {
+    if (arg.startsWith('--') && !accepted.has(arg)) throw workflowArgError(`Unsupported scheduled search option: ${arg}`);
+  }
+  if (args.filter((arg) => arg === '--query').length !== 1 || !args[args.indexOf('--query') + 1]?.trim()) {
+    throw workflowArgError('Scheduled Goofish work needs one search query.');
+  }
+  const task = buildRemoteTaskEnvelope(workflowId, workflow, remoteTaskSpecForWorkflow(workflowId, workflow), args);
+  task.taskId = id;
+  // Creation time belongs to the envelope, not to the idempotent task inputs.
+  delete task.payload.requestedAt;
+  return task;
+}
+
 // The SQLite createRemoteWorkerCommand throws on the PostgreSQL runtime; the
 // PostgreSQL store already implements the same insert, it was just never wired
 // up here.
@@ -5817,10 +5841,26 @@ function createServer(options) {
     serverRuntimeOptions.port = options.port;
   }
   const dbOpenOptions = options.dbDialect ? { dbPath: options.dbPath, dialect: options.dbDialect, pool: options.postgresPool, connectionString: options.postgresUrl } : options.dbPath;
-  const { db } = openMarketplaceHomepageDatabase(dbOpenOptions);
+  const { db, dbPath } = openMarketplaceHomepageDatabase(dbOpenOptions);
   const remoteWorkerStore = createRemoteWorkerApiStore(options, db);
   const listingReadStore = createListingReadStore(options, db);
   const stopPurchaseHistoryMatchScanner = startPurchaseHistoryMatchScanner(db);
+  let taskStore;
+  const taskApi = createMarketplaceTaskApi({
+    getStore: () => {
+      taskStore ||= openMarketplaceTaskStore({ dbPath, pool: db.pool }).catch((error) => {
+        taskStore = null;
+        throw error;
+      });
+      return taskStore;
+    },
+    getWorker: (sessionId) => remoteWorkerStore.getRemoteWorkerSession(sessionId),
+    workerAccess: (request) => remoteWorkerAccessForRequest(options, request),
+    readJson: readRequestJson,
+    writeJson,
+    writeAuthError,
+    buildTask: buildScheduledGoofishTask,
+  });
   const liveView = createLiveViewApi({ rootDir: process.cwd(), db, dbDialect: options.dbDialect || process.env.MARKETPLACE_DB_DIALECT || 'sqlite' });
 
   const handleRequest = async (request, response) => {
@@ -5863,6 +5903,8 @@ function createServer(options) {
       && await liveView.handle(request, response, requestUrl, access, { writeJson, writeAuthError })) {
       return;
     }
+
+    if (await taskApi(request, response, requestUrl, access)) return;
 
     if (await handleRemoteWorkerApi(request, response, requestUrl, options, remoteWorkerStore)) {
       return;
@@ -7112,7 +7154,11 @@ function createServer(options) {
     stopPurchaseHistoryMatchScanner();
     Promise.resolve(remoteWorkerStore.close?.()).catch(() => {});
     Promise.resolve(listingReadStore.close?.()).catch(() => {});
-    closeMarketplaceHomepageDatabase(db);
+    if (taskStore) {
+      taskStore.then((store) => store.close()).catch(() => {}).finally(() => closeMarketplaceHomepageDatabase(db));
+    } else {
+      closeMarketplaceHomepageDatabase(db);
+    }
   });
 
   return server;
