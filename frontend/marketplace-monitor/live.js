@@ -68,6 +68,7 @@
       renderStatus();
       return;
     }
+    if (!state.openFormByUser) $('openForm').hidden = true;   // shown automatically only while nothing runs
     if (!data.browsers.some((b) => b.id === state.browserId)) state.browserId = data.browsers[0].id;
     fillSelect($('browserSel'), data.browsers.map((b) => ({ value: b.id, b })), state.browserId, (i) => `${i.b.id} (${i.b.pages.length} page${i.b.pages.length === 1 ? '' : 's'})`);
     state.browserId = $('browserSel').value;
@@ -138,14 +139,14 @@
   }
 
   // ---------------- open / close a browser by hand
-  $('openToggle').addEventListener('click', () => { $('openForm').hidden = !$('openForm').hidden; });
+  $('openToggle').addEventListener('click', () => { $('openForm').hidden = !$('openForm').hidden; state.openFormByUser = !$('openForm').hidden; });
   $('openForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     $('openBtn').disabled = true; $('openHint').textContent = 'Starting the browser…';
     try {
       await api('/api/live-browsers/open', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ profile: $('openProfile').value, url: $('openUrl').value.trim() }) });
-      $('openForm').hidden = true;
+      $('openForm').hidden = true; state.openFormByUser = false;
       state.browserId = $('openProfile').value; state.targetId = ''; state.streamKey = '';
       await refresh();
       await setControl(true);                 // you opened it to use it
