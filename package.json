@@ -12,6 +12,8 @@
     "marketplace:credentials:import": "node scripts/import-marketplace-credential.js",
     "marketplace:home:collect": "node scripts/collect-marketplace-homepage.js",
     "marketplace:search:explore": "node scripts/collect-marketplace-search-explorer.js",
+    "marketplace:ebay:search:collect": "node scripts/collect-ebay-search-collector.js",
+    "marketplace:goofish:search:explore": "node scripts/collect-goofish-search-explorer.js",
     "marketplace:home:process": "node scripts/process-marketplace-homepage-backlog.js",
     "marketplace:home:index": "node scripts/index-marketplace-resolved-listings.js",
     "marketplace:home:backlog:indexes": "node scripts/marketplace-homepage-backlog-indexes.js",
@@ -21,13 +23,20 @@
     "marketplace:home:export": "node scripts/export-marketplace-homepage.js",
     "marketplace:home:serve": "node scripts/serve-marketplace-homepage.js",
     "marketplace:ux:monitor": "node scripts/perf/marketplace-ux-monitor.js",
+    "remote-worker": "node scripts/remote-worker-runtime.js",
     "web:observe": "node scripts/observe-web-interaction.js",
     "marketplace:deploy": "bash scripts/deploy-marketplace.sh",
     "history:normalize-inventory": "node scripts/normalize-inventory-trading-history.js",
     "test:ui:mock": "node test/marketplace-monitor-ui-integration.test.js",
-    "marketplace:poll:mamiya-645af": "bash scripts/start-mamiya-645af-poll.sh"
+    "marketplace:poll:mamiya-645af": "bash scripts/start-mamiya-645af-poll.sh",
+    "marketplace:postgres:export": "node scripts/export-marketplace-postgres-migration.js",
+    "marketplace:postgres:shadow-compare": "node scripts/compare-marketplace-postgres-shadow.js",
+    "marketplace:postgres:status": "node scripts/postgres-migration-status.js",
+    "marketplace:postgres:cutover:inventory": "node scripts/postgres-cutover-inventory.js",
+    "marketplace:postgres:app-smoke": "bash ops/postgres-app-smoke.sh"
   },
   "dependencies": {
+    "pg": "^8.22.0",
     "playwright": "^1.58.2",
     "tabulator-tables": "^6.4.0"
   }

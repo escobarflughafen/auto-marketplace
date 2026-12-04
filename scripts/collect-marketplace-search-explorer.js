@@ -1394,6 +1394,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  readSearchResultItems,
   parseArgs,
   parseKeywordList,
   parseSearchQueryTargets,
@@ -1402,4 +1403,5 @@ module.exports = {
   filterBagKeywordsFromItems,
   computeNextSeedRound,
   chooseRoundQuery,
+  runRound,
 };

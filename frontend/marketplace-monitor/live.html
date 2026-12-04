@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="light">
+  <title>Live Browser · Marketplace Monitor</title>
+  <script>
+    // same theme bootstrap as the dashboard (index.html), so both pages always match
+    (() => {
+      let savedTheme = '';
+      try { savedTheme = localStorage.getItem('marketplace-monitor-theme') || ''; } catch {}
+      const aliases = { parasols: 'escobarflughafen-blanc', dark: 'escobarflughafen-noir' };
+      const candidate = aliases[savedTheme] || savedTheme;
+      const theme = ['escobarflughafen-blanc', 'classic', 'escobarflughafen-noir', 'terminal'].includes(candidate)
+        ? candidate
+        : 'escobarflughafen-blanc';
+      document.documentElement.dataset.theme = theme;
+      if (new URLSearchParams(location.search).get('embedded') === '1') document.documentElement.classList.add('embedded');
+      const colorScheme = theme === 'escobarflughafen-noir' || theme === 'terminal' ? 'dark' : 'light';
+      document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', colorScheme);
+    })();
+  </script>
+  <link rel="stylesheet" href="/app/styles.css?v=ui-consistency-20261204">
+  <link rel="stylesheet" href="/app/terminal.css?v=ui-consistency-20261204">
+  <style>
+    /* Live-browser-only layout. Colours, type and controls come from styles.css; the sizes
+       below repeat the dashboard's own values (measured on the Workers panel) so both pages
+       read as one app: 13px controls, 30px compact buttons, bold 12px muted labels, 12px mono
+       meta text, 12px sans tables. */
+    .live-toolbar, .live-navbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 10px; background: var(--fill); font-size: 13px; }
+    .live-toolbar button, .live-navbar button { padding: 6px 8px; }
+    .live-toolbar label { display: flex; align-items: center; gap: 6px; flex: 1 1 260px; min-width: 0; color: var(--muted); font-size: 12px; font-weight: 700; }
+    .live-toolbar label select { flex: 1 1 auto; font-size: 13px; font-weight: 600; color: var(--ink); }
+    .live-toolbar input[type="text"], .live-navbar input[type="text"] { font-size: 13px; background: var(--field-bg); color: var(--ink); }
+    .live-navbar input[type="text"] { flex: 1 1 300px; width: auto; font-family: var(--mono); }
+    .live-navbar button { min-width: 34px; }
+    .status { line-height: 1.35; }
+    .live-stage { position: relative; display: flex; justify-content: center; min-height: 240px; background: #000; line-height: 0; outline: none; }
+    .live-stage img { display: block; max-width: 100%; max-height: calc(100vh - 230px); width: auto; height: auto; user-select: none; -webkit-user-drag: none; }
+    .live-stage.control { cursor: default; box-shadow: inset 0 0 0 3px var(--bad); }
+    .live-stage.control img { touch-action: none; }
+    .live-stage:focus-visible { box-shadow: inset 0 0 0 3px var(--accent); }
+    .live-stage.control:focus-visible { box-shadow: inset 0 0 0 3px var(--bad); }
+    .live-msg[hidden] { display: none; }
+    /* the message never blocks the picture's mouse input, even while it is showing */
+    .live-msg { pointer-events: none; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; color: #b8b8b8; font: 13px/1.5 var(--sans); text-align: center; white-space: pre-line; }
+    .live-meta { padding: 7px 10px; gap: 6px 12px; }
+    .live-meta .status.live { color: var(--good); }
+    .live-meta .status.on { color: var(--bad); }
+    .live-warning { margin: 0; border-bottom: 1px solid var(--line); }
+    .live-open .live-open-url { flex: 2 1 360px; }
+    .live-open input[type="text"] { flex: 1 1 auto; width: auto; font-family: var(--mono); }
+    .live-hint { flex: 1 1 100%; font: 12px var(--mono); color: var(--muted); }
+    .live-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--muted); }
+    .live-collected { flex: 1 1 100%; margin: 0; padding: 0 0 0 18px; font: 12px/1.5 var(--mono); color: var(--muted); }
+    .live-collected li.ok { color: var(--ink); }
+    .live-collected li.bad { color: var(--bad); }
+    .live-rec input[type="text"] { width: auto; flex: 1 1 200px; }
+    .live-rec #sessionName { flex: 0 1 150px; }
+    .live-rec select { width: auto; flex: 0 1 180px; font-size: 13px; font-weight: 600; }
+    .live-sep { flex: 0 0 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
+    .live-rec .status.rec { color: var(--bad); font-weight: 700; }
+    .live-section-title { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: none; }
+    /* tables follow the dashboard's Tabulator look */
+    .live-rec-table { width: 100%; border-collapse: collapse; font: 12px/1.35 var(--sans); font-variant-numeric: tabular-nums; background: var(--panel); }
+    .live-rec-table th { text-align: left; padding: 6px 8px; font-weight: 700; color: var(--ink); background: var(--fill-strong); border-bottom: 1px solid var(--line); }
+    .live-rec-table td { text-align: left; padding: 6px 8px; border-top: 1px solid var(--line-soft); }
+    .live-recordings a { color: var(--accent); }
+    :root[data-theme="terminal"] .live-rec-table th { font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; }
+    :root[data-theme="terminal"] .live-rec-table td { padding-top: 3px; padding-bottom: 3px; }
+    :root[data-theme="terminal"] .live-toolbar label, :root[data-theme="terminal"] .live-check { font-family: var(--mono); }
+    /* embedded in the dashboard's Live browser tab: the dashboard already shows the banner and tabs */
+    html.embedded .hero, html.embedded nav.tabs, html.embedded #tokenWarning { display: none !important; }
+    html.embedded .shell { padding: 0; min-height: 0; }
+    html.embedded .workspace-surface { margin-top: 0; border: 0; }
+    html.embedded .live-stage img { max-height: calc(100vh - 170px); }
+    @media (max-width: 640px) {
+      .live-toolbar label { flex-basis: 100%; }
+      .live-navbar input[type="text"] { flex-basis: 100%; order: -1; }
+      .live-stage img { max-height: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <section class="hero">
+      <a class="hero-brand hero-home-button" id="homeLink" href="/" aria-label="Back to the dashboard" style="text-decoration:none;color:inherit">
+        <span class="route-badge route-badge-market">M</span>
+        <div>
+          <h1>Marketplace<br>Monitor</h1>
+        </div>
+      </a>
+    </section>
+
+    <section class="access-warning" id="tokenWarning" hidden>
+      <div>
+        <strong>Monitor token.</strong>
+        Use the admin or read-only URL printed by the server, or add <code>?token=...</code> to this page.
+      </div>
+    </section>
+
+    <section class="workspace-surface">
+      <nav class="tabs workspace-row" id="tabs">
+        <a class="tab" data-route="/listings" href="/#/listings">Listings</a>
+        <a class="tab" data-route="/history" href="/#/history">Trade &amp; Match</a>
+        <a class="tab" data-route="/review" href="/#/review">Review</a>
+        <a class="tab" data-route="/workers" href="/#/workers">Workers</a>
+        <a class="tab" data-route="/settings" href="/#/settings">Settings</a>
+        <a class="tab active" href="/app/live.html" aria-current="page">Live browser</a>
+      </nav>
+
+      <div class="live-toolbar workspace-row">
+        <label for="browserSel">Browser <select id="browserSel"></select></label>
+        <label for="pageSel">Page <select id="pageSel"></select></label>
+        <button type="button" id="controlBtn" aria-pressed="false" title="Send your clicks, scrolling and typing to this browser">Take control</button>
+        <button type="button" class="secondary" id="closeBrowserBtn" hidden title="Close this browser and give the profile back to the workers">Close browser</button>
+        <button type="button" class="secondary" id="openToggle" title="Open a browser yourself, without a worker">Open browser…</button>
+      </div>
+
+      <form class="live-toolbar live-open workspace-row" id="openForm" hidden>
+        <label for="openProfile">Profile <select id="openProfile"></select></label>
+        <label for="openUrl" class="live-open-url">Start at <input type="text" id="openUrl" value="https://www.facebook.com/marketplace/" spellcheck="false"></label>
+        <button type="submit" id="openBtn">Open browser</button>
+        <span class="live-hint" id="openHint">Uses the workers' profile, so a Facebook login you do here is kept for them. It closes by itself after 10 minutes unused.</span>
+      </form>
+
+      <div class="access-warning live-warning" id="controlWarn" hidden>
+        <div>
+          <strong>You are controlling this browser.</strong>
+          The worker using this browser is paused where it was and carries on when you release control
+          (or within a minute if this page is closed). Keys go to the browser while the picture has focus;
+          press Esc twice quickly or click <em>Release</em> to hand control back.
+        </div>
+      </div>
+
+      <div class="live-navbar workspace-row">
+        <button type="button" class="secondary" id="navBack" aria-label="Back" title="Back">◀</button>
+        <button type="button" class="secondary" id="navFwd" aria-label="Forward" title="Forward">▶</button>
+        <button type="button" class="secondary" id="navReload" aria-label="Reload" title="Reload">⟳</button>
+        <input type="text" id="urlBox" aria-label="Address" spellcheck="false" autocomplete="off">
+        <button type="button" id="navGo">Open</button>
+      </div>
+
+      <div class="live-stage workspace-row" id="stage" tabindex="0" aria-label="Live picture of the browser">
+        <img id="screen" alt="">
+        <div class="live-msg" id="msg">Looking for running browsers…</div>
+      </div>
+
+      <div class="live-toolbar live-collect workspace-row" id="collectBar">
+        <span class="status" id="pageKind">page: –</span>
+        <button type="button" id="collectBtn" title="Save the listings on this page (or this listing's details) like a worker would">Collect this page</button>
+        <label class="live-check" for="autoCollect"><input type="checkbox" id="autoCollect"> Auto-collect every Marketplace page I open</label>
+        <ol class="live-collected" id="collected" aria-live="polite"></ol>
+      </div>
+
+      <div class="live-toolbar live-rec workspace-row" id="recBar">
+        <span class="status" id="recChip">not recording</span>
+        <input type="text" id="recLabel" placeholder="What are you recording? (e.g. log in, search pentax)" aria-label="Recording label" maxlength="120">
+        <button type="button" id="recBtn" title="Keep every page, click and key as a reference for building workers">● Start recording</button>
+        <button type="button" class="secondary" id="recSnapBtn" hidden title="Save this page into the recording now">Snapshot now</button>
+        <span class="live-sep" aria-hidden="true"></span>
+        <span class="status" id="authChip" title="Whether this browser is signed in to Facebook">Facebook: –</span>
+        <input type="text" id="sessionName" placeholder="session name" aria-label="Session name" maxlength="64">
+        <button type="button" class="secondary" id="sessionSave" title="Keep this browser's sign-in (cookies) so it can be put back later">Save session</button>
+        <select id="sessionSel" aria-label="Saved sessions"></select>
+        <button type="button" class="secondary" id="sessionRestore" title="Put the chosen saved sign-in into this browser">Restore</button>
+        <button type="button" class="secondary" id="sessionDelete" title="Delete the chosen saved session">Delete</button>
+        <span class="live-hint" id="recHint">Recordings never keep what you type into password, email/phone or code fields. Saved sessions work like a password and stay on the server.</span>
+      </div>
+
+      <div class="results-meta live-meta workspace-row" id="status" aria-live="polite"></div>
+
+      <div class="workspace-row live-recordings">
+        <div class="live-toolbar"><span class="live-section-title">Recordings</span><span class="live-hint" style="flex:1 1 auto">Each recording keeps every page visited (picture, HTML, text) and every click and key with the element it hit.</span></div>
+        <table class="live-rec-table"><thead><tr><th>Started</th><th>Label</th><th>Pages</th><th>Events</th><th>Sign-in</th><th></th></tr></thead><tbody id="recList"><tr><td colspan="6">–</td></tr></tbody></table>
+      </div>
+
+      <p class="tips live-tips workspace-row">
+        The picture streams only while this page is open, and only when the page in the browser changes, so watching an idle browser costs almost nothing.
+        Start a worker from <a href="/#/workers" data-route="/workers">Workers</a> to see it here. Read-only tokens can watch; taking control needs the admin token and pauses the worker until you release it.
+      </p>
+    </section>
+  </div>
+  <script src="/app/live.js?v=live-browser-20261203"></script>
+</body>
+</html>

@@ -29,7 +29,7 @@
   --button-ink: #ffffff;
   --button-hover-bg: #ffffff;
   --button-hover-ink: #0d0015;
-  --button-hover-shadow: inset 0 -3px 0 #fccc0a;
+  --button-hover-shadow: none;
   --secondary-bg: #ffffff;
   --secondary-ink: #0d0015;
   --secondary-line: rgba(13, 0, 21, 0.5);
@@ -82,7 +82,7 @@
   --button-ink: #ffffff;
   --button-hover-bg: #0757ba;
   --button-hover-ink: #ffffff;
-  --button-hover-shadow: inset 0 -3px 0 #0969da;
+  --button-hover-shadow: none;
   --secondary-bg: transparent;
   --secondary-ink: #0969da;
   --secondary-line: transparent;
@@ -131,7 +131,7 @@
   --button-ink: #090b0f;
   --button-hover-bg: #090b0f;
   --button-hover-ink: #edf2f7;
-  --button-hover-shadow: inset 0 -3px 0 #fccc0a;
+  --button-hover-shadow: none;
   --secondary-bg: #121821;
   --secondary-ink: #edf2f7;
   --secondary-line: #384656;
@@ -600,7 +600,6 @@ h1 {
 .query-chart-row-button:focus-visible {
   color: var(--ink);
   background: var(--fill);
-  box-shadow: inset 0 -3px 0 var(--accent-strong);
   outline: 0;
 }
 .query-chart-row-button:not(:disabled):hover .query-chart-bar,
@@ -760,7 +759,6 @@ button:not(:disabled):hover,
 .hero .hero-home-button:focus-visible {
   background: rgba(255, 255, 255, 0.08);
   color: inherit;
-  box-shadow: inset 0 -3px 0 var(--accent-strong);
   outline: 0;
 }
 :root[data-theme="classic"] .hero .hero-home-button:not(:disabled):hover,
@@ -865,7 +863,6 @@ button:not(:disabled):hover,
 .query-tool-button:focus-visible {
   color: #fff;
   background: var(--ink);
-  box-shadow: inset 0 -3px 0 var(--accent-strong);
   outline: 0;
 }
 .query-assist-message {
@@ -903,7 +900,6 @@ button:not(:disabled):hover,
 .querybar:focus-within .query-action-button {
   color: var(--ink);
   background: #fff;
-  box-shadow: inset 0 -3px 0 var(--accent-strong);
 }
 .tips code {
   font-family: var(--mono);
@@ -1014,7 +1010,6 @@ button:not(:disabled):hover,
 .summary-saved-query-card:hover {
   background: var(--fill);
   color: var(--ink);
-  box-shadow: inset 0 -3px 0 var(--accent-strong);
   outline: 0;
 }
 .summary-card:active,
@@ -1107,7 +1102,8 @@ button:not(:disabled):hover,
   box-shadow: inset 0 -3px 0 var(--accent-strong);
 }
 .tab:not(:disabled):hover {
-  box-shadow: inset 0 -3px 0 var(--accent-strong);
+  color: var(--ink);
+  background: var(--fill);
 }
 .panel { display: none; }
 .panel.active {
@@ -1152,7 +1148,8 @@ button:not(:disabled):hover,
   box-shadow: inset 0 -3px 0 var(--accent-strong);
 }
 .subtab:not(:disabled):hover {
-  box-shadow: inset 0 -3px 0 var(--accent-strong);
+  color: var(--ink);
+  background: var(--fill);
 }
 .listing-view,
 .history-view {
@@ -1210,7 +1207,6 @@ button:not(:disabled):hover,
 .results-meta-button:focus-visible {
   color: var(--ink);
   background: var(--fill);
-  box-shadow: inset 0 -3px 0 var(--accent-strong);
   outline: 0;
 }
 .results-meta-hint {
@@ -1735,7 +1731,8 @@ button:not(:disabled):hover,
   box-shadow: inset 0 -3px 0 var(--accent-strong);
 }
 .segmented button:not(:disabled):hover {
-  box-shadow: inset 0 -3px 0 var(--accent-strong);
+  color: var(--ink);
+  background: var(--fill);
 }
 .toolbar-spacer {
   flex: 1 1 auto;
@@ -1829,14 +1826,12 @@ button:not(:disabled):hover,
 .tabulator-row:hover .tabulator-cell.tabulator-frozen {
   background: var(--accent-soft);
   color: var(--highlight-ink);
-  box-shadow: inset 0 -3px 0 var(--accent-strong);
 }
 .tabulator-row.tabulator-selected:hover,
 .tabulator-row.tabulator-selected:hover .tabulator-cell,
 .tabulator-row.tabulator-selected:hover .tabulator-cell.tabulator-frozen {
   background: var(--accent-soft);
   color: var(--highlight-ink);
-  box-shadow: inset 0 -3px 0 var(--accent-strong);
 }
 .tabulator .tabulator-footer {
   border-top: 1px solid var(--line);
@@ -1935,7 +1930,6 @@ button:not(:disabled):hover,
 .tabulator .tabulator-footer .tabulator-page:not(:disabled):hover {
   color: #fff;
   background: var(--ink);
-  box-shadow: inset 0 -3px 0 var(--accent-strong);
   outline: 0;
 }
 .tabulator .tabulator-placeholder {
@@ -2544,6 +2538,42 @@ textarea {
   width: 100%;
   min-width: 0;
 }
+.remote-worker-card {
+  margin-bottom: 10px;
+}
+.remote-worker-note {
+  margin-top: 8px;
+}
+.remote-worker-command-bar {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 8px;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+}
+.remote-worker-selected {
+  min-width: 0;
+  margin-top: 0;
+}
+.remote-worker-tabulator {
+  width: 100%;
+  min-width: 0;
+}
+.remote-worker-tabulator .tabulator-row.selected-row,
+.remote-worker-tabulator .tabulator-row.selected-row .tabulator-cell,
+.remote-worker-tabulator .tabulator-row.selected-row .tabulator-cell.tabulator-frozen {
+  background: #fffaf0;
+}
+.status.standby { color: var(--good); }
+.status.syncing,
+.status.queued { color: var(--warm); }
+.status.working { color: var(--accent); }
+.status.offline,
+.status.stale,
+.status.ended { color: var(--bad); }
 .worker-metric-note {
   margin-top: 8px;
 }
@@ -3378,7 +3408,6 @@ textarea {
 :root[data-theme="escobarflughafen-noir"] .worker-overview-tabulator .tabulator-row.selected-row .tabulator-cell.tabulator-frozen {
   background: var(--accent-soft);
   color: var(--highlight-ink);
-  box-shadow: inset 0 -3px 0 var(--accent-strong);
 }
 :root[data-theme="escobarflughafen-noir"] .tabulator .tabulator-footer {
   background: var(--fill);
@@ -3675,4 +3704,27 @@ textarea {
   }
   h1 { font-size: 28px; }
   :root[data-theme="classic"] h1 { font-size: 24px; }
+}
+
+/* Link tabs (Live browser, and every tab on the live/recording pages) must look exactly
+   like the button tabs, which take their text style from the button rule */
+a.tab {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
+}
+
+/* Live browser tab: the embedded live page fills the rest of the screen */
+.live-frame {
+  display: block;
+  width: 100%;
+  height: calc(100vh - var(--sticky-tabs-height));
+  height: calc(100dvh - var(--sticky-tabs-height));
+  min-height: 520px;
+  border: 0;
+  background: var(--panel);
 }

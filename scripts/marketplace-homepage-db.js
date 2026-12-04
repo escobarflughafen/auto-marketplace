@@ -3,6 +3,13 @@ const path = require('path');
 const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { listedAgoToUnixRange } = require('./marketplace-listed-time-normalizer');
+const {
+  closeMarketplacePostgresDatabase,
+  isMarketplacePostgresRuntime,
+  normalizeMarketplaceDbDialect,
+  openMarketplacePostgresDatabase,
+  runPostgresTransaction,
+} = require('./marketplace-postgres-runtime');
 
 const DEFAULT_DB_PATH = path.join(
   process.cwd(),
@@ -22,6 +29,15 @@ function extractListingId(url) {
   return match ? match[1] : '';
 }
 
+function extractGoofishListingId(url) {
+  const text = String(url || '');
+  const match = text.match(/[?&]id=(\d{9,})/i)
+    || text.match(/[?&]itemId=(\d{9,})/i)
+    || text.match(/[?&]item_id=(\d{9,})/i)
+    || text.match(/\/item\/(\d{9,})/i);
+  return match ? match[1] : '';
+}
+
 function canonicalizeListingUrl(url) {
   const listingId = extractListingId(url);
   if (listingId) {
@@ -30,6 +46,13 @@ function canonicalizeListingUrl(url) {
 
   try {
     const parsed = new URL(String(url || ''));
+    if (/goofish\.com$/i.test(parsed.hostname) && parsed.pathname === '/item') {
+      const goofishListingId = extractGoofishListingId(parsed.toString());
+      if (goofishListingId) {
+        const categoryId = parsed.searchParams.get('categoryId') || '';
+        return `https://www.goofish.com/item?id=${goofishListingId}${categoryId ? `&categoryId=${encodeURIComponent(categoryId)}` : ''}`;
+      }
+    }
     return `${parsed.origin}${parsed.pathname}`;
   } catch (_) {
     return String(url || '').trim();
@@ -347,6 +370,257 @@ function ensureSchema(db) {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_worker_event_stats_cache_worker
     ON worker_event_stats_cache (worker_id, event_scope);
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS remote_worker_sessions (
+      session_id TEXT PRIMARY KEY,
+      worker_id TEXT NOT NULL,
+      worker_type TEXT NOT NULL,
+      strategy TEXT NOT NULL DEFAULT '',
+      worker_version TEXT NOT NULL DEFAULT '',
+      source_id TEXT NOT NULL DEFAULT '',
+      capabilities_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'registered',
+      liveness_state TEXT NOT NULL DEFAULT 'online',
+      runtime_state TEXT NOT NULL DEFAULT '',
+      last_local_sequence INTEGER NOT NULL DEFAULT 0,
+      last_acked_sequence INTEGER NOT NULL DEFAULT 0,
+      pending_event_count INTEGER NOT NULL DEFAULT 0,
+      registered_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT '',
+      ended_at TEXT NOT NULL DEFAULT '',
+      last_error TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  ensureColumn(db, 'remote_worker_sessions', 'worker_type', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_sessions', 'strategy', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_sessions', 'worker_version', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_sessions', 'source_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_sessions', 'capabilities_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'remote_worker_sessions', 'status', "TEXT NOT NULL DEFAULT 'registered'");
+  ensureColumn(db, 'remote_worker_sessions', 'liveness_state', "TEXT NOT NULL DEFAULT 'online'");
+  ensureColumn(db, 'remote_worker_sessions', 'runtime_state', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_sessions', 'last_local_sequence', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'remote_worker_sessions', 'last_acked_sequence', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'remote_worker_sessions', 'pending_event_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'remote_worker_sessions', 'registered_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_sessions', 'last_seen_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_sessions', 'updated_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_sessions', 'ended_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_sessions', 'last_error', "TEXT NOT NULL DEFAULT ''");
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_remote_worker_sessions_worker_seen
+    ON remote_worker_sessions (worker_id, last_seen_at DESC);
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS remote_worker_event_ingest (
+      event_id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      worker_id TEXT NOT NULL,
+      worker_type TEXT NOT NULL,
+      strategy TEXT NOT NULL DEFAULT '',
+      batch_id TEXT NOT NULL DEFAULT '',
+      sequence INTEGER NOT NULL,
+      event_scope TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      event_at TEXT NOT NULL,
+      listing_id TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT '',
+      canonical_hash TEXT NOT NULL DEFAULT '',
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      payload_hash TEXT NOT NULL DEFAULT '',
+      reduce_status TEXT NOT NULL DEFAULT 'pending',
+      reduce_error TEXT NOT NULL DEFAULT '',
+      received_at TEXT NOT NULL,
+      reduced_at TEXT NOT NULL DEFAULT '',
+      FOREIGN KEY (session_id) REFERENCES remote_worker_sessions(session_id)
+    );
+  `);
+  ensureColumn(db, 'remote_worker_event_ingest', 'session_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_event_ingest', 'worker_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_event_ingest', 'worker_type', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_event_ingest', 'strategy', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_event_ingest', 'batch_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_event_ingest', 'sequence', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'remote_worker_event_ingest', 'event_scope', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_event_ingest', 'event_type', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_event_ingest', 'event_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_event_ingest', 'listing_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_event_ingest', 'status', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_event_ingest', 'canonical_hash', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_event_ingest', 'payload_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'remote_worker_event_ingest', 'payload_hash', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_event_ingest', 'reduce_status', "TEXT NOT NULL DEFAULT 'pending'");
+  ensureColumn(db, 'remote_worker_event_ingest', 'reduce_error', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_event_ingest', 'received_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_event_ingest', 'reduced_at', "TEXT NOT NULL DEFAULT ''");
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_remote_worker_event_ingest_session_sequence
+    ON remote_worker_event_ingest (session_id, sequence);
+  `);
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_remote_worker_event_ingest_worker_time
+    ON remote_worker_event_ingest (worker_id, event_at DESC);
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS remote_worker_artifacts (
+      artifact_id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      worker_id TEXT NOT NULL,
+      event_id TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL DEFAULT '',
+      artifact_type TEXT NOT NULL DEFAULT '',
+      media_role TEXT NOT NULL DEFAULT '',
+      content_type TEXT NOT NULL DEFAULT '',
+      sha256 TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      width INTEGER,
+      height INTEGER,
+      path TEXT NOT NULL DEFAULT '',
+      source_url TEXT NOT NULL DEFAULT '',
+      local_path TEXT NOT NULL DEFAULT '',
+      storage_json TEXT NOT NULL DEFAULT '{}',
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      derivatives_json TEXT NOT NULL DEFAULT '[]',
+      upload_status TEXT NOT NULL DEFAULT 'manifest_accepted',
+      created_at TEXT NOT NULL DEFAULT '',
+      accepted_at TEXT NOT NULL DEFAULT '',
+      received_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (session_id) REFERENCES remote_worker_sessions(session_id)
+    );
+  `);
+  ensureColumn(db, 'remote_worker_artifacts', 'session_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_artifacts', 'worker_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_artifacts', 'event_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_artifacts', 'kind', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_artifacts', 'artifact_type', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_artifacts', 'media_role', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_artifacts', 'content_type', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_artifacts', 'sha256', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_artifacts', 'size_bytes', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'remote_worker_artifacts', 'width', 'INTEGER');
+  ensureColumn(db, 'remote_worker_artifacts', 'height', 'INTEGER');
+  ensureColumn(db, 'remote_worker_artifacts', 'path', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_artifacts', 'source_url', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_artifacts', 'local_path', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_artifacts', 'storage_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'remote_worker_artifacts', 'metadata_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'remote_worker_artifacts', 'derivatives_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'remote_worker_artifacts', 'upload_status', "TEXT NOT NULL DEFAULT 'manifest_accepted'");
+  ensureColumn(db, 'remote_worker_artifacts', 'created_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_artifacts', 'accepted_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_artifacts', 'received_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_artifacts', 'updated_at', "TEXT NOT NULL DEFAULT ''");
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_remote_worker_artifacts_session
+    ON remote_worker_artifacts (session_id, received_at DESC);
+  `);
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_remote_worker_artifacts_event
+    ON remote_worker_artifacts (event_id, media_role);
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS remote_worker_commands (
+      command_id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL DEFAULT '',
+      worker_id TEXT NOT NULL DEFAULT '',
+      worker_type TEXT NOT NULL DEFAULT '',
+      strategy TEXT NOT NULL DEFAULT '',
+      type TEXT NOT NULL DEFAULT '',
+      command_type TEXT NOT NULL,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      priority INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'queued',
+      created_at TEXT NOT NULL,
+      delivered_at TEXT NOT NULL DEFAULT '',
+      acked_at TEXT NOT NULL DEFAULT '',
+      ack_status TEXT NOT NULL DEFAULT '',
+      ack_payload_json TEXT NOT NULL DEFAULT '{}',
+      last_error TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  ensureColumn(db, 'remote_worker_commands', 'session_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_commands', 'worker_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_commands', 'worker_type', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_commands', 'strategy', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_commands', 'type', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_commands', 'command_type', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_commands', 'payload_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'remote_worker_commands', 'priority', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'remote_worker_commands', 'status', "TEXT NOT NULL DEFAULT 'queued'");
+  ensureColumn(db, 'remote_worker_commands', 'created_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_commands', 'delivered_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_commands', 'acked_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_commands', 'ack_status', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_commands', 'ack_payload_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'remote_worker_commands', 'last_error', "TEXT NOT NULL DEFAULT ''");
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_remote_worker_commands_worker_status
+    ON remote_worker_commands (worker_id, status, priority DESC, created_at ASC);
+  `);
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_remote_worker_commands_session_status
+    ON remote_worker_commands (session_id, status, priority DESC, created_at ASC);
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS remote_worker_claims (
+      claim_id TEXT PRIMARY KEY,
+      lease_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      worker_id TEXT NOT NULL,
+      command_id TEXT NOT NULL DEFAULT '',
+      command_type TEXT NOT NULL DEFAULT '',
+      entity_type TEXT NOT NULL DEFAULT '',
+      entity_id TEXT NOT NULL DEFAULT '',
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'claimed',
+      claimed_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      renewed_at TEXT NOT NULL DEFAULT '',
+      completed_at TEXT NOT NULL DEFAULT '',
+      result_json TEXT NOT NULL DEFAULT '{}',
+      last_error TEXT NOT NULL DEFAULT '',
+      FOREIGN KEY (session_id) REFERENCES remote_worker_sessions(session_id)
+    );
+  `);
+  ensureColumn(db, 'remote_worker_claims', 'lease_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_claims', 'session_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_claims', 'worker_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_claims', 'command_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_claims', 'command_type', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_claims', 'entity_type', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_claims', 'entity_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_claims', 'payload_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'remote_worker_claims', 'status', "TEXT NOT NULL DEFAULT 'claimed'");
+  ensureColumn(db, 'remote_worker_claims', 'claimed_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_claims', 'expires_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_claims', 'renewed_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_claims', 'completed_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'remote_worker_claims', 'result_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'remote_worker_claims', 'last_error', "TEXT NOT NULL DEFAULT ''");
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_remote_worker_claims_session_status
+    ON remote_worker_claims (session_id, status, expires_at);
+  `);
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_remote_worker_claims_lease
+    ON remote_worker_claims (lease_id, status);
   `);
 
   db.exec(`
@@ -676,19 +950,33 @@ function ensureColumn(db, tableName, columnName, definitionSql) {
 }
 
 function openMarketplaceHomepageDatabase(dbPath = DEFAULT_DB_PATH) {
-  const resolvedPath = resolveDbPath(dbPath);
+  const options = dbPath && typeof dbPath === 'object' && !Array.isArray(dbPath)
+    ? dbPath
+    : { dbPath };
+  const dialectValue = options.dialect || options.dbDialect || process.env.MARKETPLACE_DB_DIALECT || '';
+  const dialect = normalizeMarketplaceDbDialect(dialectValue || 'sqlite');
+  if (dialect === 'postgres') {
+    const db = openMarketplacePostgresDatabase(options);
+    return { db, dbPath: db.dbPath, dialect: 'postgres' };
+  }
+
+  const resolvedPath = resolveDbPath(options.dbPath || DEFAULT_DB_PATH);
   fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
   const db = new DatabaseSync(resolvedPath);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA busy_timeout = 5000;');
   ensureSchema(db);
-  return { db, dbPath: resolvedPath };
+  return { db, dbPath: resolvedPath, dialect: 'sqlite' };
 }
 
 function closeMarketplaceHomepageDatabase(db) {
+  if (isMarketplacePostgresRuntime(db)) {
+    return closeMarketplacePostgresDatabase(db);
+  }
   if (db && typeof db.close === 'function') {
     db.close();
   }
+  return undefined;
 }
 
 function normalizeListingMediaItems(items = []) {
@@ -814,6 +1102,7 @@ function upsertHomepageListingWithStatus(db, listing, options = {}) {
   const rank = Number.isFinite(listing.rank) ? listing.rank : null;
   const cardTitle = String(listing.title || '').trim();
   const cardText = String(listing.text || '').trim();
+  const cardPrice = String(listing.price || listing.detailPrice || listing.detail_price || '').trim();
   const source = normalizeKeyword(options.source || listing.source || 'homepage') || 'homepage';
   const sourceKeyword = normalizeKeyword(
     options.sourceKeyword
@@ -851,6 +1140,7 @@ function upsertHomepageListingWithStatus(db, listing, options = {}) {
       last_seen_at,
       last_seen_rank,
       detail_status,
+      detail_price,
       detail_last_error
     ) VALUES (
       ?,
@@ -864,6 +1154,7 @@ function upsertHomepageListingWithStatus(db, listing, options = {}) {
       ?,
       ?,
       'pending',
+      ?,
       ''
     )
     ON CONFLICT(listing_id) DO UPDATE SET
@@ -875,6 +1166,14 @@ function upsertHomepageListingWithStatus(db, listing, options = {}) {
       raw_card_json = excluded.raw_card_json,
       last_seen_at = excluded.last_seen_at,
       last_seen_rank = excluded.last_seen_rank,
+      detail_price = CASE
+        WHEN excluded.detail_price = ''
+          THEN homepage_listings.detail_price
+        WHEN homepage_listings.detail_status IN ('done', 'processing', 'sold', 'pending_sale')
+          AND homepage_listings.detail_price <> ''
+          THEN homepage_listings.detail_price
+        ELSE excluded.detail_price
+      END,
       detail_status = CASE
         WHEN homepage_listings.detail_status IN ('done', 'processing', 'sold', 'pending_sale')
           THEN homepage_listings.detail_status
@@ -898,6 +1197,7 @@ function upsertHomepageListingWithStatus(db, listing, options = {}) {
     now,
     now,
     rank,
+    cardPrice,
   );
 
   upsertListingMediaForListing(db, listingId, listing.photos || listing.media || [], {
@@ -1692,6 +1992,9 @@ function getHomepageListingCounts(db) {
 }
 
 function runTransaction(db, callback) {
+  if (isMarketplacePostgresRuntime(db)) {
+    return runPostgresTransaction(db, callback);
+  }
   db.exec('BEGIN IMMEDIATE');
   try {
     const result = callback();

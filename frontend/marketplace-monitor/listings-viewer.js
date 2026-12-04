@@ -35,7 +35,7 @@ const LOCAL_QUERY_SCHEMA = {
     fields: [
       { name: 'id', label: 'Listing ID', type: 'text', aliases: ['listing_id'], operators: TEXT_OPERATORS },
       { name: 'status', label: 'Status', type: 'enum', aliases: ['detail_status', 'outcome'], values: ['pending', 'processing', 'done', 'error', 'sold', 'pending_sale'], operators: ENUM_OPERATORS },
-      { name: 'source', label: 'Source', type: 'enum', values: ['homepage', 'search', 'manual'], operators: ENUM_OPERATORS },
+      { name: 'source', label: 'Source', type: 'enum', values: ['homepage', 'search', 'manual', 'ebay'], operators: ENUM_OPERATORS },
       { name: 'keyword', label: 'Source keyword', type: 'text', aliases: ['source_keyword'], operators: TEXT_OPERATORS },
       { name: 'title', label: 'Title', type: 'text', aliases: ['card_title', 'detail_title'], operators: TEXT_OPERATORS },
       { name: 'text', label: 'Card/detail text', type: 'text', aliases: ['card_text', 'detail_text', 'description'], operators: TEXT_OPERATORS },
@@ -1491,6 +1491,7 @@ export function createListingsViewer(config = {}) {
       return;
     }
 
+    const drill = snapshotDrillQueries(row);
     const resolved = isResolvedPovRow(row);
     state.selectedSnapshotListingId = row.listing_id || '';
     els.snapshotPanel.hidden = false;
@@ -1506,7 +1507,7 @@ export function createListingsViewer(config = {}) {
       : '<div class="empty-state">Worker screenshot appears after detail capture. Current row data is shown below.</div>';
     const details = [
       resolved ? null : ['Detail capture', 'Available row data is shown until capture completes.'],
-      ['Status', row.detail_status],
+      ['Status', row.detail_status, drill.status],
       ['Resolver', listingResolverStatusText(row)],
       ['Resolver started', formatDate(row.resolver_workflow_started_at)],
       ['Resolver updated', formatDate(row.resolver_workflow_updated_at || row.resolver_updated_at)],
@@ -1514,11 +1515,11 @@ export function createListingsViewer(config = {}) {
       ['Card title', row.card_title],
       ['Card text', row.card_text],
       ['Price', row.detail_price || row.numeric_price],
-      ['Location', row.detail_location],
+      ['Location', row.detail_location, drill.location],
       ['Condition', row.detail_condition],
-      ['Seller', row.detail_seller_name],
-      ['Source', row.source],
-      ['Keyword', row.source_keyword],
+      ['Seller', row.detail_seller_name, drill.seller],
+      ['Source', row.source, drill.source],
+      ['Keyword', row.source_keyword, drill.keyword],
       ['Rank', row.last_seen_rank],
       ['Attempts', row.detail_attempts],
       ['Last error', row.detail_last_error],
@@ -1526,15 +1527,52 @@ export function createListingsViewer(config = {}) {
       ['Last seen', formatDate(row.last_seen_at)],
       ['Completed', formatDate(row.detail_completed_at)],
     ].filter((item) => item && item[1] !== undefined && item[1] !== null && item[1] !== '');
-    els.snapshotDetails.innerHTML = details.map(([label, value]) => (
-      `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`
+    els.snapshotDetails.innerHTML = details.map(([label, value, drillQuery]) => (
+      `<dt>${escapeHtml(label)}</dt><dd>${drillQuery ? drillLink(value, drillQuery) : escapeHtml(value)}</dd>`
     )).join('');
     els.snapshotLinks.innerHTML = [
       row.listing_id ? `<button type="button" class="secondary snapshot-resolve-button" data-listing-id="${escapeHtml(row.listing_id)}">${escapeHtml(listingResolveActionLabel(row))}</button>` : '',
+      drill.cheaperSameKeyword ? drillLink('Cheaper, same keyword', drill.cheaperSameKeyword) : '',
+      drill.cheaperNearby ? drillLink('Cheaper nearby', drill.cheaperNearby) : '',
       row.href ? `<a class="button-link" href="${escapeHtml(row.href)}" target="_blank" rel="noreferrer">Facebook</a>` : '',
       snapshotUrl ? `<a class="button-link" href="${escapeHtml(snapshotUrl)}" target="_blank" rel="noreferrer">Snapshot</a>` : '',
       screenshotUrl ? `<a class="button-link" href="${escapeHtml(screenshotUrl)}" target="_blank" rel="noreferrer">Screenshot</a>` : '',
     ].filter(Boolean).join('');
+  }
+
+  // Drill-downs are expressed in the app's own lite-KQL, so a click lands in the
+  // query bar as an editable query rather than a hidden filter state.
+  function drillQuoteValue(value) {
+    const text = String(value == null ? '' : value).replace(/"/g, ' ').trim();
+    return text ? `"${text}"` : '';
+  }
+
+  function drillLink(label, query) {
+    if (!query) return escapeHtml(label);
+    return `<button type="button" class="button-link compact snapshot-drill-button" data-drill-query="${escapeHtml(query)}" title="${escapeHtml(query)}">${escapeHtml(label)}</button>`;
+  }
+
+  function snapshotDrillQueries(row) {
+    const keyword = drillQuoteValue(row.source_keyword);
+    const seller = drillQuoteValue(row.detail_seller_name);
+    const city = drillQuoteValue(String(row.detail_location || '').split(',')[0]);
+    const status = drillQuoteValue(row.detail_status);
+    const source = drillQuoteValue(row.source);
+    const price = Number(row.numeric_price);
+    const hasPrice = Number.isFinite(price) && price > 0;
+    return {
+      status: status ? `listings | where status == ${status} | sort by last_seen_at desc` : '',
+      source: source ? `listings | where source == ${source} | sort by last_seen_at desc` : '',
+      keyword: keyword ? `listings | where keyword == ${keyword} | sort by last_seen_at desc` : '',
+      seller: seller ? `listings | where seller == ${seller} | sort by last_seen_at desc` : '',
+      location: city ? `listings | where location contains ${city} | sort by price asc` : '',
+      cheaperSameKeyword: keyword && hasPrice
+        ? `listings | where keyword == ${keyword} and price < ${price} | sort by price desc`
+        : '',
+      cheaperNearby: city && hasPrice
+        ? `listings | where location contains ${city} and price < ${price} | sort by price desc`
+        : '',
+    };
   }
 
   function resolveQueueTitle(item) {
@@ -1846,7 +1884,7 @@ export function createListingsViewer(config = {}) {
   async function pollResolveProcess() {
     const processId = state.resolveProcessId;
     if (!processId) return;
-    const payload = await fetchJson('/api/workflows?reconcile=0&stats=0&config=0');
+    const payload = await fetchJson('/api/workflows?reconcile=0&stats=0&config=0&remoteWorkers=0');
     if (state.resolveProcessId !== processId) return;
     const proc = (payload.processes || []).find((item) => item.id === processId);
     if (!proc) return;
@@ -2437,6 +2475,12 @@ export function createListingsViewer(config = {}) {
     document.getElementById('closeSnapshotButton').addEventListener('click', () => {
       state.selectedSnapshotListingId = '';
       renderSnapshotPanel(null);
+    });
+    els.snapshotPanel.addEventListener('click', (event) => {
+      const drillButton = event.target.closest('[data-drill-query]');
+      if (!drillButton) return;
+      event.preventDefault();
+      applyQuery(drillButton.dataset.drillQuery);
     });
     els.snapshotLinks.addEventListener('click', (event) => {
       const button = event.target.closest('.snapshot-resolve-button');

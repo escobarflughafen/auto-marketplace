@@ -965,7 +965,9 @@ if (require.main === module) {
 }
 
 module.exports = {
+  readHomepageItems,
   buildMarketplaceKeywordSearchUrl,
   parseArgs,
   parseKeywordTargets,
+  runCycle,
 };

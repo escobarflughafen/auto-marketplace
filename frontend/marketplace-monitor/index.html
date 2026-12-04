@@ -17,16 +17,17 @@
         dark: 'escobarflughafen-noir',
       };
       const candidate = aliases[savedTheme] || savedTheme;
-      const theme = ['escobarflughafen-blanc', 'classic', 'escobarflughafen-noir'].includes(candidate)
+      const theme = ['escobarflughafen-blanc', 'classic', 'escobarflughafen-noir', 'terminal'].includes(candidate)
         ? candidate
         : 'escobarflughafen-blanc';
       document.documentElement.dataset.theme = theme;
-      const colorScheme = theme === 'escobarflughafen-noir' ? 'dark' : 'light';
+      const colorScheme = theme === 'escobarflughafen-noir' || theme === 'terminal' ? 'dark' : 'light';
       document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', colorScheme);
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=search-query-targets-20260615">
+  <link rel="stylesheet" href="/app/styles.css?v=ui-consistency-20261204">
+  <link rel="stylesheet" href="/app/terminal.css?v=ui-consistency-20261204">
 </head>
 <body>
   <div class="shell">
@@ -89,6 +90,7 @@
         <button type="button" class="tab" data-panel="reviewPanel">Review</button>
         <button type="button" class="tab" data-panel="opsPanel">Workers</button>
         <button type="button" class="tab" data-panel="settingsPanel">Settings</button>
+        <button type="button" class="tab" data-panel="livePanel" title="Watch and control a running worker browser">Live browser</button>
       </nav>
 
       <section class="panel active" id="listingsPanel">
@@ -166,6 +168,7 @@
               <option value="homepage">Homepage</option>
               <option value="search">Search</option>
               <option value="manual">Manual</option>
+              <option value="ebay">eBay</option>
             </select>
           </label>
           <label class="inline-control">
@@ -394,6 +397,11 @@
 
       <section class="panel" id="settingsPanel">
         <div id="settingsContent" class="settings-content"></div>
+      </section>
+
+      <!-- the live browser page, embedded so switching tabs needs no reload; loaded on first open -->
+      <section class="panel" id="livePanel">
+        <iframe id="liveFrame" class="live-frame" title="Live browser"></iframe>
       </section>
     </section>
   </div>

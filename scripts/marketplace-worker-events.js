@@ -6,7 +6,7 @@ const WORKER_TYPES = Object.freeze({
 });
 
 const WORKER_STRATEGIES = Object.freeze({
-  collector: Object.freeze(['feed', 'search', 'explorer']),
+  collector: Object.freeze(['feed', 'search', 'explorer', 'goofish_search']),
   resolver: Object.freeze(['queue', 'selected', 'filtered']),
   backlog_indexer: Object.freeze(['resolved_metadata']),
   profile_onboarder: Object.freeze(['guided_login']),
@@ -164,7 +164,7 @@ const EVENT_DEFINITIONS = Object.freeze([
     scope: EVENT_SCOPES.WORKFLOW,
     table: 'workflow_events',
     workerTypes: [WORKER_TYPES.COLLECTOR],
-    strategies: ['search', 'explorer'],
+    strategies: ['search', 'explorer', 'goofish_search'],
     requiredPayloadKeys: ['query'],
     optionalPayloadKeys: ['querySource', 'roundNumber', 'nextSeedRound'],
   }),
@@ -220,6 +220,33 @@ const EVENT_DEFINITIONS = Object.freeze([
     workerTypes: [WORKER_TYPES.BACKLOG_INDEXER],
     strategies: WORKER_STRATEGIES.backlog_indexer,
     requiredPayloadKeys: ['strategy', 'reason'],
+  }),
+  freezeDefinition({
+    eventType: 'backlog_listing_metadata_indexed',
+    scope: EVENT_SCOPES.LISTING,
+    table: 'listing_events',
+    workerTypes: [WORKER_TYPES.BACKLOG_INDEXER],
+    strategies: WORKER_STRATEGIES.backlog_indexer,
+    requiredPayloadKeys: ['indexerVersion'],
+    optionalPayloadKeys: ['listingId', 'listedAtMin', 'listedAtMax', 'confidence', 'fieldsUpdated'],
+  }),
+  freezeDefinition({
+    eventType: 'backlog_listing_metadata_skipped',
+    scope: EVENT_SCOPES.LISTING,
+    table: 'listing_events',
+    workerTypes: [WORKER_TYPES.BACKLOG_INDEXER],
+    strategies: WORKER_STRATEGIES.backlog_indexer,
+    requiredPayloadKeys: ['reason'],
+    optionalPayloadKeys: ['listingId', 'indexerVersion'],
+  }),
+  freezeDefinition({
+    eventType: 'backlog_listing_metadata_failed',
+    scope: EVENT_SCOPES.LISTING,
+    table: 'listing_events',
+    workerTypes: [WORKER_TYPES.BACKLOG_INDEXER],
+    strategies: WORKER_STRATEGIES.backlog_indexer,
+    requiredPayloadKeys: ['reason'],
+    optionalPayloadKeys: ['listingId', 'indexerVersion', 'retryable'],
   }),
   freezeDefinition({
     eventType: 'profile_onboarding_started',

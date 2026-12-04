@@ -1,7 +1,9 @@
+const { createLiveViewApi } = require('./marketplace-live-view');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { URL } = require('url');
 const { spawn } = require('child_process');
 
@@ -13,6 +15,8 @@ const {
   closeMarketplaceHomepageDatabase,
   getHomepageListingCounts,
   upsertHomepageListingWithStatus,
+  upsertListingSearchKeyword,
+  upsertSearchTitleBagKeyword,
   createPurchaseHistoryDocument,
   listPurchaseHistoryDocuments,
   getPurchaseHistoryDocument,
@@ -68,6 +72,9 @@ const {
   buildListingsStatsQueries,
 } = require('./marketplace-homepage-query');
 const {
+  buildListingIdsQuery: buildPostgresListingIdsQuery,
+} = require('./marketplace-homepage-query-postgres');
+const {
   completeLiteKql,
 } = require('./lite-kql-authoring');
 const {
@@ -89,6 +96,23 @@ const {
 const {
   appendWorkerCommand,
 } = require('./marketplace-worker-command-channel');
+const {
+  normalizeTaskEnvelope,
+  validateRemoteEventEnvelope,
+  validateArtifactManifest,
+} = require('./remote-worker-contracts');
+const {
+  parseWorkerAuthorization,
+} = require('./remote-worker-auth');
+const {
+  validateWorkerEvent,
+} = require('./marketplace-worker-events');
+const {
+  createRemoteWorkerPostgresStore,
+} = require('./remote-worker-postgres-store');
+const {
+  createMarketplacePostgresReader,
+} = require('./marketplace-postgres-reader');
 
 const FRONTEND_DIR = path.join(process.cwd(), 'frontend', 'marketplace-monitor');
 const RESOLVE_BATCH_DIR = path.join(process.cwd(), 'artifacts', 'marketplace-homepage', 'resolve-batches');
@@ -147,8 +171,14 @@ function parseArgs(argv) {
     host: '127.0.0.1',
     port: 3080,
     dbPath: DEFAULT_DB_PATH,
+    dbDialect: process.env.MARKETPLACE_DB_DIALECT || '',
     adminToken: process.env.MARKETPLACE_MONITOR_ADMIN_TOKEN || '',
     readOnlyToken: process.env.MARKETPLACE_MONITOR_READONLY_TOKEN || '',
+    workerToken: process.env.MARKETPLACE_REMOTE_WORKER_TOKEN || process.env.MARKETPLACE_WORKER_TOKEN || '',
+    remoteWorkerStoreMode: process.env.MARKETPLACE_REMOTE_WORKER_STORE || '',
+    remoteWorkerPostgresUrl: process.env.MARKETPLACE_REMOTE_WORKER_POSTGRES_URL || '',
+    listingReadStoreMode: process.env.MARKETPLACE_LISTING_READ_STORE || '',
+    listingReadPostgresUrl: process.env.MARKETPLACE_LISTING_READ_POSTGRES_URL || '',
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -166,6 +196,10 @@ function parseArgs(argv) {
         options.dbPath = readFlagValue(argv, index, arg);
         index += 1;
         break;
+      case '--db-dialect':
+        options.dbDialect = readFlagValue(argv, index, arg);
+        index += 1;
+        break;
       case '--admin-token':
         options.adminToken = readFlagValue(argv, index, arg);
         index += 1;
@@ -173,6 +207,28 @@ function parseArgs(argv) {
       case '--read-only-token':
       case '--readonly-token':
         options.readOnlyToken = readFlagValue(argv, index, arg);
+        index += 1;
+        break;
+      case '--remote-worker-store':
+        options.remoteWorkerStoreMode = readFlagValue(argv, index, arg);
+        index += 1;
+        break;
+      case '--remote-worker-postgres':
+        options.remoteWorkerStoreMode = 'postgres';
+        break;
+      case '--remote-worker-postgres-url':
+        options.remoteWorkerPostgresUrl = readFlagValue(argv, index, arg);
+        index += 1;
+        break;
+      case '--listing-read-store':
+        options.listingReadStoreMode = readFlagValue(argv, index, arg);
+        index += 1;
+        break;
+      case '--listing-read-postgres':
+        options.listingReadStoreMode = 'postgres';
+        break;
+      case '--listing-read-postgres-url':
+        options.listingReadPostgresUrl = readFlagValue(argv, index, arg);
         index += 1;
         break;
       default:
@@ -197,6 +253,7 @@ const WORKFLOWS = {
   'home-collect': {
     label: 'Homepage Collector',
     script: 'marketplace:home:collect',
+    source: 'facebook',
     workerType: 'collector',
     strategy: 'feed',
     fields: [
@@ -244,6 +301,7 @@ const WORKFLOWS = {
   'search-explore': {
     label: 'Search Explorer',
     script: 'marketplace:search:explore',
+    source: 'facebook',
     workerType: 'collector',
     strategy: 'explorer',
     fields: [
@@ -286,9 +344,100 @@ const WORKFLOWS = {
       { id: 'once', label: 'Run once', kind: 'boolean', flag: '--once', defaultValue: false },
     ],
   },
+  'ebay-search-collect': {
+    label: 'eBay Search Collector',
+    script: 'marketplace:ebay:search:collect',
+    source: 'ebay',
+    workerType: 'collector',
+    strategy: 'search',
+    fields: [
+      {
+        id: 'browserMode',
+        label: 'Browser mode',
+        kind: 'choice',
+        defaultValue: 'headless',
+        options: [
+          { value: 'headless', label: 'Headless', args: ['--headless'] },
+          { value: 'headed', label: 'Headed', args: ['--headed'] },
+        ],
+      },
+      {
+        id: 'queryMode',
+        label: 'Query mode',
+        kind: 'choice',
+        defaultValue: 'single',
+        options: [
+          { value: 'single', label: 'Single query', args: [] },
+          { value: 'list', label: 'Keyword list', args: [] },
+        ],
+      },
+      { id: 'query', label: 'Search query', kind: 'text', flag: '--query', defaultValue: 'pentax 67 105', activeWhen: { field: 'queryMode', equals: 'single' } },
+      { id: 'queryTargets', label: 'Keyword price targets', kind: 'textarea', editor: 'searchQueryTargets', flag: '--query-targets', defaultValue: '', activeWhen: { field: 'queryMode', equals: 'list' } },
+      { id: 'minPrice', label: 'Min price', kind: 'number', flag: '--min-price', defaultValue: '', min: 0, activeWhen: { field: 'queryMode', equals: 'single' } },
+      { id: 'maxPrice', label: 'Max price', kind: 'number', flag: '--max-price', defaultValue: '', min: 0, activeWhen: { field: 'queryMode', equals: 'single' } },
+      { id: 'maxPages', label: 'Max pages', kind: 'number', flag: '--max-pages', defaultValue: 3, min: 1 },
+      { id: 'collectAll', label: 'Collect all visible rows', kind: 'boolean', flag: '--collect-all', defaultValue: true },
+      { id: 'maxItems', label: 'Max items', kind: 'number', flag: '--max-items', defaultValue: '', min: 1, activeWhen: { field: 'collectAll', equals: false } },
+      { id: 'pageDelaySeconds', label: 'Delay after page load (seconds)', kind: 'number', flag: '--page-delay-seconds', defaultValue: 5, min: 0 },
+      { id: 'refreshSeconds', label: 'Refresh every (seconds)', kind: 'number', flag: '--refresh-seconds', defaultValue: 300, min: 1 },
+      { id: 'refreshJitterMin', label: 'Refresh jitter low', kind: 'number', flag: '--refresh-jitter-min', defaultValue: 0.5, min: 0, step: 0.1 },
+      { id: 'refreshJitterMax', label: 'Refresh jitter high', kind: 'number', flag: '--refresh-jitter-max', defaultValue: 1.5, min: 0, step: 0.1 },
+      { id: 'maxRuntimeSeconds', label: 'Run window (seconds)', kind: 'number', flag: '--max-runtime-seconds', defaultValue: 120, min: 1 },
+      { id: 'once', label: 'Run once', kind: 'boolean', flag: '--once', defaultValue: false },
+    ],
+  },
+  'goofish-search-explore': {
+    label: 'Goofish Search Explorer',
+    script: 'marketplace:goofish:search:explore',
+    source: 'goofish',
+    workerType: 'collector',
+    strategy: 'search',
+    fields: [
+      {
+        id: 'browserMode',
+        label: 'Browser mode',
+        kind: 'choice',
+        defaultValue: 'gui',
+        options: [
+          { value: 'gui', label: 'GUI auto', args: ['--browser-mode', 'gui'] },
+          { value: 'headed', label: 'Headed', args: ['--headed'] },
+          { value: 'xvfb', label: 'Linux Xvfb', args: ['--browser-mode', 'xvfb'] },
+          { value: 'headless', label: 'Headless', args: ['--headless'] },
+        ],
+      },
+      {
+        id: 'queryMode',
+        label: 'Query mode',
+        kind: 'choice',
+        defaultValue: 'single',
+        options: [
+          { value: 'single', label: 'Single query', args: [] },
+          { value: 'list', label: 'Keyword list', args: [] },
+        ],
+      },
+      { id: 'query', label: 'Search query', kind: 'text', flag: '--query', defaultValue: 'pentax 67', activeWhen: { field: 'queryMode', equals: 'single' } },
+      { id: 'queryTargets', label: 'Keyword price targets', kind: 'textarea', editor: 'searchQueryTargets', flag: '--query-targets', defaultValue: '', activeWhen: { field: 'queryMode', equals: 'list' } },
+      { id: 'searchEntryMode', label: 'Search entry', kind: 'choice', defaultValue: 'homepage', options: [
+        { value: 'homepage', label: 'Homepage search', args: ['--homepage-search'] },
+        { value: 'direct', label: 'Direct search URL', args: ['--direct-search'] },
+      ] },
+      { id: 'minPrice', label: 'Min price', kind: 'number', flag: '--min-price', defaultValue: '', min: 0, activeWhen: { field: 'queryMode', equals: 'single' } },
+      { id: 'maxPrice', label: 'Max price', kind: 'number', flag: '--max-price', defaultValue: '', min: 0, activeWhen: { field: 'queryMode', equals: 'single' } },
+      { id: 'maxPages', label: 'Max pages', kind: 'number', flag: '--max-pages', defaultValue: 1, min: 1 },
+      { id: 'collectAll', label: 'Collect all visible rows', kind: 'boolean', flag: '--collect-all', defaultValue: true },
+      { id: 'maxItems', label: 'Max items', kind: 'number', flag: '--max-items', defaultValue: '', min: 1, activeWhen: { field: 'collectAll', equals: false } },
+      { id: 'pageDelaySeconds', label: 'Delay after search submit (seconds)', kind: 'number', flag: '--page-delay-seconds', defaultValue: 8, min: 0 },
+      { id: 'refreshSeconds', label: 'Refresh every (seconds)', kind: 'number', flag: '--refresh-seconds', defaultValue: 300, min: 1 },
+      { id: 'refreshJitterMin', label: 'Refresh jitter low', kind: 'number', flag: '--refresh-jitter-min', defaultValue: 0.5, min: 0, step: 0.1 },
+      { id: 'refreshJitterMax', label: 'Refresh jitter high', kind: 'number', flag: '--refresh-jitter-max', defaultValue: 1.5, min: 0, step: 0.1 },
+      { id: 'maxRuntimeSeconds', label: 'Run window (seconds)', kind: 'number', flag: '--max-runtime-seconds', defaultValue: 180, min: 1 },
+      { id: 'once', label: 'Run once', kind: 'boolean', flag: '--once', defaultValue: false },
+    ],
+  },
   'backlog-resolve': {
     label: 'Resolve Pending Backlog',
     script: 'marketplace:home:process',
+    source: 'facebook',
     workerType: 'resolver',
     strategy: 'filtered',
     fields: [
@@ -369,6 +518,7 @@ const WORKFLOWS = {
   'backlog-worker': {
     label: 'Continuous Backlog Worker',
     script: 'marketplace:home:process',
+    source: 'facebook',
     workerType: 'resolver',
     strategy: 'queue',
     fields: [
@@ -452,8 +602,12 @@ const WORKFLOWS = {
   'backlog-indexer': {
     label: 'Backlog Indexer',
     script: 'marketplace:home:index',
+    source: 'internal',
     workerType: 'backlog_indexer',
     strategy: 'resolved_metadata',
+    deprecated: true,
+    deprecationReason: 'Legacy direct-DB worker. Prefer the remote backlog indexer runtime for new deployments.',
+    replacementWorkflowId: 'remote-backlog-indexer',
     fields: [
       { id: 'limit', label: 'Batch size', kind: 'number', flag: '--limit', defaultValue: 250, min: 1 },
       { id: 'pollIntervalSeconds', label: 'Check for work every (seconds)', kind: 'number', flag: '--poll-interval-seconds', defaultValue: 300, min: 1 },
@@ -464,9 +618,172 @@ const WORKFLOWS = {
       { id: 'workerId', label: 'Worker id', kind: 'text', flag: '--worker-id', defaultValue: '' },
     ],
   },
+  'remote-backlog-indexer': {
+    label: 'Remote Backlog Indexer',
+    script: 'remote-worker',
+    source: 'internal',
+    workerType: 'remote_worker',
+    strategy: 'backlog_indexer',
+    runtimeModel: 'remote_outbox',
+    fields: [
+      { id: 'hostUrl', label: 'Host API URL', kind: 'text', flag: '--host-url', defaultValue: '' },
+      {
+        id: 'remoteWorkerType',
+        label: 'Remote worker type',
+        kind: 'choice',
+        defaultValue: 'backlog_indexer',
+        options: [
+          { value: 'backlog_indexer', label: 'Backlog Indexer', args: ['--worker-type', 'backlog_indexer'] },
+        ],
+      },
+      {
+        id: 'remoteStrategy',
+        label: 'Strategy',
+        kind: 'choice',
+        defaultValue: 'resolved_metadata',
+        options: [
+          { value: 'resolved_metadata', label: 'Resolved metadata', args: ['--strategy', 'resolved_metadata'] },
+        ],
+      },
+      { id: 'sourceId', label: 'Source id', kind: 'text', flag: '--source-id', defaultValue: 'host-managed-remote-worker' },
+      { id: 'capacity', label: 'Claim capacity', kind: 'number', flag: '--capacity', defaultValue: 1, min: 1, max: 5 },
+      { id: 'batchSize', label: 'Claim batch size', kind: 'number', flag: '--batch-size', defaultValue: 10, min: 1, max: 100 },
+      { id: 'pollIntervalMs', label: 'Poll interval (ms)', kind: 'number', flag: '--poll-interval-ms', defaultValue: 5000, min: 1000 },
+      { id: 'heartbeatIntervalMs', label: 'Heartbeat interval (ms)', kind: 'number', flag: '--heartbeat-interval-ms', defaultValue: 30000, min: 5000 },
+      { id: 'maxPendingArtifactBytes', label: 'Artifact backpressure bytes', kind: 'number', flag: '--max-pending-artifact-bytes', defaultValue: 1073741824, min: 0 },
+      { id: 'once', label: 'Run once', kind: 'boolean', flag: '--once', defaultValue: false },
+      { id: 'localDbPath', label: 'Local worker DB path', kind: 'text', flag: '--local-db', defaultValue: '' },
+    ],
+  },
+  'remote-home-collect': {
+    label: 'Remote Homepage Collector',
+    script: 'remote-worker',
+    source: 'facebook',
+    workerType: 'remote_worker',
+    strategy: 'feed',
+    runtimeModel: 'remote_outbox',
+    fields: [
+      { id: 'hostUrl', label: 'Host API URL', kind: 'text', flag: '--host-url', defaultValue: '' },
+      { id: 'remoteWorkerType', label: 'Remote worker type', kind: 'choice', defaultValue: 'collector', options: [
+        { value: 'collector', label: 'Collector', args: ['--worker-type', 'collector'] },
+      ] },
+      { id: 'remoteStrategy', label: 'Strategy', kind: 'choice', defaultValue: 'feed', options: [
+        { value: 'feed', label: 'Homepage feed', args: ['--strategy', 'feed'] },
+      ] },
+      AUTH_MODE_FIELD,
+      CREDENTIAL_PROFILE_FIELD,
+      { id: 'browserMode', label: 'Browser mode', kind: 'choice', defaultValue: 'headless', options: [
+        { value: 'headless', label: 'Headless', args: ['--headless'] },
+        { value: 'headed', label: 'Headed', args: ['--headed'] },
+      ] },
+      { id: 'collectionMode', label: 'Collection mode', kind: 'choice', defaultValue: 'feed', options: [
+        { value: 'feed', label: 'Homepage feed', args: [] },
+        { value: 'keywords', label: 'Keyword targets', args: [] },
+      ] },
+      { id: 'keywordTargets', label: 'Keyword targets', kind: 'textarea', editor: 'keywordTargets', flag: '--keyword-targets', defaultValue: '', activeWhen: { field: 'collectionMode', equals: 'keywords' } },
+      { id: 'collectAll', label: 'Collect all visible rows', kind: 'boolean', flag: '--collect-all', defaultValue: true },
+      { id: 'location', label: 'Location', kind: 'text', flag: '--location', defaultValue: '', options: MARKETPLACE_LOCATION_OPTIONS },
+      { id: 'radiusMiles', label: 'Radius (miles)', kind: 'number', flag: '--radius-miles', defaultValue: '', min: 1 },
+      { id: 'maxItems', label: 'Max items', kind: 'number', flag: '--max-items', defaultValue: 10, min: 1, activeWhen: { field: 'collectAll', equals: false } },
+      { id: 'firstLoadOnly', label: 'First load only', kind: 'boolean', flag: '--first-load-only', defaultValue: false },
+      { id: 'initialLoadWaitMs', label: 'Initial wait (ms)', kind: 'number', flag: '--initial-load-wait-ms', defaultValue: 5000, min: 0 },
+      { id: 'maxRuntimeSeconds', label: 'Run window (seconds)', kind: 'number', flag: '--max-runtime-seconds', defaultValue: 120, min: 1 },
+      { id: 'pollIntervalMs', label: 'Remote poll interval (ms)', kind: 'number', flag: '--poll-interval-ms', defaultValue: 5000, min: 1000 },
+      { id: 'once', label: 'Run once', kind: 'boolean', flag: '--once', defaultValue: false },
+      { id: 'localDbPath', label: 'Local worker DB path', kind: 'text', flag: '--local-db', defaultValue: '' },
+    ],
+  },
+  'remote-search-explore': {
+    label: 'Remote Search Explorer',
+    script: 'remote-worker',
+    source: 'facebook',
+    workerType: 'remote_worker',
+    strategy: 'explorer',
+    runtimeModel: 'remote_outbox',
+    fields: [
+      { id: 'hostUrl', label: 'Host API URL', kind: 'text', flag: '--host-url', defaultValue: '' },
+      { id: 'remoteWorkerType', label: 'Remote worker type', kind: 'choice', defaultValue: 'collector', options: [
+        { value: 'collector', label: 'Collector', args: ['--worker-type', 'collector'] },
+      ] },
+      { id: 'remoteStrategy', label: 'Strategy', kind: 'choice', defaultValue: 'explorer', options: [
+        { value: 'explorer', label: 'Search Explorer', args: ['--strategy', 'explorer'] },
+      ] },
+      AUTH_MODE_FIELD,
+      CREDENTIAL_PROFILE_FIELD,
+      { id: 'browserMode', label: 'Browser mode', kind: 'choice', defaultValue: 'headless', options: [
+        { value: 'headless', label: 'Headless', args: ['--headless'] },
+        { value: 'headed', label: 'Headed', args: ['--headed'] },
+      ] },
+      { id: 'queryMode', label: 'Query mode', kind: 'choice', defaultValue: 'single', options: [
+        { value: 'single', label: 'Single query', args: [] },
+        { value: 'list', label: 'Keyword list', args: [] },
+      ] },
+      { id: 'query', label: 'Search query', kind: 'text', flag: '--query', defaultValue: 'pentax', activeWhen: { field: 'queryMode', equals: 'single' } },
+      { id: 'queryTargets', label: 'Keyword price targets', kind: 'textarea', editor: 'searchQueryTargets', flag: '--query-targets', defaultValue: '', activeWhen: { field: 'queryMode', equals: 'list' } },
+      { id: 'randomWalksBetweenSeeds', label: 'Random walks between entries', kind: 'number', flag: '--random-walks-between-seeds', defaultValue: '', min: 0, activeWhen: { field: 'queryMode', equals: 'list' } },
+      { id: 'location', label: 'Location', kind: 'text', flag: '--location', defaultValue: '', options: MARKETPLACE_LOCATION_OPTIONS },
+      { id: 'radiusMiles', label: 'Radius (miles)', kind: 'number', flag: '--radius-miles', defaultValue: '', min: 1 },
+      { id: 'minPrice', label: 'Min price', kind: 'number', flag: '--min-price', defaultValue: '', min: 0, activeWhen: { field: 'queryMode', equals: 'single' } },
+      { id: 'maxPrice', label: 'Max price', kind: 'number', flag: '--max-price', defaultValue: '', min: 0, activeWhen: { field: 'queryMode', equals: 'single' } },
+      { id: 'daysSinceListed', label: 'Listed within days', kind: 'number', flag: '--days-since-listed', defaultValue: '', min: 1 },
+      { id: 'itemCondition', label: 'Condition filter', kind: 'text', flag: '--item-condition', defaultValue: '' },
+      { id: 'collectAll', label: 'Collect all visible rows', kind: 'boolean', flag: '--collect-all', defaultValue: true },
+      { id: 'maxItems', label: 'Max items', kind: 'number', flag: '--max-items', defaultValue: 50, min: 1, activeWhen: { field: 'collectAll', equals: false } },
+      { id: 'firstLoadOnly', label: 'First load only', kind: 'boolean', flag: '--first-load-only', defaultValue: false },
+      { id: 'initialLoadWaitMs', label: 'Initial wait (ms)', kind: 'number', flag: '--initial-load-wait-ms', defaultValue: 5000, min: 0 },
+      { id: 'maxRuntimeSeconds', label: 'Run window (seconds)', kind: 'number', flag: '--max-runtime-seconds', defaultValue: 120, min: 1 },
+      { id: 'pollIntervalMs', label: 'Remote poll interval (ms)', kind: 'number', flag: '--poll-interval-ms', defaultValue: 5000, min: 1000 },
+      { id: 'once', label: 'Run once', kind: 'boolean', flag: '--once', defaultValue: false },
+      { id: 'localDbPath', label: 'Local worker DB path', kind: 'text', flag: '--local-db', defaultValue: '' },
+    ],
+  },
+  'remote-goofish-search-explore': {
+    label: 'Remote Goofish Search Explorer',
+    script: 'remote-worker',
+    source: 'goofish',
+    workerType: 'remote_worker',
+    strategy: 'goofish_search',
+    runtimeModel: 'remote_outbox',
+    fields: [
+      { id: 'hostUrl', label: 'Host API URL', kind: 'text', flag: '--host-url', defaultValue: '' },
+      { id: 'remoteWorkerType', label: 'Remote worker type', kind: 'choice', defaultValue: 'collector', options: [
+        { value: 'collector', label: 'Collector', args: ['--worker-type', 'collector'] },
+      ] },
+      { id: 'remoteStrategy', label: 'Strategy', kind: 'choice', defaultValue: 'goofish_search', options: [
+        { value: 'goofish_search', label: 'Goofish Search', args: ['--strategy', 'goofish_search'] },
+      ] },
+      { id: 'browserMode', label: 'Browser mode', kind: 'choice', defaultValue: 'gui', options: [
+        { value: 'gui', label: 'GUI auto', args: ['--browser-mode', 'gui'] },
+        { value: 'headed', label: 'Headed', args: ['--headed'] },
+        { value: 'xvfb', label: 'Linux Xvfb', args: ['--browser-mode', 'xvfb'] },
+        { value: 'headless', label: 'Headless', args: ['--headless'] },
+      ] },
+      { id: 'queryMode', label: 'Query mode', kind: 'choice', defaultValue: 'single', options: [
+        { value: 'single', label: 'Single query', args: [] },
+        { value: 'list', label: 'Keyword list', args: [] },
+      ] },
+      { id: 'query', label: 'Search query', kind: 'text', flag: '--query', defaultValue: 'pentax 67', activeWhen: { field: 'queryMode', equals: 'single' } },
+      { id: 'queryTargets', label: 'Keyword price targets', kind: 'textarea', editor: 'searchQueryTargets', flag: '--query-targets', defaultValue: '', activeWhen: { field: 'queryMode', equals: 'list' } },
+      { id: 'searchEntryMode', label: 'Search entry', kind: 'choice', defaultValue: 'homepage', options: [
+        { value: 'homepage', label: 'Homepage search', args: ['--homepage-search'] },
+        { value: 'direct', label: 'Direct search URL', args: ['--direct-search'] },
+      ] },
+      { id: 'minPrice', label: 'Min price', kind: 'number', flag: '--min-price', defaultValue: '', min: 0, activeWhen: { field: 'queryMode', equals: 'single' } },
+      { id: 'maxPrice', label: 'Max price', kind: 'number', flag: '--max-price', defaultValue: '', min: 0, activeWhen: { field: 'queryMode', equals: 'single' } },
+      { id: 'maxPages', label: 'Max pages', kind: 'number', flag: '--max-pages', defaultValue: 1, min: 1 },
+      { id: 'collectAll', label: 'Collect all visible rows', kind: 'boolean', flag: '--collect-all', defaultValue: true },
+      { id: 'maxItems', label: 'Max items', kind: 'number', flag: '--max-items', defaultValue: 10, min: 1, activeWhen: { field: 'collectAll', equals: false } },
+      { id: 'pageDelaySeconds', label: 'Delay after search submit (seconds)', kind: 'number', flag: '--page-delay-seconds', defaultValue: 8, min: 0 },
+      { id: 'userDataDir', label: 'Browser profile path', kind: 'text', flag: '--user-data-dir', defaultValue: '' },
+      { id: 'pollIntervalMs', label: 'Remote poll interval (ms)', kind: 'number', flag: '--poll-interval-ms', defaultValue: 5000, min: 1000 },
+      { id: 'once', label: 'Run once', kind: 'boolean', flag: '--once', defaultValue: false },
+      { id: 'localDbPath', label: 'Local worker DB path', kind: 'text', flag: '--local-db', defaultValue: '' },
+    ],
+  },
   'profile-onboarder': {
     label: 'Profile Onboarder',
     script: 'marketplace:auth:profile-onboarder',
+    source: 'facebook',
     workerType: 'profile_onboarder',
     strategy: 'guided_login',
     fields: [
@@ -489,6 +806,9 @@ const WORKFLOWS = {
 
 const WORKFLOW_CONCURRENCY_LIMITS = {
   'search-explore': 2,
+  'ebay-search-collect': 2,
+  'goofish-search-explore': 1,
+  'remote-goofish-search-explore': 1,
   'profile-onboarder': 1,
 };
 const WORKER_TYPE_CONCURRENCY_LIMITS = {
@@ -499,8 +819,11 @@ const EXCLUSIVE_BROWSER_WORKER_TYPES = new Set(['profile_onboarder']);
 const WORKFLOW_SCRIPTS_WITH_WORKER_ID = new Set([
   'marketplace:home:collect',
   'marketplace:search:explore',
+  'marketplace:ebay:search:collect',
+  'marketplace:goofish:search:explore',
   'marketplace:home:process',
   'marketplace:home:index',
+  'remote-worker',
   'marketplace:auth:profile-onboarder',
 ]);
 const COMMON_WORKER_SCREENSHOT_VALUE_FLAGS = new Set([
@@ -527,7 +850,7 @@ const QUERY_FIELDS = [
   { value: 'seller', label: 'Seller', type: 'text' },
   { value: 'location', label: 'Location', type: 'text' },
   { value: 'condition', label: 'Condition', type: 'text' },
-  { value: 'source', label: 'Source', type: 'enum', values: ['homepage', 'search'] },
+  { value: 'source', label: 'Source', type: 'enum', values: ['homepage', 'search', 'manual', 'ebay'] },
   { value: 'keyword', label: 'Source keyword', type: 'text' },
   { value: 'price', label: 'Price', type: 'number' },
   { value: 'rank', label: 'Rank', type: 'number' },
@@ -537,6 +860,14 @@ const QUERY_FIELDS = [
 ];
 
 const managedProcesses = new Map();
+const serverRuntimeOptions = { port: Number.parseInt(process.env.MARKETPLACE_PORT || '21435', 10) || 21435 };
+
+function defaultRemoteWorkerHostUrl(options = {}) {
+  const configured = String(process.env.MARKETPLACE_REMOTE_WORKER_HOST_URL || '').trim();
+  if (configured) return configured;
+  const port = Number.parseInt(String(options.port || serverRuntimeOptions.port || process.env.MARKETPLACE_PORT || '21435'), 10) || 21435;
+  return `http://127.0.0.1:${port}`;
+}
 
 function getCredentialProfilesForUi() {
   try {
@@ -571,6 +902,12 @@ function credentialProfileOptions(credentials = getCredentialProfilesForUi()) {
 
 function fieldsForWorkflow(workflow, options = {}) {
   return (workflow.fields || []).map((field) => {
+    if (workflow.script === 'remote-worker' && field.id === 'hostUrl') {
+      return {
+        ...field,
+        defaultValue: field.defaultValue || defaultRemoteWorkerHostUrl(options),
+      };
+    }
     if (field.id !== CREDENTIAL_PROFILE_FIELD.id) {
       return field;
     }
@@ -583,7 +920,7 @@ function fieldsForWorkflow(workflow, options = {}) {
   });
 }
 
-function buildWorkflowDefinitions() {
+function buildWorkflowDefinitions(options = {}) {
   let credentialOptionsCache = null;
   const getCredentialOptions = () => {
     if (!credentialOptionsCache) {
@@ -594,13 +931,19 @@ function buildWorkflowDefinitions() {
   return Object.entries(WORKFLOWS).map(([id, workflow]) => {
     const fields = fieldsForWorkflow(workflow, {
       credentialOptions: getCredentialOptions,
+      port: options.port,
     });
     return {
       id,
       label: workflow.label,
       script: workflow.script,
+      source: workflow.source || 'facebook',
       workerType: workflow.workerType || '',
       strategy: workflow.strategy || '',
+      runtimeModel: workflow.runtimeModel || 'managed_process',
+      deprecated: workflow.deprecated === true,
+      deprecationReason: workflow.deprecationReason || '',
+      replacementWorkflowId: workflow.replacementWorkflowId || '',
       fields,
       defaultArgs: buildDefaultArgsFromFields(fields),
     };
@@ -873,6 +1216,27 @@ function attachRequestTiming(request, response, requestUrl) {
 
 function workflowTypeForId(workflowId) {
   return WORKFLOWS[workflowId]?.workerType || 'worker';
+}
+
+function isRemoteWorkerProvisioningWorkflow(workflow = {}) {
+  return workflow.runtimeModel === 'remote_outbox' || workflow.script === 'remote-worker';
+}
+
+function isRemoteWorkflowRun(run = {}) {
+  const workflowId = String(run.workflow_id || run.workflowId || '').trim();
+  const script = String(run.script || '').trim();
+  return script === 'remote-worker' || workflowId.startsWith('remote-');
+}
+
+function workerTypeForWorkflowRun(run = {}) {
+  const workflowId = String(run.workflow_id || run.workflowId || '').trim();
+  if (isRemoteWorkflowRun(run)) {
+    const session = String(run.run_id || run.id || '').trim();
+    if (session.startsWith('remote-session-')) {
+      return 'remote_worker';
+    }
+  }
+  return workflowTypeForId(workflowId);
 }
 
 function workflowConcurrencyLimit(workflowId, workerType) {
@@ -1148,7 +1512,7 @@ function publicProcessRecord(record) {
   return {
     id: record.id,
     workflowId: record.workflowId,
-    workerType: workflowTypeForId(record.workflowId),
+    workerType: workerTypeForWorkflowRun(record),
     label: record.label,
     script: record.script,
     args: record.args,
@@ -1173,7 +1537,7 @@ function publicWorkflowRunRecord(run, options = {}) {
   return {
     id: run.run_id,
     workflowId: run.workflow_id,
-    workerType: workflowTypeForId(run.workflow_id),
+    workerType: workerTypeForWorkflowRun(run),
     label: run.label,
     script: run.script,
     args: run.args,
@@ -1198,7 +1562,7 @@ function publicWorkflowRunLiveRecord(run) {
   return {
     id: run.run_id,
     workflowId: run.workflow_id,
-    workerType: workflowTypeForId(run.workflow_id),
+    workerType: workerTypeForWorkflowRun(run),
     label: run.label,
     script: run.script,
     pid: run.pid,
@@ -1372,8 +1736,13 @@ function reconcileWorkflowRuns(db, options = {}) {
   const runs = listWorkflowRuns(db, { limit: 50 });
   for (const run of runs) {
     const active = isManagedStatusActive(run.status);
-    const alive = pidIsAlive(run.pid);
+    const remote = isRemoteWorkflowRun(run);
+    const alive = remote ? Boolean(run.os_alive) : pidIsAlive(run.pid);
     const managed = managedProcesses.get(run.run_id);
+
+    if (remote) {
+      continue;
+    }
 
     if (managed) {
       managed.osAlive = alive;
@@ -1415,7 +1784,12 @@ function reconcileWorkflowRunById(db, runId) {
   }
   const now = nowIso();
   const managed = managedProcesses.get(run.run_id);
-  const alive = pidIsAlive(managed?.pid || run.pid);
+  const remote = isRemoteWorkflowRun(run);
+  const alive = remote ? Boolean(run.os_alive) : pidIsAlive(managed?.pid || run.pid);
+
+  if (remote) {
+    return getWorkflowRunLive(db, run.run_id);
+  }
 
   if (managed) {
     managed.osAlive = alive;
@@ -1713,6 +2087,62 @@ function computeSummaryPayload(db, options = {}) {
   };
 }
 
+async function countListingsWithStore(listingReadStore, query) {
+  try {
+    const result = await listingReadStore.listListings({ query: String(query || '').trim(), limit: 1, offset: 0 });
+    return { total: Number(result.total || 0), error: '' };
+  } catch (error) {
+    return { total: 0, error: error.message || 'Query could not be counted.' };
+  }
+}
+
+async function computePostgresSummaryPayload(db, listingReadStore, options = {}) {
+  const [totalResult, latestResult, queueCounts, resolveQueueCounts, summaryCards, savedQueries] = await Promise.all([
+    db.pool.query('SELECT COUNT(*)::int AS total FROM homepage_listings'),
+    db.pool.query('SELECT MAX(last_seen_at) AS latest_seen_at FROM homepage_listings'),
+    db.stores.listings.getHomepageListingCounts(),
+    db.stores.resolveQueue.getResolveQueueCounts(),
+    db.stores.config.listSummaryQueryCards(),
+    db.stores.config.listSavedQueries(),
+  ]);
+  const includeAll = options.savedQueriesIncludeAll === true;
+  const countedSummaryCards = await Promise.all(summaryCards.map(async (card) => {
+    const counted = await countListingsWithStore(listingReadStore, card.query);
+    return {
+      ...card,
+      value: counted.total,
+      error: counted.error,
+      cache: { cached: false, computedAt: nowIso(), elapsedMs: 0, dataVersion: 'postgres-live' },
+    };
+  }));
+  const countedSavedQueryCards = await Promise.all(savedQueries
+    .filter((item) => includeAll || item.showInOverview === true)
+    .map(async (item) => {
+      const counted = await countListingsWithStore(listingReadStore, item.query);
+      return {
+        id: item.id,
+        label: item.label,
+        query: String(item.query || '').trim(),
+        value: counted.total,
+        showInOverview: item.showInOverview === true,
+        source: 'saved-query',
+        error: counted.error,
+        cache: { cached: false, computedAt: nowIso(), elapsedMs: 0, dataVersion: 'postgres-live' },
+      };
+    }));
+  return {
+    dbPath: 'postgres',
+    totalRows: Number(totalResult.rows?.[0]?.total || 0),
+    latestSeenAt: latestResult.rows?.[0]?.latest_seen_at || null,
+    queueCounts,
+    resolveQueueCounts,
+    summaryCards: countedSummaryCards,
+    savedQueryCards: countedSavedQueryCards,
+    cache: { cached: false, computedAt: nowIso(), elapsedMs: 0, dataVersion: 'postgres-live' },
+    auth: options.auth || {},
+  };
+}
+
 function getSummaryProjection(db, options = {}) {
   const dataVersion = options.dataVersion || getSummaryDataVersion(db);
   const savedQueryScope = options.savedQueriesIncludeAll === true ? 'all' : 'pinned';
@@ -1999,7 +2429,10 @@ function workflowArgSpec(workflow, options = {}) {
     valueValidators.set(flag, validator);
   };
 
-  for (const field of fieldsForWorkflow(workflow)) {
+  const workflowFields = fieldsForWorkflow(workflow);
+  const hasCredentialProfileField = workflowFields.some((field) => field.id === CREDENTIAL_PROFILE_FIELD.id);
+
+  for (const field of workflowFields) {
     if (field.kind === 'boolean') {
       addBooleanFlag(field.flag);
       continue;
@@ -2043,7 +2476,14 @@ function workflowArgSpec(workflow, options = {}) {
     addValueFlag(field.flag, (value) => assertSafeWorkflowArgValue(field.flag, value));
   }
 
-  if (workflow.id === 'search-explore') {
+  if (hasCredentialProfileField) {
+    addValueFlag('--credentials-profile', (value) => {
+      assertSafeWorkflowArgValue('--credentials-profile', value);
+      normalizeCredentialProfileId(value);
+    });
+  }
+
+  if (workflow.id === 'search-explore' || workflow.id === 'ebay-search-collect' || workflow.id === 'goofish-search-explore' || workflow.id === 'remote-goofish-search-explore') {
     addValueFlag('--queries', (value) => assertSafeWorkflowArgValue('--queries', value));
     addValueFlag('--seed-queries', (value) => assertSafeWorkflowArgValue('--seed-queries', value));
     addValueFlag('--seed-query-targets', (value) => validateSearchQueryTargetsValue('--seed-query-targets', value));
@@ -2229,7 +2669,59 @@ function cryptoRandomSuffix() {
   return Math.random().toString(36).slice(2, 10);
 }
 
-function resolveListingsFromViewer(db, body = {}) {
+
+// The resolve dispatch below originally only spoke SQLite (db.prepare), which
+// throws "db.prepare is not a function" on the PostgreSQL runtime. These
+// variants pick the right dialect; the SQLite versions are kept for that path.
+async function getBacklogListingIdsByIdsAsync(db, listingIds) {
+  const ids = normalizeListingIds(listingIds);
+  if (ids.length === 0) return [];
+  if (!isPostgresRuntimeDb(db)) return getBacklogListingIdsByIds(db, ids);
+  const { rows } = await db.pool.query(`
+    SELECT listing_id
+    FROM homepage_listings
+    WHERE listing_id = ANY($1::text[])
+      AND detail_status IN ('pending', 'error', 'processing')
+    ORDER BY
+      CASE detail_status
+        WHEN 'pending' THEN 0
+        WHEN 'error' THEN 1
+        ELSE 2
+      END,
+      COALESCE(last_seen_rank, 999999) ASC,
+      last_seen_at DESC,
+      first_seen_at ASC
+  `, [ids]);
+  return rows.map((row) => row.listing_id);
+}
+
+async function getListingIdsByIdsAsync(db, listingIds) {
+  const ids = normalizeListingIds(listingIds);
+  if (ids.length === 0) return [];
+  if (!isPostgresRuntimeDb(db)) return getListingIdsByIds(db, ids);
+  const { rows } = await db.pool.query(`
+    SELECT listing_id
+    FROM homepage_listings
+    WHERE listing_id = ANY($1::text[])
+    ORDER BY last_seen_at DESC, first_seen_at ASC
+  `, [ids]);
+  return rows.map((row) => row.listing_id);
+}
+
+async function getBacklogListingIdsByQueryAsync(db, options = {}) {
+  if (!isPostgresRuntimeDb(db)) return getBacklogListingIdsByQuery(db, options);
+  const query = buildPostgresListingIdsQuery({
+    query: options.query || '',
+    sort: options.sort || '',
+    sortDirection: options.sortDirection || options.sortDir || '',
+    excludeListingIds: options.excludeListingIds || [],
+    backlogOnly: true,
+  });
+  const { rows } = await db.pool.query(query.sql, query.params);
+  return rows.map((row) => row.listing_id);
+}
+
+async function resolveListingsFromViewer(db, body = {}) {
   const mode = String(body.mode || '').trim();
   const requestedIds = normalizeListingIds(body.listingIds || body.listingId);
   const excludeListingIds = normalizeListingIds(body.excludeListingIds || body.excludeListingId);
@@ -2239,11 +2731,11 @@ function resolveListingsFromViewer(db, body = {}) {
   let listingIds = [];
 
   if (mode === 'listing' || mode === 'selected') {
-    listingIds = getBacklogListingIdsByIds(db, requestedIds);
+    listingIds = await getBacklogListingIdsByIdsAsync(db, requestedIds);
   } else if (mode === 'update') {
-    listingIds = getListingIdsByIds(db, requestedIds);
+    listingIds = await getListingIdsByIdsAsync(db, requestedIds);
   } else if (mode === 'query') {
-    listingIds = getBacklogListingIdsByQuery(db, { query, sort, sortDirection, excludeListingIds });
+    listingIds = await getBacklogListingIdsByQueryAsync(db, { query, sort, sortDirection, excludeListingIds });
   } else {
     const error = new Error('Expected resolve mode to be listing, selected, update, or query');
     error.statusCode = 400;
@@ -2287,7 +2779,7 @@ function resolveListingsFromViewer(db, body = {}) {
   };
 }
 
-function resolveQueuedListingsFromViewer(db, body = {}) {
+async function resolveQueuedListingsFromViewer(db, body = {}) {
   refreshResolveQueueRunStatuses(db);
   const queuedItems = listResolveQueueItems(db, { statuses: ['queued'], limit: 500 });
   const queuedIds = queuedItems.map((item) => item.listing_id);
@@ -2297,7 +2789,7 @@ function resolveQueuedListingsFromViewer(db, body = {}) {
     throw error;
   }
 
-  const result = resolveListingsFromViewer(db, {
+  const result = await resolveListingsFromViewer(db, {
     mode: 'selected',
     listingIds: queuedIds,
     runtimeArgs: body.runtimeArgs,
@@ -2327,6 +2819,11 @@ function startManagedWorkflow(db, workflowId, extraArgs = [], options = {}) {
   if (!workflow) {
     const error = new Error(`Unknown workflow: ${workflowId}`);
     error.statusCode = 400;
+    throw error;
+  }
+  if (isRemoteWorkerProvisioningWorkflow(workflow)) {
+    const error = new Error('Remote worker services are started by a sysadmin on the worker host.');
+    error.statusCode = 403;
     throw error;
   }
 
@@ -2538,7 +3035,21 @@ function stopManagedWorkflow(db, processId) {
     if (process.platform === 'win32') {
       record.child.kill('SIGTERM');
     } else {
-      process.kill(-record.child.pid, 'SIGTERM');
+      const group = -record.child.pid;
+      process.kill(group, 'SIGTERM');
+      // harmless safety net: a stopped (SIGSTOP) process only acts on SIGTERM once continued
+      try { process.kill(group, 'SIGCONT'); } catch {}
+      // Playwright's own SIGTERM handler closes the browser but does not exit the
+      // process, so a worker could linger without its browser: force it after a grace period.
+      setTimeout(() => {
+        try {
+          process.kill(group, 0);
+        } catch {
+          return; // whole group already gone
+        }
+        appendProcessLog(record, 'stop_escalated SIGKILL after 8s');
+        try { process.kill(group, 'SIGKILL'); } catch {}
+      }, 8000).unref();
     }
   } catch (error) {
     appendProcessLog(record, `stop_signal_error ${error.message}`);
@@ -2590,9 +3101,26 @@ async function readRequestJson(request) {
   return text ? JSON.parse(text) : {};
 }
 
+const GZIP_MIN_BYTES = 1024;
+
 function writeJson(response, statusCode, payload) {
-  response.writeHead(statusCode, { 'content-type': 'application/json; charset=utf-8' });
-  response.end(JSON.stringify(payload, null, 2));
+  const body = Buffer.from(JSON.stringify(payload), 'utf8');
+  const acceptEncoding = String(response.req?.headers?.['accept-encoding'] || '');
+  if (body.length >= GZIP_MIN_BYTES && /\bgzip\b/.test(acceptEncoding)) {
+    const compressed = zlib.gzipSync(body);
+    response.writeHead(statusCode, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-encoding': 'gzip',
+      'content-length': compressed.length,
+    });
+    response.end(compressed);
+    return;
+  }
+  response.writeHead(statusCode, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': body.length,
+  });
+  response.end(body);
 }
 
 function normalizeBoundedInteger(value, fallback, min, max) {
@@ -2958,7 +3486,7 @@ function relationshipLabel(value) {
   return value === 'same_listing' ? 'same listing' : 'same model';
 }
 
-function addManualListingLink(db, body = {}) {
+async function addManualListingLink(db, body = {}) {
   const documentId = String(body.documentId || body.document_id || '').trim();
   const recordId = String(body.recordId || body.record_id || '').trim();
   const sourceUrl = String(body.url || body.href || '').trim();
@@ -3034,7 +3562,7 @@ function addManualListingLink(db, body = {}) {
   });
   let fetch = null;
   if (body.fetchNow) {
-    fetch = resolveListingsFromViewer(db, {
+    fetch = await resolveListingsFromViewer(db, {
       mode: 'listing',
       listingId,
       runtimeArgs: body.runtimeArgs,
@@ -3047,7 +3575,7 @@ function addManualListingLink(db, body = {}) {
   };
 }
 
-function addManualBacklogListing(db, body = {}) {
+async function addManualBacklogListing(db, body = {}) {
   const sourceUrl = String(body.url || body.href || '').trim();
   const listingId = extractListingId(sourceUrl);
   if (!listingId) {
@@ -3087,7 +3615,7 @@ function addManualBacklogListing(db, body = {}) {
   });
   let fetch = null;
   if (body.fetchNow) {
-    fetch = resolveListingsFromViewer(db, {
+    fetch = await resolveListingsFromViewer(db, {
       mode: 'listing',
       listingId,
       runtimeArgs: body.runtimeArgs,
@@ -3175,12 +3703,1862 @@ function readListingsResultStats(db, options = {}) {
   };
 }
 
+function createSqliteListingReadStore(db) {
+  return {
+    dialect: 'sqlite',
+    async listListings(options = {}) {
+      const listingsQuery = buildListingsQuery(options);
+      const countQuery = buildCountQuery({
+        query: options.query || '',
+        excludeListingIds: options.excludeListingIds,
+      });
+      const rows = db.prepare(listingsQuery.sql).all(...listingsQuery.params);
+      const total = db.prepare(countQuery.sql).get(...countQuery.params).total;
+      return {
+        query: options.query || '',
+        parsedQuery: listingsQuery.parsedQuery,
+        sort: listingsQuery.parsedQuery.sort,
+        sortDirection: listingsQuery.parsedQuery.sortDirection,
+        limit: listingsQuery.limit,
+        offset: listingsQuery.offset,
+        total,
+        rows,
+      };
+    },
+    async readListingsResultStats(options = {}) {
+      return readListingsResultStats(db, options);
+    },
+  };
+}
+
+function normalizeListingReadStoreMode(value) {
+  const normalized = String(value || '').trim().toLowerCase().replace(/[_-]+/g, '_');
+  if (['postgres', 'postgresql', 'pg'].includes(normalized)) return 'postgres';
+  if (['', 'sqlite', 'sqlite3', 'local'].includes(normalized)) return 'sqlite';
+  throw new Error(`Unsupported listing read store mode: ${value}`);
+}
+
+function listingReadStoreModeForOptions(options = {}) {
+  if (options.listingReadStoreMode) {
+    return normalizeListingReadStoreMode(options.listingReadStoreMode);
+  }
+  if (process.env.MARKETPLACE_LISTING_READ_POSTGRES === '1') {
+    return 'postgres';
+  }
+  return normalizeListingReadStoreMode(process.env.MARKETPLACE_LISTING_READ_STORE || 'sqlite');
+}
+
+function createListingReadStore(options = {}, db) {
+  if (options.listingReadStore) {
+    return options.listingReadStore;
+  }
+  const mode = listingReadStoreModeForOptions(options);
+  if (mode === 'postgres') {
+    const readerOptions = {
+      ...(options.listingReadPostgresReaderOptions || {}),
+    };
+    if (options.listingReadPostgresPool) {
+      readerOptions.pool = options.listingReadPostgresPool;
+    }
+    if (options.listingReadPostgresUrl) {
+      readerOptions.connectionString = options.listingReadPostgresUrl;
+    }
+    return createMarketplacePostgresReader(readerOptions);
+  }
+  return createSqliteListingReadStore(db);
+}
+
 function writeAuthError(response, access) {
   if (!access.role) {
     writeJson(response, 401, { error: 'Missing or invalid API token' });
     return;
   }
   writeJson(response, 403, { error: 'Read-only token cannot perform this action' });
+}
+
+function writeRemoteWorkerAuthError(response, code = 'invalid_worker_token', message = 'Missing or invalid worker token.') {
+  writeJson(response, 401, {
+    error: {
+      code,
+      message,
+    },
+  });
+}
+
+function remoteWorkerTokenForOptions(options) {
+  return String(options.workerToken || process.env.MARKETPLACE_REMOTE_WORKER_TOKEN || process.env.MARKETPLACE_WORKER_TOKEN || '').trim();
+}
+
+function remoteWorkerAccessForRequest(options, request) {
+  const expectedToken = remoteWorkerTokenForOptions(options);
+  const parsed = parseWorkerAuthorization(request.headers.authorization || '');
+  if (!expectedToken || parsed.scheme !== 'bearer' || parsed.token !== expectedToken) {
+    return {
+      ok: false,
+      error: {
+        code: 'invalid_worker_token',
+        message: 'Missing or invalid worker token.',
+      },
+    };
+  }
+  return { ok: true };
+}
+
+function normalizeRemoteWorkerStoreMode(value) {
+  const normalized = String(value || '').trim().toLowerCase().replace(/[_-]+/g, '_');
+  if (['postgres', 'postgresql', 'pg'].includes(normalized)) return 'postgres';
+  if (['', 'sqlite', 'sqlite3', 'local'].includes(normalized)) return 'sqlite';
+  throw new Error(`Unsupported remote worker store mode: ${value}`);
+}
+
+function remoteWorkerStoreModeForOptions(options = {}) {
+  if (options.remoteWorkerStoreMode) {
+    return normalizeRemoteWorkerStoreMode(options.remoteWorkerStoreMode);
+  }
+  if (process.env.MARKETPLACE_REMOTE_WORKER_POSTGRES === '1') {
+    return 'postgres';
+  }
+  return normalizeRemoteWorkerStoreMode(process.env.MARKETPLACE_REMOTE_WORKER_STORE || 'sqlite');
+}
+
+function createSqliteRemoteWorkerStore(db) {
+  return {
+    dialect: 'sqlite',
+    registerRemoteWorkerSession: (body) => registerRemoteWorkerSession(db, body),
+    updateRemoteWorkerHeartbeat: (sessionId, body) => updateRemoteWorkerHeartbeat(db, sessionId, body),
+    ingestRemoteWorkerEvents: (sessionId, body) => ingestRemoteWorkerEvents(db, sessionId, body),
+    listRemoteWorkerIngestEvents: (sessionId) => listRemoteWorkerIngestEvents(db, sessionId),
+    ingestRemoteWorkerArtifacts: (sessionId, body) => ingestRemoteWorkerArtifacts(db, sessionId, body),
+    claimRemoteWorkerWork: (sessionId, body) => claimRemoteWorkerWork(db, sessionId, body),
+    renewRemoteWorkerLease: (sessionId, leaseId, body) => renewRemoteWorkerLease(db, sessionId, leaseId, body),
+    completeRemoteWorkerLease: (sessionId, leaseId, body) => completeRemoteWorkerLease(db, sessionId, leaseId, body),
+    listRemoteWorkerCommands: (sessionId, input) => listRemoteWorkerCommands(db, sessionId, input),
+    ackRemoteWorkerCommand: (sessionId, commandId, body) => ackRemoteWorkerCommand(db, sessionId, commandId, body),
+  };
+}
+
+function createRemoteWorkerApiStore(options = {}, db) {
+  if (options.remoteWorkerStore) {
+    return options.remoteWorkerStore;
+  }
+  const mode = remoteWorkerStoreModeForOptions(options);
+  if (mode === 'postgres') {
+    const storeOptions = {
+      ...(options.remoteWorkerPostgresStoreOptions || {}),
+    };
+    if (options.remoteWorkerPostgresPool) {
+      storeOptions.pool = options.remoteWorkerPostgresPool;
+    }
+    if (options.remoteWorkerPostgresUrl) {
+      storeOptions.connectionString = options.remoteWorkerPostgresUrl;
+    }
+    return createRemoteWorkerPostgresStore(storeOptions);
+  }
+  return createSqliteRemoteWorkerStore(db);
+}
+
+function buildRemoteSessionId() {
+  return `remote-session-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
+}
+
+function safeJson(value) {
+  return JSON.stringify(value ?? {});
+}
+
+function parseSafeJsonObject(value) {
+  try {
+    const parsed = JSON.parse(value || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function hashJson(value) {
+  return crypto.createHash('sha256').update(safeJson(value)).digest('hex');
+}
+
+function getRemoteWorkerSession(db, sessionId) {
+  return db.prepare(`
+    SELECT *
+    FROM remote_worker_sessions
+    WHERE session_id = ?
+  `).get(String(sessionId || '').trim()) || null;
+}
+
+function registerRemoteWorkerSession(db, body = {}) {
+  const now = new Date().toISOString();
+  const sessionId = buildRemoteSessionId();
+  const workerId = String(body.workerId || '').trim();
+  const workerType = String(body.workerType || '').trim();
+  const strategy = String(body.strategy || '').trim();
+  if (!workerId || !workerType) {
+    const error = new Error('workerId and workerType are required.');
+    error.statusCode = 400;
+    error.code = 'invalid_remote_worker_session';
+    throw error;
+  }
+
+  runTransaction(db, () => {
+    db.prepare(`
+      INSERT INTO remote_worker_sessions (
+        session_id,
+        worker_id,
+        worker_type,
+        strategy,
+        worker_version,
+        source_id,
+        capabilities_json,
+        status,
+        liveness_state,
+        last_local_sequence,
+        last_acked_sequence,
+	        pending_event_count,
+	        registered_at,
+	        last_seen_at,
+	        updated_at
+	      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      sessionId,
+      workerId,
+      workerType,
+      strategy,
+      String(body.workerVersion || '').trim(),
+      String(body.sourceId || '').trim(),
+      safeJson(body.capabilities || {}),
+      'registered',
+      'online',
+      Number(body.lastCheckpoint?.lastLocalSequence || 0),
+      Number(body.lastCheckpoint?.lastAckedSequence || 0),
+	      0,
+	      now,
+	      now,
+	      now,
+	    );
+
+    insertWorkflowRun(db, {
+      runId: sessionId,
+      workflowId: `remote-${workerType}`,
+      label: `Remote ${workerType}`,
+      script: 'remote-worker',
+      args: [],
+      status: 'running',
+      startedAt: now,
+      updatedAt: now,
+      osAlive: true,
+      logs: [],
+    });
+  });
+
+  return {
+    sessionId,
+    status: 'registered',
+    hostCheckpoint: {
+      lastAcceptedSequence: Number(body.lastCheckpoint?.lastAckedSequence || 0),
+    },
+  };
+}
+
+function updateRemoteWorkerHeartbeat(db, sessionId, body = {}) {
+  const session = getRemoteWorkerSession(db, sessionId);
+  if (!session) {
+    const error = new Error(`Unknown remote worker session: ${sessionId}`);
+    error.statusCode = 404;
+    error.code = 'remote_worker_session_not_found';
+    throw error;
+  }
+  if (String(body.workerId || '').trim() !== session.worker_id) {
+    const error = new Error('workerId does not match remote worker session.');
+    error.statusCode = 409;
+    error.code = 'remote_worker_session_mismatch';
+    throw error;
+  }
+  const now = new Date().toISOString();
+  db.prepare(`
+    UPDATE remote_worker_sessions
+    SET
+      runtime_state = ?,
+      liveness_state = 'online',
+	      last_local_sequence = ?,
+	      pending_event_count = ?,
+	      last_seen_at = ?,
+	      updated_at = ?
+	    WHERE session_id = ?
+	  `).run(
+	    String(body.runtimeState || '').trim(),
+	    Number(body.lastLocalSequence || 0),
+	    Number(body.pendingEventCount || 0),
+	    now,
+	    now,
+	    sessionId,
+	  );
+  updateWorkflowRun(db, sessionId, {
+    status: 'running',
+    updatedAt: now,
+    osAlive: true,
+  });
+  const updated = getRemoteWorkerSession(db, sessionId);
+  return {
+    status: 'ok',
+    hostCheckpoint: {
+      lastAcceptedSequence: updated.last_acked_sequence || 0,
+    },
+  };
+}
+
+function normalizeRemoteEventForSession(session, event) {
+  const payload = event.payload && typeof event.payload === 'object' ? event.payload : {};
+  return validateRemoteEventEnvelope({
+    ...event,
+    sessionId: session.session_id,
+    workerId: session.worker_id,
+    workerType: event.workerType || event.worker_type || session.worker_type,
+    strategy: event.strategy || session.strategy,
+    payload,
+  });
+}
+
+function validateRemoteWorkerRegistryEvent(session, remoteEvent) {
+  const payload = {
+    ...remoteEvent.payload,
+    workerType: remoteEvent.payload.workerType || session.worker_type,
+    strategy: remoteEvent.payload.strategy || session.strategy,
+  };
+  if (remoteEvent.listingId && payload.listingId === undefined) {
+    payload.listingId = remoteEvent.listingId;
+  }
+  validateWorkerEvent({
+    eventType: remoteEvent.eventType,
+    workerType: remoteEvent.workerType || session.worker_type,
+    strategy: remoteEvent.strategy || session.strategy,
+    payload,
+  });
+  return payload;
+}
+
+function insertRemoteWorkerIngestRow(db, session, batchId, remoteEvent, payload, reduceStatus = 'reduced') {
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO remote_worker_event_ingest (
+      event_id,
+      session_id,
+      worker_id,
+      worker_type,
+      strategy,
+      batch_id,
+      sequence,
+	      event_scope,
+	      event_type,
+	      event_at,
+	      listing_id,
+	      status,
+	      canonical_hash,
+	      payload_json,
+	      payload_hash,
+	      reduce_status,
+	      received_at,
+	      reduced_at
+	    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	  `).run(
+    remoteEvent.eventId,
+    session.session_id,
+    session.worker_id,
+    remoteEvent.workerType || session.worker_type,
+    remoteEvent.strategy || session.strategy,
+    String(batchId || '').trim(),
+    remoteEvent.sequence,
+    remoteEvent.eventScope,
+	    remoteEvent.eventType,
+	    remoteEvent.eventAt,
+	    remoteEvent.listingId,
+	    remoteEvent.status,
+	    hashJson(payload),
+	    safeJson(payload),
+	    hashJson(payload),
+	    reduceStatus,
+	    now,
+	    now,
+	  );
+}
+
+function projectRemoteWorkerEvent(db, session, remoteEvent, payload) {
+  if (remoteEvent.eventScope === 'workflow') {
+    appendWorkflowEvent(db, {
+      eventId: remoteEvent.eventId,
+      workflowRunId: session.session_id,
+      eventType: remoteEvent.eventType,
+      eventAt: remoteEvent.eventAt,
+      status: remoteEvent.status,
+      content: payload,
+      error: payload.errorMessage || payload.reason || '',
+    });
+    return;
+  }
+  if (remoteEvent.eventScope === 'listing') {
+    reduceCollectorListingObservedEvent(db, session, remoteEvent, payload);
+    appendListingEvent(db, {
+      eventId: remoteEvent.eventId,
+      workflowRunId: session.session_id,
+      listingId: remoteEvent.listingId,
+      eventType: remoteEvent.eventType,
+      eventAt: remoteEvent.eventAt,
+      workerId: session.worker_id,
+      status: remoteEvent.status,
+      content: payload,
+      error: payload.errorMessage || payload.reason || '',
+    });
+    reduceBacklogListingMetadataEvent(db, session, remoteEvent, payload);
+    return;
+  }
+  const error = new Error(`Unsupported remote event scope: ${remoteEvent.eventScope}`);
+  error.code = 'unsupported_remote_event_scope';
+  throw error;
+}
+
+function ingestRemoteWorkerEvents(db, sessionId, body = {}) {
+  const session = getRemoteWorkerSession(db, sessionId);
+  if (!session) {
+    const error = new Error(`Unknown remote worker session: ${sessionId}`);
+    error.statusCode = 404;
+    error.code = 'remote_worker_session_not_found';
+    throw error;
+  }
+  if (String(body.workerId || '').trim() !== session.worker_id) {
+    const error = new Error('workerId does not match remote worker session.');
+    error.statusCode = 409;
+    error.code = 'remote_worker_session_mismatch';
+    throw error;
+  }
+
+  const accepted = [];
+  const duplicates = [];
+  const rejected = [];
+  const events = Array.isArray(body.events) ? body.events : [];
+  for (const event of events) {
+    const eventId = String(event.eventId || event.event_id || '').trim();
+    if (!eventId) {
+      rejected.push({ eventId: '', error: 'eventId is required' });
+      continue;
+    }
+    const existing = db.prepare(`
+      SELECT event_id, sequence
+      FROM remote_worker_event_ingest
+      WHERE event_id = ?
+    `).get(eventId);
+    if (existing) {
+      duplicates.push({ eventId, sequence: existing.sequence });
+      continue;
+    }
+    try {
+      runTransaction(db, () => {
+        const remoteEvent = normalizeRemoteEventForSession(session, event);
+        const payload = validateRemoteWorkerRegistryEvent(session, remoteEvent);
+        insertRemoteWorkerIngestRow(db, session, body.batchId, remoteEvent, payload, 'reduced');
+        projectRemoteWorkerEvent(db, session, remoteEvent, payload);
+        accepted.push({ eventId: remoteEvent.eventId, sequence: remoteEvent.sequence });
+      });
+    } catch (error) {
+      rejected.push({ eventId, error: error.message });
+    }
+  }
+
+  if (rejected.length > 0) {
+    const error = new Error(rejected[0].error || 'Invalid remote worker event batch.');
+    error.statusCode = 400;
+    error.code = 'invalid_event_batch';
+    error.rejected = rejected;
+    throw error;
+  }
+
+  const lastAcceptedSequence = db.prepare(`
+    SELECT COALESCE(MAX(sequence), 0) AS lastAcceptedSequence
+    FROM remote_worker_event_ingest
+    WHERE session_id = ?
+  `).get(session.session_id).lastAcceptedSequence || 0;
+  const now = new Date().toISOString();
+  db.prepare(`
+    UPDATE remote_worker_sessions
+    SET
+      last_acked_sequence = ?,
+      last_seen_at = ?,
+      liveness_state = 'online'
+    WHERE session_id = ?
+  `).run(lastAcceptedSequence, now, session.session_id);
+
+  return {
+    status: 'accepted',
+    accepted,
+    duplicates,
+    rejected: [],
+    checkpoint: {
+      lastAcceptedSequence,
+    },
+  };
+}
+
+function listRemoteWorkerIngestEvents(db, sessionId) {
+  return db.prepare(`
+    SELECT *
+    FROM remote_worker_event_ingest
+    WHERE session_id = ?
+    ORDER BY sequence ASC
+  `).all(String(sessionId || '').trim()).map((row) => ({
+    eventId: row.event_id,
+    sessionId: row.session_id,
+    workerId: row.worker_id,
+    workerType: row.worker_type,
+    strategy: row.strategy,
+    sequence: row.sequence,
+    eventScope: row.event_scope,
+    eventType: row.event_type,
+    eventAt: row.event_at,
+    listingId: row.listing_id,
+    status: row.status,
+    payload: JSON.parse(row.payload_json || '{}'),
+    reduceStatus: row.reduce_status,
+    reduceError: row.reduce_error,
+  }));
+}
+
+function normalizeArtifactManifestForSession(session, manifest) {
+  return validateArtifactManifest({
+    ...manifest,
+    workerId: manifest.workerId || session.worker_id,
+    sessionId: manifest.sessionId || session.session_id,
+  }, {
+    maxArtifactBytes: 5 * 1024 * 1024,
+  });
+}
+
+function ingestRemoteWorkerArtifacts(db, sessionId, body = {}) {
+  const session = getRemoteWorkerSession(db, sessionId);
+  if (!session) {
+    const error = new Error(`Unknown remote worker session: ${sessionId}`);
+    error.statusCode = 404;
+    error.code = 'remote_worker_session_not_found';
+    throw error;
+  }
+  const bodyWorkerId = String(body.workerId || '').trim();
+  if (bodyWorkerId && bodyWorkerId !== session.worker_id) {
+    const error = new Error('workerId does not match remote worker session.');
+    error.statusCode = 409;
+    error.code = 'remote_worker_session_mismatch';
+    throw error;
+  }
+
+  const artifacts = Array.isArray(body.artifacts)
+    ? body.artifacts
+    : (body.artifactId ? [body] : []);
+  const accepted = [];
+  const duplicates = [];
+  const rejected = [];
+  const now = new Date().toISOString();
+
+  for (const artifact of artifacts) {
+    const artifactId = String(artifact.artifactId || '').trim();
+    if (!artifactId) {
+      rejected.push({ artifactId: '', error: 'artifactId is required' });
+      continue;
+    }
+    try {
+      const manifest = normalizeArtifactManifestForSession(session, artifact);
+      const existing = db.prepare(`
+        SELECT artifact_id, sha256, size_bytes
+        FROM remote_worker_artifacts
+        WHERE artifact_id = ?
+      `).get(manifest.artifactId);
+      if (existing) {
+        if (existing.sha256 !== manifest.sha256 || Number(existing.size_bytes) !== Number(manifest.sizeBytes)) {
+          rejected.push({
+            artifactId: manifest.artifactId,
+            error: 'artifactId already exists with different content hash or size',
+          });
+        } else {
+          duplicates.push({
+            artifactId: manifest.artifactId,
+            sha256: manifest.sha256,
+          });
+        }
+        continue;
+      }
+      db.prepare(`
+        INSERT INTO remote_worker_artifacts (
+	          artifact_id,
+	          session_id,
+	          worker_id,
+	          event_id,
+	          kind,
+	          artifact_type,
+	          media_role,
+	          content_type,
+	          sha256,
+	          size_bytes,
+	          width,
+	          height,
+	          path,
+	          source_url,
+	          local_path,
+	          storage_json,
+	          metadata_json,
+	          derivatives_json,
+	          upload_status,
+	          created_at,
+	          accepted_at,
+	          received_at,
+	          updated_at
+	        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	      `).run(
+	        manifest.artifactId,
+	        session.session_id,
+	        session.worker_id,
+	        String(manifest.eventId || '').trim(),
+	        String(manifest.artifactType || '').trim(),
+	        String(manifest.artifactType || '').trim(),
+	        String(manifest.mediaRole || '').trim(),
+	        String(manifest.contentType || '').trim(),
+	        manifest.sha256,
+	        Number(manifest.sizeBytes || 0),
+	        Number.isFinite(Number(manifest.width)) ? Number(manifest.width) : null,
+	        Number.isFinite(Number(manifest.height)) ? Number(manifest.height) : null,
+	        String(manifest.localPath || '').trim(),
+	        String(manifest.sourceUrl || '').trim(),
+	        String(manifest.localPath || '').trim(),
+	        safeJson(manifest.storage || {}),
+	        safeJson(manifest.metadata || {}),
+	        safeJson(manifest.derivatives || []),
+	        'manifest_accepted',
+	        now,
+	        now,
+	        now,
+	        now,
+	      );
+      accepted.push({
+        artifactId: manifest.artifactId,
+        sha256: manifest.sha256,
+        uploadStatus: 'manifest_accepted',
+      });
+    } catch (error) {
+      rejected.push({ artifactId, error: error.message });
+    }
+  }
+
+  if (rejected.length > 0) {
+    const error = new Error(rejected[0].error || 'Invalid remote worker artifact manifest.');
+    error.statusCode = 400;
+    error.code = 'invalid_artifact_batch';
+    error.rejected = rejected;
+    throw error;
+  }
+
+  db.prepare(`
+    UPDATE remote_worker_sessions
+    SET last_seen_at = ?, liveness_state = 'online'
+    WHERE session_id = ?
+  `).run(now, session.session_id);
+
+  return {
+    status: 'accepted',
+    accepted,
+    duplicates,
+    rejected: [],
+  };
+}
+
+function buildRemoteCommandId() {
+  return `remote-command-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
+}
+
+function buildRemoteClaimId() {
+  return `remote-claim-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
+}
+
+function buildRemoteLeaseId() {
+  return `remote-lease-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
+}
+
+function isoToUnixSeconds(value) {
+  const parsed = Date.parse(String(value || ''));
+  return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : null;
+}
+
+
+function reduceCollectorListingObservedEvent(db, session, remoteEvent, payload) {
+  if (remoteEvent.eventType !== 'listing_observed' || !remoteEvent.listingId) {
+    return;
+  }
+  const eventStrategy = String(remoteEvent.strategy || session.strategy || '').trim();
+  const source = String(payload.source || '').trim() || (eventStrategy === 'explorer' ? 'search' : 'homepage');
+  const sourceKeyword = String(payload.sourceKeyword || payload.source_keyword || '').trim();
+  const result = upsertHomepageListingWithStatus(db, {
+    listingId: remoteEvent.listingId,
+    href: payload.href || remoteEvent.sourceUrl || '',
+    title: payload.cardTitle || payload.title || '',
+    text: payload.cardText || payload.text || '',
+    price: payload.price || payload.cardPrice || '',
+    rank: Number.isFinite(Number(payload.rank)) ? Number(payload.rank) : null,
+    source,
+    sourceKeyword,
+    photos: Array.isArray(payload.photos) ? payload.photos : Array.isArray(payload.media) ? payload.media : [],
+  }, {
+    seenAt: remoteEvent.eventAt || new Date().toISOString(),
+    source,
+    sourceKeyword,
+  });
+  if (source === 'search' && sourceKeyword) {
+    upsertListingSearchKeyword(db, result.row.listing_id, sourceKeyword, {
+      seenAt: remoteEvent.eventAt || new Date().toISOString(),
+    });
+    if (payload.cardTitle || payload.title) {
+      upsertSearchTitleBagKeyword(db, payload.cardTitle || payload.title, {
+        seenAt: remoteEvent.eventAt || new Date().toISOString(),
+        sourceKeyword,
+      });
+    }
+    upsertSearchTitleBagKeyword(db, sourceKeyword, {
+      seenAt: remoteEvent.eventAt || new Date().toISOString(),
+      sourceKeyword,
+    });
+  }
+}
+
+function reduceBacklogListingMetadataEvent(db, session, remoteEvent, payload) {
+  if (remoteEvent.eventType !== 'backlog_listing_metadata_indexed' || !remoteEvent.listingId) {
+    return;
+  }
+  const earliestUnix = Number.isFinite(Number(payload.listedAtEarliestUnix))
+    ? Number(payload.listedAtEarliestUnix)
+    : isoToUnixSeconds(payload.listedAtMin || payload.listedAtEarliest || payload.listedAtEarliestIso);
+  const latestUnix = Number.isFinite(Number(payload.listedAtLatestUnix))
+    ? Number(payload.listedAtLatestUnix)
+    : isoToUnixSeconds(payload.listedAtMax || payload.listedAtLatest || payload.listedAtLatestIso);
+  const anchorUnix = Number.isFinite(Number(payload.listedAtAnchorUnix))
+    ? Number(payload.listedAtAnchorUnix)
+    : isoToUnixSeconds(payload.resolvedAt || payload.anchorAt || remoteEvent.eventAt);
+  const existing = db.prepare(`
+    SELECT detail_listed_ago
+    FROM homepage_listings
+    WHERE listing_id = ?
+  `).get(remoteEvent.listingId);
+  if (!existing) {
+    return;
+  }
+  db.prepare(`
+    UPDATE homepage_listings
+    SET
+      detail_listed_at_raw = ?,
+      detail_listed_at_earliest_unix = ?,
+      detail_listed_at_latest_unix = ?,
+      detail_listed_at_anchor_unix = ?,
+      detail_listed_at_language = ?,
+      detail_listed_at_unit = ?,
+      detail_listed_at_value = ?,
+      detail_listed_at_confidence = ?,
+      detail_listed_at_source = ?,
+      detail_listed_at_normalized_at = ?
+    WHERE listing_id = ?
+  `).run(
+    String(payload.detailListedAgo || payload.listedAgo || existing.detail_listed_ago || '').trim(),
+    earliestUnix,
+    latestUnix,
+    anchorUnix,
+    String(payload.language || '').trim(),
+    String(payload.unit || '').trim(),
+    Number.isFinite(Number(payload.value)) ? Number(payload.value) : null,
+    String(payload.confidence || '').trim(),
+    `remote:${session.worker_id}:${payload.indexerVersion || 'backlog-indexer'}`,
+    remoteEvent.eventAt || new Date().toISOString(),
+    remoteEvent.listingId,
+  );
+}
+
+function listRemoteWorkerCommands(db, sessionId, options = {}) {
+  const session = getRemoteWorkerSession(db, sessionId);
+  if (!session) {
+    const error = new Error(`Unknown remote worker session: ${sessionId}`);
+    error.statusCode = 404;
+    error.code = 'remote_worker_session_not_found';
+    throw error;
+  }
+  const limit = normalizeBoundedInteger(options.limit, 25, 1, 100);
+  const now = new Date().toISOString();
+  const rows = db.prepare(`
+    SELECT *
+    FROM remote_worker_commands
+    WHERE status = 'queued'
+      AND (session_id = '' OR session_id = ?)
+      AND (worker_id = '' OR worker_id = ?)
+      AND (worker_type = '' OR worker_type = ?)
+      AND (strategy = '' OR strategy = ?)
+    ORDER BY priority DESC, created_at ASC
+    LIMIT ?
+  `).all(
+    session.session_id,
+    session.worker_id,
+    session.worker_type,
+    session.strategy,
+    limit,
+  );
+
+  if (rows.length > 0) {
+    const updateDelivered = db.prepare(`
+      UPDATE remote_worker_commands
+      SET delivered_at = CASE WHEN delivered_at = '' THEN ? ELSE delivered_at END
+      WHERE command_id = ?
+    `);
+    runTransaction(db, () => {
+      for (const row of rows) {
+        updateDelivered.run(now, row.command_id);
+      }
+      db.prepare(`
+        UPDATE remote_worker_sessions
+        SET last_seen_at = ?, liveness_state = 'online'
+        WHERE session_id = ?
+      `).run(now, session.session_id);
+    });
+  }
+
+  return {
+    commands: rows.map((row) => ({
+      commandId: row.command_id,
+      commandType: row.command_type,
+      payload: JSON.parse(row.payload_json || '{}'),
+      priority: row.priority,
+      createdAt: row.created_at,
+      deliveredAt: row.delivered_at || now,
+    })),
+  };
+}
+
+function ackRemoteWorkerCommand(db, sessionId, commandId, body = {}) {
+  const session = getRemoteWorkerSession(db, sessionId);
+  if (!session) {
+    const error = new Error(`Unknown remote worker session: ${sessionId}`);
+    error.statusCode = 404;
+    error.code = 'remote_worker_session_not_found';
+    throw error;
+  }
+  const command = db.prepare(`
+    SELECT *
+    FROM remote_worker_commands
+    WHERE command_id = ?
+  `).get(String(commandId || '').trim());
+  if (!command) {
+    const error = new Error(`Unknown remote worker command: ${commandId}`);
+    error.statusCode = 404;
+    error.code = 'remote_worker_command_not_found';
+    throw error;
+  }
+  const matchesSession = !command.session_id || command.session_id === session.session_id;
+  const matchesWorker = !command.worker_id || command.worker_id === session.worker_id;
+  if (!matchesSession || !matchesWorker) {
+    const error = new Error('Command does not belong to this remote worker session.');
+    error.statusCode = 409;
+    error.code = 'remote_worker_command_mismatch';
+    throw error;
+  }
+  const ackStatus = String(body.status || body.ackStatus || 'acked').trim();
+  const terminalStatus = ackStatus === 'failed' ? 'failed' : 'acked';
+  const now = new Date().toISOString();
+  db.prepare(`
+    UPDATE remote_worker_commands
+    SET
+      status = ?,
+      ack_status = ?,
+      ack_payload_json = ?,
+      acked_at = ?,
+      last_error = ?
+    WHERE command_id = ?
+  `).run(
+    terminalStatus,
+    ackStatus,
+    safeJson(body.payload || {}),
+    now,
+    String(body.error || '').trim(),
+    command.command_id,
+  );
+  return {
+    status: terminalStatus,
+    commandId: command.command_id,
+    ackStatus,
+  };
+}
+
+function remoteWorkerHealthState(row = {}) {
+  const endedAt = String(row.ended_at || '').trim();
+  const runtimeState = String(row.runtime_state || '').trim();
+  const livenessState = String(row.liveness_state || '').trim();
+  const lastSeenMs = Date.parse(row.last_seen_at || '');
+  const ageMs = Number.isFinite(lastSeenMs) ? Date.now() - lastSeenMs : Infinity;
+  const activeClaims = Number(row.active_claim_count || 0);
+  const queuedCommands = Number(row.queued_command_count || 0);
+  const pendingEvents = Number(row.pending_event_count || 0);
+
+  if (endedAt) return 'ended';
+  if (livenessState === 'offline' || ageMs > 5 * 60 * 1000) return 'offline';
+  if (ageMs > 2 * 60 * 1000) return 'stale';
+  if (['working', 'starting', 'stopping'].includes(runtimeState) || activeClaims > 0) return 'working';
+  if (pendingEvents > 0) return 'syncing';
+  if (queuedCommands > 0) return 'queued';
+  if (['idle', 'waiting', 'sleeping', ''].includes(runtimeState)) return 'standby';
+  return runtimeState;
+}
+
+function remoteWorkerAgeSeconds(row = {}) {
+  const lastSeenMs = Date.parse(row.last_seen_at || '');
+  if (!Number.isFinite(lastSeenMs)) return null;
+  return Math.max(0, Math.round((Date.now() - lastSeenMs) / 1000));
+}
+
+function isPostgresRuntimeDb(db) {
+  return Boolean(db && db.dialect === 'postgres' && db.stores && db.pool);
+}
+
+function remoteWorkerUiRow(row) {
+  const displayState = remoteWorkerHealthState(row);
+  return {
+    sessionId: row.session_id,
+    workerId: row.worker_id,
+    workerType: row.worker_type,
+    strategy: row.strategy,
+    workerVersion: row.worker_version || '',
+    sourceId: row.source_id || '',
+    status: row.status || '',
+    livenessState: row.liveness_state || '',
+    runtimeState: row.runtime_state || '',
+    displayState,
+    standby: displayState === 'standby',
+    lastLocalSequence: row.last_local_sequence || 0,
+    lastAckedSequence: row.last_acked_sequence || 0,
+    pendingEventCount: row.pending_event_count || 0,
+    activeClaimCount: row.active_claim_count || 0,
+    queuedCommandCount: row.queued_command_count || 0,
+    eventCount: row.event_count || 0,
+    latestEventType: row.latest_event_type || '',
+    registeredAt: row.registered_at || '',
+    lastSeenAt: row.last_seen_at || '',
+    lastSeenAgeSeconds: remoteWorkerAgeSeconds(row),
+    updatedAt: row.updated_at || '',
+    endedAt: row.ended_at || '',
+    lastError: row.last_error || '',
+    capabilities: parseSafeJsonObject(row.capabilities_json || '{}'),
+  };
+}
+
+async function listRemoteWorkersForUiAsync(db, options = {}) {
+  if (!isPostgresRuntimeDb(db)) return listRemoteWorkersForUi(db, options);
+  const limit = normalizeBoundedInteger(options.limit, 100, 1, 250);
+  const result = await db.pool.query(`
+    SELECT
+      s.*,
+      (
+        SELECT COUNT(*)
+        FROM remote_worker_claims c
+        WHERE c.session_id = s.session_id
+          AND c.status IN ('claimed', 'renewed')
+          AND c.expires_at > $1
+      ) AS active_claim_count,
+      (
+        SELECT COUNT(*)
+        FROM remote_worker_commands cmd
+        WHERE cmd.status = 'queued'
+          AND (cmd.session_id = '' OR cmd.session_id = s.session_id)
+          AND (cmd.worker_id = '' OR cmd.worker_id = s.worker_id)
+          AND (cmd.worker_type = '' OR cmd.worker_type = s.worker_type)
+          AND (cmd.strategy = '' OR cmd.strategy = s.strategy)
+      ) AS queued_command_count,
+      (
+        SELECT COUNT(*)
+        FROM remote_worker_event_ingest e
+        WHERE e.session_id = s.session_id
+      ) AS event_count,
+      (
+        SELECT e.event_type
+        FROM remote_worker_event_ingest e
+        WHERE e.session_id = s.session_id
+        ORDER BY e.event_at DESC, e.received_at DESC
+        LIMIT 1
+      ) AS latest_event_type
+    FROM remote_worker_sessions s
+    ORDER BY COALESCE(NULLIF(s.last_seen_at, ''), s.registered_at) DESC
+    LIMIT $2
+  `, [new Date().toISOString(), limit]);
+  return (result.rows || []).map(remoteWorkerUiRow);
+}
+
+async function listWorkflowRunsForUiAsync(db, options = {}) {
+  if (!isPostgresRuntimeDb(db)) {
+    return publicWorkflowRunRecords(db, listWorkflowRuns(db, { limit: 50 }), options);
+  }
+  const runs = await db.stores.workflow.listWorkflowRuns({ limit: 50 });
+  return publicWorkflowRunRecords(db, runs, { ...options, includeStats: false });
+}
+
+async function refreshResolveQueueRunStatusesAsync(db) {
+  if (isPostgresRuntimeDb(db)) return db.stores.resolveQueue.refreshResolveQueueRunStatuses();
+  return refreshResolveQueueRunStatuses(db);
+}
+
+async function listSummaryQueryCardsAsync(db) {
+  if (isPostgresRuntimeDb(db)) return db.stores.config.listSummaryQueryCards();
+  return listSummaryQueryCards(db);
+}
+
+async function upsertSummaryQueryCardAsync(db, card) {
+  if (isPostgresRuntimeDb(db)) return db.stores.config.upsertSummaryQueryCard(card);
+  return upsertSummaryQueryCard(db, card);
+}
+
+async function deleteSummaryQueryCardAsync(db, cardId) {
+  if (isPostgresRuntimeDb(db)) return db.stores.config.deleteSummaryQueryCard(cardId);
+  return deleteSummaryQueryCard(db, cardId);
+}
+
+async function listWorkerParameterProfilesAsync(db, options = {}) {
+  if (isPostgresRuntimeDb(db)) return db.stores.config.listWorkerParameterProfiles(options);
+  return listWorkerParameterProfiles(db, options);
+}
+async function upsertWorkerParameterProfileAsync(db, profile) {
+  if (isPostgresRuntimeDb(db)) return db.stores.config.upsertWorkerParameterProfile(profile);
+  return upsertWorkerParameterProfile(db, profile);
+}
+async function deleteWorkerParameterProfileAsync(db, profileId) {
+  if (isPostgresRuntimeDb(db)) return db.stores.config.deleteWorkerParameterProfile(profileId);
+  return deleteWorkerParameterProfile(db, profileId);
+}
+async function listSavedQueriesAsync(db) {
+  if (isPostgresRuntimeDb(db)) return db.stores.config.listSavedQueries();
+  return listSavedQueries(db);
+}
+
+async function upsertSavedQueryAsync(db, query) {
+  if (isPostgresRuntimeDb(db)) return db.stores.config.upsertSavedQuery(query);
+  return upsertSavedQuery(db, query);
+}
+
+async function setSavedQueryOverviewAsync(db, queryId, showInOverview) {
+  if (isPostgresRuntimeDb(db)) return db.stores.config.setSavedQueryOverview(queryId, showInOverview);
+  return setSavedQueryOverview(db, queryId, showInOverview);
+}
+
+async function deleteSavedQueryAsync(db, queryId) {
+  if (isPostgresRuntimeDb(db)) return db.stores.config.deleteSavedQuery(queryId);
+  return deleteSavedQuery(db, queryId);
+}
+
+async function listBacklogCandidatesAsync(db, options = {}) {
+  if (isPostgresRuntimeDb(db)) return db.stores.listings.listBacklogCandidates(options);
+  return listBacklogCandidates(db, options);
+}
+
+async function listResolveQueueItemsAsync(db, options = {}) {
+  if (isPostgresRuntimeDb(db)) return db.stores.resolveQueue.listResolveQueueItems(options);
+  return listResolveQueueItems(db, options);
+}
+
+async function listListingResolverAssignmentsAsync(db, listingIds = []) {
+  if (isPostgresRuntimeDb(db)) return db.stores.resolveQueue.listListingResolverAssignments(listingIds);
+  return listListingResolverAssignments(db, listingIds);
+}
+
+async function listResolveQueueEventsAsync(db, options = {}) {
+  if (isPostgresRuntimeDb(db)) return db.stores.resolveQueue.listResolveQueueEvents(options);
+  return listResolveQueueEvents(db, options);
+}
+
+async function getResolveQueueCountsAsync(db) {
+  if (isPostgresRuntimeDb(db)) return db.stores.resolveQueue.getResolveQueueCounts();
+  return getResolveQueueCounts(db);
+}
+
+async function addResolveQueueItemsAsync(db, listingIds = [], options = {}) {
+  if (isPostgresRuntimeDb(db)) return db.stores.resolveQueue.addResolveQueueItems(listingIds, options);
+  return addResolveQueueItems(db, listingIds, options);
+}
+
+async function clearResolveQueueItemsAsync(db, listingIds = [], options = {}) {
+  if (isPostgresRuntimeDb(db)) return db.stores.resolveQueue.clearResolveQueueItems(listingIds, options);
+  return clearResolveQueueItems(db, listingIds, options);
+}
+
+async function markResolveQueueDispatchedAsync(db, listingIds = [], workflowRunId = '', options = {}) {
+  if (isPostgresRuntimeDb(db)) return db.stores.resolveQueue.markResolveQueueDispatched(listingIds, workflowRunId, options);
+  return markResolveQueueDispatched(db, listingIds, workflowRunId, options);
+}
+
+async function listPurchaseHistoryMatchQueueAsync(db, options = {}) {
+  if (isPostgresRuntimeDb(db)) return db.stores.purchaseHistory.listPurchaseHistoryMatchQueue(options);
+  return listPurchaseHistoryMatchQueue(db, options);
+}
+
+async function listRandomPurchaseHistoryMatchesAsync(db, options = {}) {
+  if (isPostgresRuntimeDb(db)) return db.stores.purchaseHistory.listRandomPurchaseHistoryMatches(options);
+  return listRandomPurchaseHistoryMatches(db, options);
+}
+
+async function countPurchaseHistoryMatchQueueAsync(db, options = {}) {
+  if (isPostgresRuntimeDb(db)) return db.stores.purchaseHistory.countPurchaseHistoryMatchQueue(options);
+  return countPurchaseHistoryMatchQueue(db, options);
+}
+
+async function updatePurchaseHistoryMatchQueueStatusAsync(db, match = {}, options = {}) {
+  if (isPostgresRuntimeDb(db)) return db.stores.purchaseHistory.updatePurchaseHistoryMatchQueueStatus(match, options);
+  return updatePurchaseHistoryMatchQueueStatus(db, match, options);
+}
+
+async function scanPurchaseHistoryListingMatchesAsync(db, options = {}) {
+  if (isPostgresRuntimeDb(db)) return db.stores.purchaseHistory.scanPurchaseHistoryListingMatches(options);
+  return scanPurchaseHistoryListingMatches(db, options);
+}
+
+function listRemoteWorkersForUi(db, options = {}) {
+  const limit = normalizeBoundedInteger(options.limit, 100, 1, 250);
+  const rows = db.prepare(`
+    SELECT
+      s.*,
+      (
+        SELECT COUNT(*)
+        FROM remote_worker_claims c
+        WHERE c.session_id = s.session_id
+          AND c.status IN ('claimed', 'renewed')
+          AND c.expires_at > ?
+      ) AS active_claim_count,
+      (
+        SELECT COUNT(*)
+        FROM remote_worker_commands cmd
+        WHERE cmd.status = 'queued'
+          AND (cmd.session_id = '' OR cmd.session_id = s.session_id)
+          AND (cmd.worker_id = '' OR cmd.worker_id = s.worker_id)
+          AND (cmd.worker_type = '' OR cmd.worker_type = s.worker_type)
+          AND (cmd.strategy = '' OR cmd.strategy = s.strategy)
+      ) AS queued_command_count,
+      (
+        SELECT COUNT(*)
+        FROM remote_worker_event_ingest e
+        WHERE e.session_id = s.session_id
+      ) AS event_count,
+      (
+        SELECT e.event_type
+        FROM remote_worker_event_ingest e
+        WHERE e.session_id = s.session_id
+        ORDER BY e.event_at DESC, e.received_at DESC
+        LIMIT 1
+      ) AS latest_event_type
+    FROM remote_worker_sessions s
+    ORDER BY COALESCE(NULLIF(s.last_seen_at, ''), s.registered_at) DESC
+    LIMIT ?
+  `).all(new Date().toISOString(), limit);
+
+  return rows.map(remoteWorkerUiRow);
+}
+
+function getRemoteWorkerForUi(db, sessionId) {
+  return listRemoteWorkersForUi(db, { limit: 250 })
+    .find((worker) => worker.sessionId === String(sessionId || '').trim()) || null;
+}
+
+function createRemoteWorkerUiCommand(db, sessionId, body = {}) {
+  const session = getRemoteWorkerSession(db, sessionId);
+  if (!session) {
+    const error = new Error(`Unknown remote worker session: ${sessionId}`);
+    error.statusCode = 404;
+    error.code = 'remote_worker_session_not_found';
+    throw error;
+  }
+  const commandType = String(body.commandType || body.type || body.command || '').trim();
+  const allowed = new Set(['drain', 'shutdown']);
+  if (!allowed.has(commandType)) {
+    const error = new Error(`Unsupported remote worker UI command: ${commandType || '(empty)'}`);
+    error.statusCode = 400;
+    error.code = 'unsupported_remote_worker_command';
+    throw error;
+  }
+  const commandId = createRemoteWorkerCommand(db, {
+    sessionId: session.session_id,
+    workerId: session.worker_id,
+    workerType: session.worker_type,
+    strategy: session.strategy,
+    commandType,
+    payload: body.payload || {},
+    priority: Number.isFinite(Number(body.priority)) ? Number(body.priority) : 10,
+  });
+  return {
+    commandId,
+    commandType,
+    worker: getRemoteWorkerForUi(db, session.session_id),
+  };
+}
+
+function createRemoteWorkerCommand(db, command = {}) {
+  const commandType = String(command.commandType || command.command_type || command.type || '').trim();
+  if (!commandType) {
+    throw new Error('remote worker command requires commandType');
+  }
+  const now = command.createdAt || new Date().toISOString();
+  const commandId = String(command.commandId || command.command_id || buildRemoteCommandId()).trim();
+  db.prepare(`
+    INSERT INTO remote_worker_commands (
+      command_id,
+      session_id,
+	      worker_id,
+	      worker_type,
+	      strategy,
+	      type,
+	      command_type,
+	      payload_json,
+	      priority,
+	      status,
+	      created_at
+	    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
+	  `).run(
+	    commandId,
+	    String(command.sessionId || command.session_id || '').trim(),
+	    String(command.workerId || command.worker_id || '').trim(),
+	    String(command.workerType || command.worker_type || '').trim(),
+	    String(command.strategy || '').trim(),
+	    commandType,
+	    commandType,
+	    safeJson(command.payload || {}),
+	    Number.isFinite(command.priority) ? command.priority : 0,
+    now,
+  );
+  return commandId;
+}
+
+
+function remoteTaskSpecForWorkflow(workflowId, workflow = {}) {
+  const id = String(workflowId || '').trim();
+  if (id === 'home-collect' || id === 'remote-home-collect') {
+    return {
+      taskType: 'collect_search_results',
+      taskSource: 'marketplace-workflow',
+      entityType: 'collection_run',
+      workerType: 'collector',
+      strategy: 'feed',
+      source: 'facebook',
+    };
+  }
+  if (id === 'search-explore' || id === 'remote-search-explore') {
+    return {
+      taskType: 'collect_search_results',
+      taskSource: 'marketplace-workflow',
+      entityType: 'collection_run',
+      workerType: 'collector',
+      strategy: 'explorer',
+      source: 'facebook',
+    };
+  }
+  if (id === 'goofish-search-explore' || id === 'remote-goofish-search-explore') {
+    return {
+      taskType: 'collect_search_results',
+      taskSource: 'marketplace-workflow',
+      entityType: 'collection_run',
+      workerType: 'collector',
+      strategy: 'goofish_search',
+      source: 'goofish',
+    };
+  }
+  if (id === 'backlog-resolve' || id === 'backlog-worker') {
+    return {
+      taskType: 'resolve_backlog_listing',
+      taskSource: 'marketplace-workflow',
+      entityType: 'resolve_queue',
+      workerType: 'resolver',
+      strategy: workflow.strategy || (id === 'backlog-worker' ? 'queue' : 'filtered'),
+      source: 'facebook',
+    };
+  }
+  return null;
+}
+
+function remoteWorkerSupportsTaskProtocol(worker = {}) {
+  const capabilities = worker.capabilities && typeof worker.capabilities === 'object' ? worker.capabilities : {};
+  return capabilities.commands === true
+    && (capabilities.apiVersion === 'v2' || capabilities.taskEnvelope === true || capabilities.localOutbox === true);
+}
+
+function isAssignableRemoteWorker(worker = {}) {
+  return worker.displayState === 'standby' && remoteWorkerSupportsTaskProtocol(worker);
+}
+
+function remoteWorkerUnavailableReason(worker = {}) {
+  if (!worker.sessionId) return 'missing_session';
+  if (worker.displayState !== 'standby') return `not_standby:${worker.displayState || 'unknown'}`;
+  if (!remoteWorkerSupportsTaskProtocol(worker)) return 'missing_task_protocol';
+  return '';
+}
+
+function buildRemoteTaskEnvelope(workflowId, workflow, spec, safeArgs, body = {}) {
+  const now = new Date().toISOString();
+  return normalizeTaskEnvelope({
+    exchangeType: 'task',
+    schemaVersion: 'remote-worker-task@1',
+    taskId: `task-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`,
+    taskSource: spec.taskSource || 'marketplace-workflow',
+    taskType: spec.taskType,
+    workerType: spec.workerType,
+    strategy: spec.strategy || '',
+    dedupeKey: `${workflowId}:${crypto.createHash('sha256').update(safeJson(safeArgs)).digest('hex')}`,
+    entityType: spec.entityType || 'workflow_run',
+    entityId: workflowId,
+    lease: {
+      requestedSeconds: 900,
+    },
+    payload: {
+      workflowId,
+      workflowLabel: workflow.label || workflowId,
+      source: spec.source || workflow.source || '',
+      workerType: spec.workerType,
+      strategy: spec.strategy || '',
+      adapterArgs: safeArgs,
+      listings: Array.isArray(body.listings) ? body.listings : [],
+      requestedBy: 'web-ui',
+      requestedAt: now,
+    },
+    createdAt: now,
+  });
+}
+
+// The SQLite createRemoteWorkerCommand throws on the PostgreSQL runtime; the
+// PostgreSQL store already implements the same insert, it was just never wired
+// up here.
+async function createRemoteWorkerCommandAsync(db, remoteWorkerStore, command) {
+  if (isPostgresRuntimeDb(db)) {
+    if (!remoteWorkerStore || typeof remoteWorkerStore.createRemoteWorkerCommand !== 'function') {
+      throw new Error('Remote worker command store is unavailable for the PostgreSQL runtime.');
+    }
+    const created = await remoteWorkerStore.createRemoteWorkerCommand(command);
+    return typeof created === 'string' ? created : (created && (created.commandId || created.command_id));
+  }
+  return createRemoteWorkerCommand(db, command);
+}
+
+async function chooseRemoteWorkerForTask(db, options = {}) {
+  const requestedSessionId = String(
+    options.sessionId
+      || options.remoteWorkerSessionId
+      || options.remoteTargetSessionId
+      || options.assignedWorkerSessionId
+      || '',
+  ).trim();
+  const workers = await listRemoteWorkersForUiAsync(db, { limit: 250 });
+  if (requestedSessionId) {
+    const selected = workers.find((worker) => worker.sessionId === requestedSessionId);
+    if (!selected) {
+      const error = new Error(`Unknown remote worker session: ${requestedSessionId}`);
+      error.statusCode = 404;
+      error.code = 'remote_worker_session_not_found';
+      throw error;
+    }
+    const unavailableReason = remoteWorkerUnavailableReason(selected);
+    if (unavailableReason) {
+      const error = new Error(`Remote worker is not assignable: ${selected.workerId || selected.sessionId} (${unavailableReason})`);
+      error.statusCode = 409;
+      error.code = 'remote_worker_not_assignable';
+      throw error;
+    }
+    return selected;
+  }
+  const candidates = workers
+    .filter((worker) => isAssignableRemoteWorker(worker))
+    .sort((left, right) => {
+      if ((left.pendingEventCount || 0) !== (right.pendingEventCount || 0)) {
+        return (left.pendingEventCount || 0) - (right.pendingEventCount || 0);
+      }
+      return (left.queuedCommandCount || 0) - (right.queuedCommandCount || 0);
+    });
+  if (!candidates.length) {
+    const error = new Error('No online remote worker is available for assignment.');
+    error.statusCode = 409;
+    error.code = 'no_remote_worker_available';
+    throw error;
+  }
+  return candidates[0];
+}
+
+async function createRemoteWorkflowTaskCommand(db, workflowId, args = [], body = {}, remoteWorkerStore = null) {
+  const workflow = WORKFLOWS[workflowId];
+  if (!workflow) {
+    const error = new Error(`Unknown workflow: ${workflowId}`);
+    error.statusCode = 400;
+    throw error;
+  }
+  const spec = remoteTaskSpecForWorkflow(workflowId, workflow);
+  if (!spec) {
+    const error = new Error('Remote worker services are started by a sysadmin on the worker host. This workflow does not define an assignable remote task yet.');
+    error.statusCode = 403;
+    error.code = 'remote_workflow_not_assignable';
+    throw error;
+  }
+  const safeArgs = validateWorkflowStartArgs(workflowId, args);
+  const worker = await chooseRemoteWorkerForTask(db, body);
+  const task = buildRemoteTaskEnvelope(workflowId, workflow, spec, safeArgs, body);
+  const commandId = await createRemoteWorkerCommandAsync(db, remoteWorkerStore, {
+    sessionId: worker.sessionId,
+    workerId: worker.workerId,
+    commandType: 'execute_task',
+    payload: {
+      task,
+      workflowId,
+      workflowLabel: workflow.label || workflowId,
+      requestedBy: 'web-ui',
+    },
+    priority: 20,
+  });
+  return {
+    commandId,
+    commandType: 'execute_task',
+    taskType: task.taskType,
+    task,
+    workflowId,
+    strategy: spec.strategy,
+    worker,
+  };
+}
+
+function remoteBacklogIndexerAccepted(body = {}) {
+  const acceptedCommandTypes = Array.isArray(body.acceptedCommandTypes)
+    ? body.acceptedCommandTypes.map((value) => String(value || '').trim()).filter(Boolean)
+    : [];
+  return acceptedCommandTypes.length === 0
+    || acceptedCommandTypes.includes('index_resolved_listing_metadata_batch');
+}
+
+function listRemoteBacklogIndexerCandidates(db, options = {}) {
+  const limit = Math.max(1, Math.min(Number.parseInt(options.limit, 10) || 25, 100));
+  const excluded = Array.isArray(options.excludeListingIds) ? options.excludeListingIds : [];
+  const excludedSql = excluded.length > 0
+    ? `AND h.listing_id NOT IN (${excluded.map(() => '?').join(', ')})`
+    : '';
+  return db.prepare(`
+    SELECT
+      h.listing_id,
+      h.href,
+      h.source,
+      h.source_keyword,
+      h.card_title,
+      h.card_text,
+      h.detail_title,
+      h.detail_price,
+      h.detail_location,
+      h.detail_condition,
+      h.detail_listed_ago,
+      h.detail_completed_at,
+      h.detail_json,
+      h.snapshot_path,
+      h.first_seen_at,
+      h.last_seen_at
+    FROM homepage_listings h
+    WHERE (h.detail_status = 'done' OR h.detail_completed_at IS NOT NULL OR NULLIF(h.snapshot_path, '') IS NOT NULL)
+      AND LENGTH(TRIM(h.detail_listed_ago)) > 0
+      AND (h.detail_listed_at_normalized_at = '' OR h.detail_listed_at_raw != h.detail_listed_ago)
+      AND NOT EXISTS (
+        SELECT 1
+        FROM remote_worker_claims c
+        WHERE c.entity_type = 'listing_batch'
+          AND c.status IN ('claimed', 'renewed')
+          AND c.expires_at > ?
+          AND c.payload_json LIKE '%' || h.listing_id || '%'
+      )
+      ${excludedSql}
+    ORDER BY COALESCE(h.detail_completed_at, h.last_seen_at, h.first_seen_at) DESC, h.listing_id ASC
+    LIMIT ?
+  `).all(new Date().toISOString(), ...excluded, limit);
+}
+
+function parseListingDetailJson(row) {
+  try {
+    return JSON.parse(row.detail_json || '{}');
+  } catch (_) {
+    return {};
+  }
+}
+
+function remoteBacklogIndexerPayloadItem(row) {
+  const detail = parseListingDetailJson(row);
+  const listingContent = detail.listingContent && typeof detail.listingContent === 'object'
+    ? detail.listingContent
+    : {};
+  const title = String(row.detail_title || listingContent.title || row.card_title || '').trim();
+  const text = String(listingContent.description || listingContent.text || row.card_text || '').trim();
+  const payloadCore = {
+    listingId: row.listing_id,
+    href: row.href,
+    title,
+    price: row.detail_price || listingContent.price || '',
+    description: text,
+    detailListedAgo: row.detail_listed_ago || '',
+    detailLocation: row.detail_location || listingContent.location || '',
+    detailCondition: row.detail_condition || listingContent.condition || '',
+    resolvedAt: row.detail_completed_at || row.last_seen_at || row.first_seen_at || '',
+    firstSeenAt: row.first_seen_at || '',
+    lastSeenAt: row.last_seen_at || '',
+    source: row.source || '',
+    sourceKeyword: row.source_keyword || '',
+    snapshotPath: row.snapshot_path || '',
+  };
+  return {
+    ...payloadCore,
+    contentHash: crypto.createHash('sha256').update(safeJson(payloadCore)).digest('hex'),
+  };
+}
+
+function createBacklogIndexerClaim(db, session, items, options = {}) {
+  const now = new Date().toISOString();
+  const leaseSeconds = Math.max(30, Math.min(Number.parseInt(options.leaseSeconds, 10) || 180, 3600));
+  const expiresAt = new Date(Date.now() + leaseSeconds * 1000).toISOString();
+  const commandId = buildRemoteCommandId();
+  const claimId = buildRemoteClaimId();
+  const leaseId = buildRemoteLeaseId();
+  const payload = {
+    indexerVersion: 'resolved-metadata-v1',
+    items: items.map(remoteBacklogIndexerPayloadItem),
+  };
+  db.prepare(`
+    INSERT INTO remote_worker_commands (
+      command_id,
+      session_id,
+	      worker_id,
+	      worker_type,
+	      strategy,
+	      type,
+	      command_type,
+	      payload_json,
+	      priority,
+	      status,
+	      created_at,
+	      delivered_at
+	    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'claimed', ?, ?)
+	  `).run(
+	    commandId,
+	    session.session_id,
+	    session.worker_id,
+	    session.worker_type,
+	    session.strategy,
+	    'index_resolved_listing_metadata_batch',
+	    'index_resolved_listing_metadata_batch',
+	    safeJson(payload),
+    0,
+    now,
+    now,
+  );
+  db.prepare(`
+    INSERT INTO remote_worker_claims (
+      claim_id,
+      lease_id,
+      session_id,
+      worker_id,
+      command_id,
+      command_type,
+      entity_type,
+      entity_id,
+      payload_json,
+      status,
+      claimed_at,
+      expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'claimed', ?, ?)
+  `).run(
+    claimId,
+    leaseId,
+    session.session_id,
+    session.worker_id,
+    commandId,
+    'index_resolved_listing_metadata_batch',
+    'listing_batch',
+    `listing-batch:${claimId}`,
+    safeJson(payload),
+    now,
+    expiresAt,
+  );
+  return {
+    leaseId,
+    claimId,
+    commandId,
+    commandType: 'index_resolved_listing_metadata_batch',
+    entityType: 'listing_batch',
+    entityId: `listing-batch:${claimId}`,
+    expiresAt,
+    payload,
+  };
+}
+
+function claimRemoteWorkerWork(db, sessionId, body = {}) {
+  const session = getRemoteWorkerSession(db, sessionId);
+  if (!session) {
+    const error = new Error(`Unknown remote worker session: ${sessionId}`);
+    error.statusCode = 404;
+    error.code = 'remote_worker_session_not_found';
+    throw error;
+  }
+  const bodyWorkerId = String(body.workerId || '').trim();
+  if (bodyWorkerId && bodyWorkerId !== session.worker_id) {
+    const error = new Error('workerId does not match remote worker session.');
+    error.statusCode = 409;
+    error.code = 'remote_worker_session_mismatch';
+    throw error;
+  }
+  if (session.worker_type !== 'backlog_indexer' || session.strategy !== 'resolved_metadata') {
+    db.prepare(`
+      UPDATE remote_worker_sessions
+      SET last_seen_at = ?, liveness_state = 'online'
+      WHERE session_id = ?
+    `).run(new Date().toISOString(), session.session_id);
+    return {
+      claims: [],
+      drainRequested: false,
+      reason: 'unsupported_remote_claim_worker',
+    };
+  }
+  if (!remoteBacklogIndexerAccepted(body)) {
+    return {
+      claims: [],
+      drainRequested: false,
+      reason: 'worker_does_not_accept_backlog_indexer_claims',
+    };
+  }
+
+  const capacity = Math.max(1, Math.min(Number.parseInt(body.capacity, 10) || 1, 5));
+  const batchSize = Math.max(1, Math.min(Number.parseInt(body.batchSize || body.limit, 10) || 25, 100));
+  const claims = [];
+  const excludeListingIds = [];
+  runTransaction(db, () => {
+    for (let index = 0; index < capacity; index += 1) {
+      const rows = listRemoteBacklogIndexerCandidates(db, {
+        limit: batchSize,
+        excludeListingIds,
+      });
+      if (rows.length === 0) {
+        break;
+      }
+      claims.push(createBacklogIndexerClaim(db, session, rows, {
+        leaseSeconds: body.leaseSeconds,
+      }));
+      excludeListingIds.push(...rows.map((row) => row.listing_id));
+    }
+    db.prepare(`
+      UPDATE remote_worker_sessions
+      SET last_seen_at = ?, liveness_state = 'online'
+      WHERE session_id = ?
+    `).run(new Date().toISOString(), session.session_id);
+  });
+  return {
+    claims,
+    drainRequested: false,
+    reason: claims.length > 0 ? '' : 'no_backlog_indexer_candidates',
+  };
+}
+
+function renewRemoteWorkerLease(db, sessionId, leaseId, body = {}) {
+  const session = getRemoteWorkerSession(db, sessionId);
+  if (!session) {
+    const error = new Error(`Unknown remote worker session: ${sessionId}`);
+    error.statusCode = 404;
+    error.code = 'remote_worker_session_not_found';
+    throw error;
+  }
+  const lease = db.prepare(`
+    SELECT *
+    FROM remote_worker_claims
+    WHERE lease_id = ? AND session_id = ?
+  `).get(String(leaseId || '').trim(), session.session_id);
+  if (!lease) {
+    return {
+      status: 'unknown_lease',
+      leaseId: String(leaseId || '').trim(),
+      renewed: false,
+    };
+  }
+  if (!['claimed', 'renewed'].includes(String(lease.status || '')) || Date.parse(lease.expires_at || '') <= Date.now()) {
+    const error = new Error('Remote worker lease is no longer renewable.');
+    error.statusCode = 409;
+    error.code = 'stale_remote_worker_lease';
+    throw error;
+  }
+  const now = new Date().toISOString();
+  const expiresAt = body.expiresAt || new Date(Date.now() + 3 * 60 * 1000).toISOString();
+  db.prepare(`
+    UPDATE remote_worker_claims
+    SET status = 'renewed', renewed_at = ?, expires_at = ?
+    WHERE claim_id = ?
+  `).run(now, expiresAt, lease.claim_id);
+  return {
+    status: 'renewed',
+    leaseId: lease.lease_id,
+    claimId: lease.claim_id,
+    expiresAt,
+  };
+}
+
+function completeRemoteWorkerLease(db, sessionId, leaseId, body = {}) {
+  const session = getRemoteWorkerSession(db, sessionId);
+  if (!session) {
+    const error = new Error(`Unknown remote worker session: ${sessionId}`);
+    error.statusCode = 404;
+    error.code = 'remote_worker_session_not_found';
+    throw error;
+  }
+  const lease = db.prepare(`
+    SELECT *
+    FROM remote_worker_claims
+    WHERE lease_id = ? AND session_id = ?
+  `).get(String(leaseId || '').trim(), session.session_id);
+  if (!lease) {
+    return {
+      status: 'unknown_lease',
+      leaseId: String(leaseId || '').trim(),
+      completed: false,
+    };
+  }
+  if (!['claimed', 'renewed'].includes(String(lease.status || '')) || Date.parse(lease.expires_at || '') <= Date.now()) {
+    const error = new Error('Remote worker lease is stale and cannot be completed.');
+    error.statusCode = 409;
+    error.code = 'stale_remote_worker_lease';
+    throw error;
+  }
+  const now = new Date().toISOString();
+  const requestedStatus = String(body.status || 'completed').trim();
+  const status = requestedStatus === 'failed' ? 'failed' : 'completed';
+  db.prepare(`
+    UPDATE remote_worker_claims
+    SET status = ?, completed_at = ?, result_json = ?, last_error = ?
+    WHERE claim_id = ?
+  `).run(
+    status,
+    now,
+    safeJson(body.result || {}),
+    String(body.error || '').trim(),
+    lease.claim_id,
+  );
+  db.prepare(`
+    UPDATE remote_worker_commands
+    SET status = ?, ack_status = ?, ack_payload_json = ?, acked_at = ?, last_error = ?
+    WHERE command_id = ?
+  `).run(
+    status,
+    requestedStatus,
+    safeJson(body.result || {}),
+    now,
+    String(body.error || '').trim(),
+    lease.command_id,
+  );
+  return {
+    status,
+    leaseId: lease.lease_id,
+    claimId: lease.claim_id,
+    completed: true,
+  };
+}
+
+async function handleRemoteWorkerApi(request, response, requestUrl, options, remoteWorkerStore) {
+  if (!requestUrl.pathname.startsWith('/api/v2/remote-workers/')) {
+    return false;
+  }
+  const access = remoteWorkerAccessForRequest(options, request);
+  if (!access.ok) {
+    writeRemoteWorkerAuthError(response, access.error.code, access.error.message);
+    return true;
+  }
+
+  try {
+    if (requestUrl.pathname === '/api/v2/remote-workers/sessions' && request.method === 'POST') {
+      const body = await readRequestJson(request);
+      writeJson(response, 201, await remoteWorkerStore.registerRemoteWorkerSession(body));
+      return true;
+    }
+
+    const heartbeatMatch = requestUrl.pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/heartbeat$/);
+    if (heartbeatMatch && request.method === 'POST') {
+      const body = await readRequestJson(request);
+      writeJson(response, 200, await remoteWorkerStore.updateRemoteWorkerHeartbeat(decodeURIComponent(heartbeatMatch[1]), body));
+      return true;
+    }
+
+    const eventsMatch = requestUrl.pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/events$/);
+    if (eventsMatch && request.method === 'POST') {
+      const body = await readRequestJson(request);
+      writeJson(response, 200, await remoteWorkerStore.ingestRemoteWorkerEvents(decodeURIComponent(eventsMatch[1]), body));
+      return true;
+    }
+
+    const ingestEventsMatch = requestUrl.pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/ingest-events$/);
+    if (ingestEventsMatch && request.method === 'GET') {
+      writeJson(response, 200, {
+        events: await remoteWorkerStore.listRemoteWorkerIngestEvents(decodeURIComponent(ingestEventsMatch[1])),
+      });
+      return true;
+    }
+
+    const artifactsMatch = requestUrl.pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/artifacts$/);
+    if (artifactsMatch && request.method === 'POST') {
+      const body = await readRequestJson(request);
+      writeJson(response, 200, await remoteWorkerStore.ingestRemoteWorkerArtifacts(decodeURIComponent(artifactsMatch[1]), body));
+      return true;
+    }
+
+    const claimsMatch = requestUrl.pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/claims$/);
+    if (claimsMatch && request.method === 'POST') {
+      const body = await readRequestJson(request);
+      writeJson(response, 200, await remoteWorkerStore.claimRemoteWorkerWork(decodeURIComponent(claimsMatch[1]), body));
+      return true;
+    }
+
+    const leaseRenewMatch = requestUrl.pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/leases\/([^/]+)\/renew$/);
+    if (leaseRenewMatch && request.method === 'POST') {
+      const body = await readRequestJson(request);
+      writeJson(response, 200, await remoteWorkerStore.renewRemoteWorkerLease(
+        decodeURIComponent(leaseRenewMatch[1]),
+        decodeURIComponent(leaseRenewMatch[2]),
+        body,
+      ));
+      return true;
+    }
+
+    const leaseCompleteMatch = requestUrl.pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/leases\/([^/]+)\/complete$/);
+    if (leaseCompleteMatch && request.method === 'POST') {
+      const body = await readRequestJson(request);
+      writeJson(response, 200, await remoteWorkerStore.completeRemoteWorkerLease(
+        decodeURIComponent(leaseCompleteMatch[1]),
+        decodeURIComponent(leaseCompleteMatch[2]),
+        body,
+      ));
+      return true;
+    }
+
+    const commandsMatch = requestUrl.pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/commands$/);
+    if (commandsMatch && request.method === 'GET') {
+      writeJson(response, 200, await remoteWorkerStore.listRemoteWorkerCommands(decodeURIComponent(commandsMatch[1]), {
+        limit: requestUrl.searchParams.get('limit'),
+      }));
+      return true;
+    }
+
+    const commandAckMatch = requestUrl.pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/commands\/([^/]+)\/ack$/);
+    if (commandAckMatch && request.method === 'POST') {
+      const body = await readRequestJson(request);
+      writeJson(response, 200, await remoteWorkerStore.ackRemoteWorkerCommand(
+        decodeURIComponent(commandAckMatch[1]),
+        decodeURIComponent(commandAckMatch[2]),
+        body,
+      ));
+      return true;
+    }
+  } catch (error) {
+    writeJson(response, error.statusCode || 400, {
+      error: {
+        code: error.code || 'remote_worker_api_error',
+        message: error.message,
+      },
+      rejected: error.rejected || undefined,
+    });
+    return true;
+  }
+
+  writeJson(response, 404, {
+    error: {
+      code: 'remote_worker_route_not_found',
+      message: `Unknown remote worker API route: ${requestUrl.pathname}`,
+    },
+  });
+  return true;
 }
 
 function contentTypeForPath(filePath) {
@@ -3404,7 +5782,7 @@ function startPurchaseHistoryMatchScanner(db, options = {}) {
   return scheduler.scheduleEvery('history-match-scan', intervalMs, async () => {
     const startedAt = process.hrtime.bigint();
     try {
-      const result = scanPurchaseHistoryListingMatches(db, {
+      const result = await scanPurchaseHistoryListingMatchesAsync(db, {
         limit: HISTORY_MATCH_SCAN_BATCH_SIZE,
         actor: 'history-watch-scheduler',
       });
@@ -3429,10 +5807,17 @@ function startPurchaseHistoryMatchScanner(db, options = {}) {
 }
 
 function createServer(options) {
-  const { db } = openMarketplaceHomepageDatabase(options.dbPath);
+  if (Number.isFinite(options.port)) {
+    serverRuntimeOptions.port = options.port;
+  }
+  const dbOpenOptions = options.dbDialect ? { dbPath: options.dbPath, dialect: options.dbDialect, pool: options.postgresPool, connectionString: options.postgresUrl } : options.dbPath;
+  const { db } = openMarketplaceHomepageDatabase(dbOpenOptions);
+  const remoteWorkerStore = createRemoteWorkerApiStore(options, db);
+  const listingReadStore = createListingReadStore(options, db);
   const stopPurchaseHistoryMatchScanner = startPurchaseHistoryMatchScanner(db);
+  const liveView = createLiveViewApi({ rootDir: process.cwd(), db, dbDialect: options.dbDialect || process.env.MARKETPLACE_DB_DIALECT || 'sqlite' });
 
-  const server = http.createServer(async (request, response) => {
+  const handleRequest = async (request, response) => {
     const requestUrl = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
     attachRequestTiming(request, response, requestUrl);
     const access = accessForRequest(options, request, requestUrl);
@@ -3465,6 +5850,15 @@ function createServer(options) {
         return;
       }
       serveVendorAsset(response, relativePath);
+      return;
+    }
+
+    if (/^\/api\/live-(browsers|recordings|sessions)(\/|$)/.test(requestUrl.pathname)
+      && await liveView.handle(request, response, requestUrl, access, { writeJson, writeAuthError })) {
+      return;
+    }
+
+    if (await handleRemoteWorkerApi(request, response, requestUrl, options, remoteWorkerStore)) {
       return;
     }
 
@@ -3502,11 +5896,18 @@ function createServer(options) {
 
     if (requestUrl.pathname === '/api/summary') {
       if (access.canWrite) {
-        refreshResolveQueueRunStatuses(db);
+        await refreshResolveQueueRunStatusesAsync(db);
+      }
+      const savedQueriesIncludeAll = requestUrl.searchParams.get('savedQueries') === 'all';
+      if (isPostgresRuntimeDb(db)) {
+        writeJson(response, 200, await computePostgresSummaryPayload(db, listingReadStore, {
+          savedQueriesIncludeAll,
+          auth: authPayloadForAccess(access),
+        }));
+        return;
       }
       const listingsDataVersion = getListingsDataVersion(db);
       const summaryDataVersion = getSummaryDataVersion(db, { listingsDataVersion });
-      const savedQueriesIncludeAll = requestUrl.searchParams.get('savedQueries') === 'all';
       writeJson(response, 200, getSummaryProjection(db, {
         dbPath: options.dbPath,
         dataVersion: summaryDataVersion,
@@ -3527,8 +5928,10 @@ function createServer(options) {
         const body = await readRequestJson(request);
         const label = String(body.label || body.name || '').trim();
         const query = String(body.query || '').trim();
-        const counted = countListingsForSummaryQueryCached(db, query, { source: 'summary-card' });
-        const card = upsertSummaryQueryCard(db, {
+        const counted = isPostgresRuntimeDb(db)
+          ? await countListingsWithStore(listingReadStore, query)
+          : countListingsForSummaryQueryCached(db, query, { source: 'summary-card' });
+        const card = await upsertSummaryQueryCardAsync(db, {
           cardId: body.cardId || body.card_id,
           label,
           query,
@@ -3538,12 +5941,12 @@ function createServer(options) {
           card: {
             ...card,
             value: counted.total,
-            error: '',
+            error: counted.error || '',
             cache: {
               cached: counted.cached === true,
-              computedAt: counted.computedAt,
-              elapsedMs: counted.elapsedMs,
-              dataVersion: counted.dataVersion,
+              computedAt: counted.computedAt || nowIso(),
+              elapsedMs: counted.elapsedMs || 0,
+              dataVersion: counted.dataVersion || (isPostgresRuntimeDb(db) ? 'postgres-live' : ''),
             },
           },
         });
@@ -3560,7 +5963,7 @@ function createServer(options) {
         return;
       }
       const cardId = decodeURIComponent(summaryCardMatch[1]);
-      const deleted = deleteSummaryQueryCard(db, cardId);
+      const deleted = await deleteSummaryQueryCardAsync(db, cardId);
       if (!deleted) {
         writeJson(response, 404, { error: `Unknown summary card: ${cardId}` });
         return;
@@ -3642,7 +6045,7 @@ function createServer(options) {
 
     if (requestUrl.pathname === '/api/saved-queries' && request.method === 'GET') {
       writeJson(response, 200, {
-        queries: listSavedQueries(db),
+        queries: await listSavedQueriesAsync(db),
       });
       return;
     }
@@ -3654,7 +6057,7 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const savedQuery = upsertSavedQuery(db, {
+        const savedQuery = await upsertSavedQueryAsync(db, {
           id: body.id || body.queryId || body.query_id,
           label: body.label || body.name,
           query: body.query,
@@ -3676,7 +6079,7 @@ function createServer(options) {
       try {
         const body = await readRequestJson(request);
         const queryId = decodeURIComponent(savedQueryMatch[1]);
-        const updated = setSavedQueryOverview(db, queryId, body.showInOverview ?? body.show_in_overview);
+        const updated = await setSavedQueryOverviewAsync(db, queryId, body.showInOverview ?? body.show_in_overview);
         if (!updated) {
           writeJson(response, 404, { error: `Unknown saved query: ${queryId}` });
           return;
@@ -3694,7 +6097,7 @@ function createServer(options) {
         return;
       }
       const queryId = decodeURIComponent(savedQueryMatch[1]);
-      const deleted = deleteSavedQuery(db, queryId);
+      const deleted = await deleteSavedQueryAsync(db, queryId);
       if (!deleted) {
         writeJson(response, 404, { error: `Unknown saved query: ${queryId}` });
         return;
@@ -3826,17 +6229,17 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const result = addManualListingLink(db, body);
+        const result = await addManualListingLink(db, body);
         writeJson(response, 201, {
           ...purchaseHistoryPayload(db, access, body.documentId || body.document_id || ''),
           listingLink: result,
           backlog: {
-            rows: listBacklogCandidates(db, {
+            rows: await listBacklogCandidatesAsync(db, {
               statusFilter: 'all',
               sourceFilter: 'manual',
               limit: 25,
             }),
-            resolveQueueCounts: getResolveQueueCounts(db),
+            resolveQueueCounts: await getResolveQueueCountsAsync(db),
           },
         });
       } catch (error) {
@@ -3948,7 +6351,7 @@ function createServer(options) {
 
       try {
         const startedAt = process.hrtime.bigint();
-        const resultStats = readListingsResultStats(db, { query, excludeListingIds });
+        const resultStats = await listingReadStore.readListingsResultStats({ query, excludeListingIds });
         const elapsedMs = Number((process.hrtime.bigint() - startedAt) / 1000000n);
         writeJson(response, 200, {
           query,
@@ -3978,27 +6381,25 @@ function createServer(options) {
 
       try {
         const startedAt = process.hrtime.bigint();
-        const listingsQuery = buildListingsQuery({ query, limit, offset, sort, sortDirection, excludeListingIds });
-        const countQuery = buildCountQuery({ query, excludeListingIds });
-        const rows = db.prepare(listingsQuery.sql).all(...listingsQuery.params).map(enrichRowPaths);
-        const total = db.prepare(countQuery.sql).get(...countQuery.params).total;
+        const listingResult = await listingReadStore.listListings({ query, limit, offset, sort, sortDirection, excludeListingIds });
+        const rows = (listingResult.rows || []).map(enrichRowPaths);
         const elapsedMs = Number((process.hrtime.bigint() - startedAt) / 1000000n);
 
         writeJson(response, 200, {
           query,
-          parsedQuery: listingsQuery.parsedQuery,
-          sort: listingsQuery.parsedQuery.sort,
-          sortDirection: listingsQuery.parsedQuery.sortDirection,
-          limit: listingsQuery.limit,
-          offset: listingsQuery.offset,
-          total,
+          parsedQuery: listingResult.parsedQuery,
+          sort: listingResult.sort,
+          sortDirection: listingResult.sortDirection,
+          limit: listingResult.limit,
+          offset: listingResult.offset,
+          total: listingResult.total,
           rows,
           stats: {
             elapsedMs,
             returnedRows: rows.length,
-            totalRows: total,
-            limit: listingsQuery.limit,
-            offset: listingsQuery.offset,
+            totalRows: listingResult.total,
+            limit: listingResult.limit,
+            offset: listingResult.offset,
             resultStatsDeferred: true,
           },
         });
@@ -4019,16 +6420,16 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const result = addManualBacklogListing(db, body);
+        const result = await addManualBacklogListing(db, body);
         writeJson(response, 201, {
           manualListing: result,
           backlog: {
-            rows: listBacklogCandidates(db, {
+            rows: await listBacklogCandidatesAsync(db, {
               statusFilter: 'all',
               sourceFilter: 'manual',
               limit: 25,
             }),
-            resolveQueueCounts: getResolveQueueCounts(db),
+            resolveQueueCounts: await getResolveQueueCountsAsync(db),
           },
         });
       } catch (error) {
@@ -4061,10 +6462,10 @@ function createServer(options) {
           ...(maxAttempts !== undefined ? { maxAttempts } : {}),
         };
         if (access.canWrite) {
-          refreshResolveQueueRunStatuses(db);
+          await refreshResolveQueueRunStatusesAsync(db);
         }
         const startedAt = process.hrtime.bigint();
-        const rows = listBacklogCandidates(db, options);
+        const rows = await listBacklogCandidatesAsync(db, options);
         const elapsedMs = Number((process.hrtime.bigint() - startedAt) / 1000000n);
         writeJson(response, 200, {
           options,
@@ -4073,7 +6474,7 @@ function createServer(options) {
             elapsedMs,
             returnedRows: rows.length,
           },
-          resolveQueueCounts: getResolveQueueCounts(db),
+          resolveQueueCounts: await getResolveQueueCountsAsync(db),
         });
       } catch (error) {
         writeJson(response, error.statusCode || 400, { error: error.message });
@@ -4088,7 +6489,7 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const result = resolveListingsFromViewer(db, body);
+        const result = await resolveListingsFromViewer(db, body);
         writeJson(response, 201, result);
       } catch (error) {
         writeJson(response, error.statusCode || 500, { error: error.message });
@@ -4098,26 +6499,26 @@ function createServer(options) {
 
     if (requestUrl.pathname === '/api/listings/resolver-status' && request.method === 'GET') {
       if (access.canWrite) {
-        refreshResolveQueueRunStatuses(db);
+        await refreshResolveQueueRunStatusesAsync(db);
       }
       const listingIds = [
         ...requestUrl.searchParams.getAll('listingId'),
         ...String(requestUrl.searchParams.get('listingIds') || '').split(','),
       ];
       writeJson(response, 200, {
-        items: listListingResolverAssignments(db, normalizeListingIds(listingIds)),
+        items: await listListingResolverAssignmentsAsync(db, normalizeListingIds(listingIds)),
       });
       return;
     }
 
     if (requestUrl.pathname === '/api/resolve-queue' && request.method === 'GET') {
       if (access.canWrite) {
-        refreshResolveQueueRunStatuses(db);
+        await refreshResolveQueueRunStatusesAsync(db);
       }
       writeJson(response, 200, {
-        items: listResolveQueueItems(db),
-        counts: getResolveQueueCounts(db),
-        events: listResolveQueueEvents(db, { limit: 30 }),
+        items: await listResolveQueueItemsAsync(db),
+        counts: await getResolveQueueCountsAsync(db),
+        events: await listResolveQueueEventsAsync(db, { limit: 30 }),
       });
       return;
     }
@@ -4129,12 +6530,12 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const result = addResolveQueueItems(db, normalizeListingIds(body.listingIds || body.listingId), {
+        const result = await addResolveQueueItemsAsync(db, normalizeListingIds(body.listingIds || body.listingId), {
           actor: 'viewer',
         });
         writeJson(response, 201, {
           ...result,
-          events: listResolveQueueEvents(db, { limit: 30 }),
+          events: await listResolveQueueEventsAsync(db, { limit: 30 }),
         });
       } catch (error) {
         writeJson(response, error.statusCode || 500, { error: error.message });
@@ -4149,12 +6550,12 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const result = clearResolveQueueItems(db, normalizeListingIds(body.listingIds || body.listingId), {
+        const result = await clearResolveQueueItemsAsync(db, normalizeListingIds(body.listingIds || body.listingId), {
           actor: 'viewer',
         });
         writeJson(response, 200, {
           ...result,
-          events: listResolveQueueEvents(db, { limit: 30 }),
+          events: await listResolveQueueEventsAsync(db, { limit: 30 }),
         });
       } catch (error) {
         writeJson(response, error.statusCode || 500, { error: error.message });
@@ -4169,7 +6570,7 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const result = resolveQueuedListingsFromViewer(db, body);
+        const result = await resolveQueuedListingsFromViewer(db, body);
         writeJson(response, 201, result);
       } catch (error) {
         writeJson(response, error.statusCode || 500, { error: error.message });
@@ -4188,10 +6589,10 @@ function createServer(options) {
       const filters = { status, listingId, documentId, recordId, resolvedOnly };
       writeJson(response, 200, {
         status,
-        total: countPurchaseHistoryMatchQueue(db, filters),
+        total: await countPurchaseHistoryMatchQueueAsync(db, filters),
         limit,
         offset,
-        items: listPurchaseHistoryMatchQueue(db, { ...filters, limit, offset }).map(enrichMatchQueueItemPaths),
+        items: (await listPurchaseHistoryMatchQueueAsync(db, { ...filters, limit, offset })).map(enrichMatchQueueItemPaths),
       });
       return;
     }
@@ -4206,9 +6607,9 @@ function createServer(options) {
       writeJson(response, 200, {
         statuses,
         resolvedOnly,
-        total: countPurchaseHistoryMatchQueue(db, { status: statuses.length === 1 ? statuses[0] : 'queued', resolvedOnly }),
+        total: await countPurchaseHistoryMatchQueueAsync(db, { status: statuses.length === 1 ? statuses[0] : 'queued', resolvedOnly }),
         limit,
-        items: listRandomPurchaseHistoryMatches(db, { statuses, limit, resolvedOnly }).map(enrichMatchQueueItemPaths),
+        items: (await listRandomPurchaseHistoryMatchesAsync(db, { statuses, limit, resolvedOnly })).map(enrichMatchQueueItemPaths),
       });
       return;
     }
@@ -4229,7 +6630,7 @@ function createServer(options) {
           body.reason,
           body.customReason,
         ].filter(Boolean).join(': ');
-        updatePurchaseHistoryMatchQueueStatus(db, {
+        await updatePurchaseHistoryMatchQueueStatusAsync(db, {
           documentId: body.documentId || body.document_id,
           recordId: body.recordId || body.record_id,
           listingId: body.listingId || body.listing_id,
@@ -4245,10 +6646,10 @@ function createServer(options) {
         writeJson(response, 200, {
           ok: true,
           status: responseStatus,
-          total: countPurchaseHistoryMatchQueue(db, { status: responseStatus }),
+          total: await countPurchaseHistoryMatchQueueAsync(db, { status: responseStatus }),
           limit,
           offset,
-          items: listPurchaseHistoryMatchQueue(db, { status: responseStatus, limit, offset }).map(enrichMatchQueueItemPaths),
+          items: (await listPurchaseHistoryMatchQueueAsync(db, { status: responseStatus, limit, offset })).map(enrichMatchQueueItemPaths),
         });
       } catch (error) {
         writeJson(response, error.statusCode || 400, { error: error.message });
@@ -4261,43 +6662,81 @@ function createServer(options) {
         writeAuthError(response, access);
         return;
       }
-      const result = scanPurchaseHistoryListingMatches(db, {
+      const result = await scanPurchaseHistoryListingMatchesAsync(db, {
         limit: HISTORY_MATCH_SCAN_BATCH_SIZE,
         actor: 'history-watch-manual',
       });
       writeJson(response, 200, {
         ...result,
-        total: countPurchaseHistoryMatchQueue(db, { status: 'queued' }),
-        items: listPurchaseHistoryMatchQueue(db, { status: 'queued', limit: 200 }).map(enrichMatchQueueItemPaths),
+        total: await countPurchaseHistoryMatchQueueAsync(db, { status: 'queued' }),
+        items: (await listPurchaseHistoryMatchQueueAsync(db, { status: 'queued', limit: 200 })).map(enrichMatchQueueItemPaths),
       });
       return;
     }
 
     if (requestUrl.pathname === '/api/workflows/config' && request.method === 'GET') {
       writeJson(response, 200, {
-        workflows: buildWorkflowDefinitions(),
+        workflows: buildWorkflowDefinitions({ port: options.port }),
       });
       return;
     }
 
     if (requestUrl.pathname === '/api/workflows' && request.method === 'GET') {
       const sectionStartedAt = process.hrtime.bigint();
-      const reconcile = requestUrl.searchParams.get('reconcile') !== '0';
+      const reconcile = requestUrl.searchParams.get('reconcile') === '1';
       const includeStats = requestUrl.searchParams.get('stats') !== '0';
       const includeConfig = requestUrl.searchParams.get('config') !== '0';
+      const includeRemoteWorkers = requestUrl.searchParams.get('remoteWorkers') !== '0';
       if (access.canWrite && reconcile) {
-        refreshResolveQueueRunStatuses(db);
+        await refreshResolveQueueRunStatusesAsync(db);
       }
       const payload = {
-        processes: access.canWrite
-          ? listManagedProcesses(db, { reconcile, includeStats })
-          : publicWorkflowRunRecords(db, listWorkflowRuns(db, { limit: 50 }), { includeStats }),
+        processes: isPostgresRuntimeDb(db)
+          ? await listWorkflowRunsForUiAsync(db, { includeStats })
+          : access.canWrite
+            ? listManagedProcesses(db, { reconcile, includeStats })
+            : publicWorkflowRunRecords(db, listWorkflowRuns(db, { limit: 50 }), { includeStats }),
+        remoteWorkers: includeRemoteWorkers ? await listRemoteWorkersForUiAsync(db) : undefined,
       };
       if (includeConfig) {
-        payload.workflows = buildWorkflowDefinitions();
+        payload.workflows = buildWorkflowDefinitions({ port: options.port });
       }
       logSlowSection('api_workflows_build', sectionStartedAt, { reconcile, includeStats, includeConfig });
       writeJson(response, 200, payload);
+      return;
+    }
+
+    if (requestUrl.pathname === '/api/remote-workers' && request.method === 'GET') {
+      if (!requireReadAccess(response, access)) {
+        return;
+      }
+      writeJson(response, 200, {
+        workers: await listRemoteWorkersForUiAsync(db, {
+          limit: requestUrl.searchParams.get('limit'),
+        }),
+      });
+      return;
+    }
+
+    const remoteWorkerCommandMatch = requestUrl.pathname.match(/^\/api\/remote-workers\/([^/]+)\/commands$/);
+    if (remoteWorkerCommandMatch && request.method === 'POST') {
+      if (!access.canWrite) {
+        writeAuthError(response, access);
+        return;
+      }
+      try {
+        const body = await readRequestJson(request);
+        writeJson(response, 202, createRemoteWorkerUiCommand(
+          db,
+          decodeURIComponent(remoteWorkerCommandMatch[1]),
+          body,
+        ));
+      } catch (error) {
+        writeJson(response, error.statusCode || 400, {
+          error: error.message,
+          code: error.code || 'remote_worker_command_error',
+        });
+      }
       return;
     }
 
@@ -4361,7 +6800,7 @@ function createServer(options) {
       }
       const workflowId = requestUrl.searchParams.get('workflowId') || '';
       writeJson(response, 200, {
-        profiles: listWorkerParameterProfiles(db, { workflowId }),
+        profiles: await listWorkerParameterProfilesAsync(db, { workflowId }),
       });
       return;
     }
@@ -4382,7 +6821,7 @@ function createServer(options) {
         const args = Array.isArray(body.args)
           ? validateWorkflowArgs(workflow, body.args)
           : validateWorkflowArgs(workflow, buildDefaultArgsFromFields(fieldsForWorkflow(workflow)));
-        const profile = upsertWorkerParameterProfile(db, {
+        const profile = await upsertWorkerParameterProfileAsync(db, {
           profileId: body.profileId || body.profile_id,
           workflowId: body.workflowId || body.workflow_id,
           workerType: workflow.workerType || '',
@@ -4404,7 +6843,7 @@ function createServer(options) {
         return;
       }
       const profileId = decodeURIComponent(workerProfileMatch[1]);
-      const deleted = deleteWorkerParameterProfile(db, profileId);
+      const deleted = await deleteWorkerParameterProfileAsync(db, profileId);
       if (!deleted) {
         writeJson(response, 404, { error: `Unknown worker parameter profile: ${profileId}` });
         return;
@@ -4554,6 +6993,25 @@ function createServer(options) {
       try {
         const sectionStartedAt = process.hrtime.bigint();
         const body = await readRequestJson(request);
+        const workflow = WORKFLOWS[body.workflowId];
+        const executionTarget = String(body.executionTarget || body.target || '').trim().toLowerCase();
+        const wantsRemoteExecution = ['remote', 'remote_worker', 'remote-worker'].includes(executionTarget);
+        if (workflow && (isRemoteWorkerProvisioningWorkflow(workflow) || wantsRemoteExecution)) {
+          const remoteTask = await createRemoteWorkflowTaskCommand(db, body.workflowId, body.args || [], body, remoteWorkerStore);
+          logSlowSection('api_workflows_start', sectionStartedAt, { workflowId: body.workflowId || '', remoteTask: true });
+          writeJson(response, 202, { remoteTask });
+          return;
+        }
+        // a browser opened by hand in the Live browser view holds its profile; Chromium
+        // allows one browser per profile, so the worker would fail to launch
+        const argList = Array.isArray(body.args) ? body.args : [];
+        const dirIndex = argList.indexOf('--user-data-dir');
+        const workerProfile = dirIndex >= 0 ? path.resolve(String(argList[dirIndex + 1] || '')) : path.resolve('profiles', 'facebook-marketplace');
+        const holder = workflow && liveView.operatorSessionForProfile(workerProfile);
+        if (holder) {
+          writeJson(response, 409, { error: `A browser opened from the Live browser page is using this profile (${holder.id}). Close it there first.` });
+          return;
+        }
         const started = startManagedWorkflow(db, body.workflowId, body.args);
         logSlowSection('api_workflows_start', sectionStartedAt, { workflowId: body.workflowId || '' });
         writeJson(response, 201, { process: started });
@@ -4623,10 +7081,31 @@ function createServer(options) {
     }
 
     writeJson(response, 404, { error: 'Not found' });
+  };
+
+  // A throw anywhere in the handler above used to become an unhandled promise
+  // rejection and take the whole process down - one unported SQLite helper on
+  // the PostgreSQL runtime was enough to crash-loop the server. Degrade to a
+  // 500 for that one request instead.
+  const server = http.createServer((request, response) => {
+    Promise.resolve(handleRequest(request, response)).catch((error) => {
+      process.stderr.write(`[${nowIso()}] request_error method=${request.method} path=${request.url} message=${error && error.message}\n`);
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      writeJson(response, error && error.statusCode ? error.statusCode : 500, {
+        error: error && error.message ? error.message : 'Internal error',
+      });
+    });
   });
 
+  server.liveView = liveView;
   server.on('close', () => {
+    liveView.close();
     stopPurchaseHistoryMatchScanner();
+    Promise.resolve(remoteWorkerStore.close?.()).catch(() => {});
+    Promise.resolve(listingReadStore.close?.()).catch(() => {});
     closeMarketplaceHomepageDatabase(db);
   });
 
@@ -4645,8 +7124,17 @@ function main() {
     process.stdout.write(`DB: ${path.isAbsolute(options.dbPath) ? options.dbPath : path.join(process.cwd(), options.dbPath)}\n`);
   });
 
-  process.once('SIGINT', () => server.close(() => process.exit(0)));
-  process.once('SIGTERM', () => server.close(() => process.exit(0)));
+  // Live view: resume any worker paused for an operator and end open streams first;
+  // otherwise a frozen worker would outlive the server and streams would hold close() open.
+  const shutdown = () => {
+    server.liveView?.close();
+    server.close(() => process.exit(0));
+    server.closeAllConnections?.();
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('exit', () => server.liveView?.close());
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
 }
 
 if (require.main === module) {
@@ -4667,5 +7155,9 @@ module.exports = {
   updateWorkflowRunWithLifecycleEvent,
   isBrowserWorkerType,
   isExclusiveBrowserWorkerType,
+  normalizeListingReadStoreMode,
+  listingReadStoreModeForOptions,
+  createSqliteListingReadStore,
+  createListingReadStore,
   createServer,
 };
