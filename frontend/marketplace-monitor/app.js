@@ -1,14 +1,15 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
 import { bindTaskQueue } from './task-queue.js?v=facebook-resolve-20261204';
-import { createListingsViewer } from './listings-viewer.js?v=leased-resolve-20261204';
+import { createListingsViewer } from './listings-viewer.js?v=listing-site-link-20261204';
 import {
   listingDisplayTitle,
   listingHasFetchedDetail,
   listingResolverStatusText,
   listingResolveActionLabel,
   listingResolveMode,
+  listingSiteLink,
   mergeResolverStatuses,
-} from './listing-components.js?v=resolver-status-20260528';
+} from './listing-components.js?v=listing-site-link-20261204';
 
 const WORKFLOW_DRAFTS_STORAGE_KEY = 'marketplace-monitor-workflow-drafts';
 const WORKFLOW_SELECTION_STORAGE_KEY = 'marketplace-monitor-selected-workflow';
@@ -2369,7 +2370,7 @@ function openRecommendationDetail(item) {
     item.listing_id ? `<button type="button" class="secondary recommendation-detail-resolve-button" data-listing-id="${html(item.listing_id)}">${html(listingResolveActionLabel(item))}</button>` : '',
     '<button type="button" class="secondary recommendation-detail-save-button">Save</button>',
     '<button type="button" class="secondary recommendation-detail-dismiss-button">Dismiss</button>',
-    item.href ? `<a class="button-link" href="${html(item.href)}" target="_blank" rel="noreferrer">Facebook</a>` : '',
+    listingSiteLink(item.href, html),
     snapshotUrl ? `<a class="button-link" href="${html(snapshotUrl)}" target="_blank" rel="noreferrer">Snapshot</a>` : '',
     screenshotUrl ? `<a class="button-link" href="${html(screenshotUrl)}" target="_blank" rel="noreferrer">Screenshot</a>` : '',
   ].filter(Boolean).join('');

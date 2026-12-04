@@ -5,8 +5,9 @@ import {
   listingResolverStatusText,
   listingResolveActionLabel,
   listingResolveMode,
+  listingSiteLink,
   mergeResolverStatuses,
-} from './listing-components.js?v=resolver-status-20260528';
+} from './listing-components.js?v=listing-site-link-20261204';
 
 const SORT_BY_FIELD = {
   listing_id: 'id',
@@ -1547,7 +1548,7 @@ export function createListingsViewer(config = {}) {
       row.listing_id ? `<button type="button" class="secondary snapshot-resolve-button" data-listing-id="${escapeHtml(row.listing_id)}">${escapeHtml(listingResolveActionLabel(row))}</button>` : '',
       drill.cheaperSameKeyword ? drillLink('Cheaper, same keyword', drill.cheaperSameKeyword) : '',
       drill.cheaperNearby ? drillLink('Cheaper nearby', drill.cheaperNearby) : '',
-      row.href ? `<a class="button-link" href="${escapeHtml(row.href)}" target="_blank" rel="noreferrer">Facebook</a>` : '',
+      listingSiteLink(row.href, escapeHtml),
       snapshotUrl ? `<a class="button-link" href="${escapeHtml(snapshotUrl)}" target="_blank" rel="noreferrer">Snapshot</a>` : '',
       screenshotUrl ? `<a class="button-link" href="${escapeHtml(screenshotUrl)}" target="_blank" rel="noreferrer">Screenshot</a>` : '',
     ].filter(Boolean).join('');

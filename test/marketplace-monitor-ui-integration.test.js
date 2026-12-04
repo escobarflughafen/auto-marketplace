@@ -269,6 +269,11 @@ test('listing table freezes title and opens detail from visible row content', as
     await firstTitle.click();
     await page.locator('#snapshotPanel:not([hidden])').waitFor({ timeout: 5_000 });
     await expectTextIncludes(page, '#snapshotTitle', 'Pentax 67');
+
+    const siteLink = page.locator('#snapshotPanel').getByRole('link', { name: 'site ↗', exact: true });
+    assert.equal(await siteLink.getAttribute('href', { timeout: 5_000 }),
+      'https://www.facebook.com/marketplace/item/1');
+    assert.equal(await siteLink.getAttribute('target'), '_blank');
   } finally {
     await browser.close();
     await mockServer.close();
