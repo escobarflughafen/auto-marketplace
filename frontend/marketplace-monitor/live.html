@@ -17,6 +17,7 @@
         ? candidate
         : 'escobarflughafen-blanc';
       document.documentElement.dataset.theme = theme;
+      if (new URLSearchParams(location.search).get('embedded') === '1') document.documentElement.classList.add('embedded');
       const colorScheme = theme === 'escobarflughafen-noir' || theme === 'terminal' ? 'dark' : 'light';
       document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', colorScheme);
     })();
@@ -70,6 +71,11 @@
     :root[data-theme="terminal"] .live-rec-table th { font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; }
     :root[data-theme="terminal"] .live-rec-table td { padding-top: 3px; padding-bottom: 3px; }
     :root[data-theme="terminal"] .live-toolbar label, :root[data-theme="terminal"] .live-check { font-family: var(--mono); }
+    /* embedded in the dashboard's Live browser tab: the dashboard already shows the banner and tabs */
+    html.embedded .hero, html.embedded nav.tabs, html.embedded #tokenWarning { display: none !important; }
+    html.embedded .shell { padding: 0; min-height: 0; }
+    html.embedded .workspace-surface { margin-top: 0; border: 0; }
+    html.embedded .live-stage img { max-height: calc(100vh - 170px); }
     @media (max-width: 640px) {
       .live-toolbar label { flex-basis: 100%; }
       .live-navbar input[type="text"] { flex-basis: 100%; order: -1; }

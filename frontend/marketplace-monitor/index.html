@@ -90,7 +90,7 @@
         <button type="button" class="tab" data-panel="reviewPanel">Review</button>
         <button type="button" class="tab" data-panel="opsPanel">Workers</button>
         <button type="button" class="tab" data-panel="settingsPanel">Settings</button>
-        <a class="tab" id="liveBrowserLink" href="/app/live.html" title="Watch and control a running worker browser">Live browser</a>
+        <button type="button" class="tab" data-panel="livePanel" title="Watch and control a running worker browser">Live browser</button>
       </nav>
 
       <section class="panel active" id="listingsPanel">
@@ -397,6 +397,11 @@
 
       <section class="panel" id="settingsPanel">
         <div id="settingsContent" class="settings-content"></div>
+      </section>
+
+      <!-- the live browser page, embedded so switching tabs needs no reload; loaded on first open -->
+      <section class="panel" id="livePanel">
+        <iframe id="liveFrame" class="live-frame" title="Live browser"></iframe>
       </section>
     </section>
   </div>

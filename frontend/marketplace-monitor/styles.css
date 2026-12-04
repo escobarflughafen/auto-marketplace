@@ -3717,3 +3717,14 @@ a.tab {
   line-height: 1.25;
   color: var(--ink);
 }
+
+/* Live browser tab: the embedded live page fills the rest of the screen */
+.live-frame {
+  display: block;
+  width: 100%;
+  height: calc(100vh - var(--sticky-tabs-height));
+  height: calc(100dvh - var(--sticky-tabs-height));
+  min-height: 520px;
+  border: 0;
+  background: var(--panel);
+}

@@ -34,6 +34,7 @@ const ROUTES = {
   '/review': { panel: 'reviewPanel' },
   '/workers': { panel: 'opsPanel' },
   '/settings': { panel: 'settingsPanel' },
+  '/live': { panel: 'livePanel' },
 };
 
 const listingsViewer = createListingsViewer({
@@ -235,6 +236,7 @@ function setTheme(value) {
   if (themeSelect) {
     themeSelect.value = theme;
   }
+  postToLiveFrame({ type: 'marketplace-theme', theme });
 }
 
 function html(value) {
@@ -247,12 +249,23 @@ function html(value) {
   }[char]));
 }
 
-// the Live browser page is a separate page; carry the token over
-document.addEventListener('DOMContentLoaded', () => {
-  const link = document.getElementById('liveBrowserLink');
-  const token = new URLSearchParams(location.search).get('token') || new URLSearchParams(location.search).get('apiToken');
-  if (link && token) link.href = `/app/live.html?token=${encodeURIComponent(token)}`;
-});
+// Live browser tab: live.html runs embedded in #liveFrame. It is loaded the first time the
+// tab is opened and told when it is shown or hidden, so it streams only while visible.
+function postToLiveFrame(message) {
+  const frame = document.getElementById('liveFrame');
+  if (frame?.contentWindow && frame.getAttribute('src')) frame.contentWindow.postMessage(message, window.location.origin);
+}
+
+function syncLivePanel(visible) {
+  const frame = document.getElementById('liveFrame');
+  if (!frame) return;
+  if (visible && !frame.getAttribute('src')) {
+    const token = apiToken();
+    frame.src = `/app/live.html?embedded=1${token ? `&token=${encodeURIComponent(token)}` : ''}`;
+    return; // a fresh frame starts visible
+  }
+  postToLiveFrame({ type: 'marketplace-live-visibility', visible });
+}
 
 function apiToken() {
   const params = new URLSearchParams(window.location.search);
@@ -6228,6 +6241,7 @@ function activateRouteView(routePath, options = {}) {
   for (const panel of document.querySelectorAll('.panel')) {
     panel.classList.toggle('active', panel.id === route.panel);
   }
+  syncLivePanel(route.panel === 'livePanel');
   if (route.listingView) {
     listingsViewer.setListingView(route.listingView, { load: false, notify: false }).catch(() => {});
   }
@@ -6349,7 +6363,7 @@ function bindEvents() {
     }
   });
   for (const tab of document.querySelectorAll('.tab')) {
-    if (!tab.dataset.panel) continue; // plain links (e.g. Live browser) navigate on their own
+    if (!tab.dataset.panel) continue; // plain links navigate on their own
     tab.addEventListener('click', async () => {
       try {
         await navigateToRoute(routeForPanel(tab.dataset.panel));

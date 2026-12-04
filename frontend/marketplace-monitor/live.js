@@ -40,6 +40,7 @@
   }
 
   async function refresh() {
+    if (state.hiddenByHost) return;            // the dashboard is showing another tab
     let data;
     try { data = await api('/api/live-browsers'); }
     catch (error) { showMsg(error.message); return; }
@@ -252,6 +253,7 @@
       for (const value of cells) { const td = document.createElement('td'); td.textContent = value; tr.append(td); }
       const td = document.createElement('td'); const a = document.createElement('a');
       a.href = withToken(`/app/recording.html?id=${encodeURIComponent(r.id)}`); a.textContent = r.recording ? 'recording… view' : 'View';
+      if (embedded) { a.target = '_blank'; a.rel = 'noopener'; }   // keep the dashboard where it is
       td.append(a); tr.append(td); body.append(tr);
     }
   }
@@ -425,6 +427,24 @@
 
   // the stream holds a connection open; drop it when the tab is hidden so nothing is captured for nobody
   document.addEventListener('visibilitychange', () => { if (document.hidden) stopStream(); else refresh(); });
+  // embedded in the dashboard: stream only while the Live browser tab is shown, and hand
+  // control back (so the worker resumes) when you switch tabs
+  const embedded = new URLSearchParams(location.search).get('embedded') === '1';
+  window.addEventListener('message', async (event) => {
+    if (event.origin !== location.origin || !event.data || typeof event.data !== 'object') return;
+    if (event.data.type === 'marketplace-live-visibility') {
+      if (!event.data.visible) {
+        if (state.control) await setControl(false);
+        state.hiddenByHost = true;
+        stopStream();
+      } else {
+        state.hiddenByHost = false;
+        refresh();
+      }
+    } else if (event.data.type === 'marketplace-theme' && typeof event.data.theme === 'string') {
+      document.documentElement.dataset.theme = event.data.theme;
+    }
+  });
   // leaving the page hands control back so the worker resumes at once (the lease would end it within a minute anyway)
   window.addEventListener('pagehide', () => {
     if (!state.control) return;
