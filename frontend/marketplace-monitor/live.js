@@ -105,8 +105,11 @@
       if (img.naturalWidth > 1) { clearInterval(state.firstFrameTimer); showMsg(''); }
     }, 150);
     img.onerror = () => { if (state.streamKey === key) { showMsg('The stream stopped. Retrying…'); state.streamKey = ''; } };
-    img.src = withToken(`/api/live-browsers/${encodeURIComponent(state.browserId)}/stream?target=${encodeURIComponent(state.targetId)}&_=${Date.now()}`);
     img.alt = `Live picture of browser ${state.browserId}`;
+    // open the new stream only after the blank picture has taken effect; set in the same
+    // tick, Chrome skips the blank and leaves the previous stream running
+    const url = withToken(`/api/live-browsers/${encodeURIComponent(state.browserId)}/stream?target=${encodeURIComponent(state.targetId)}&_=${Date.now()}`);
+    setTimeout(() => { if (state.streamKey === key) img.src = url; }, 60);
   }
 
   // Removing an <img> src does not reliably close a running MJPEG response in Chrome, so
