@@ -9,6 +9,15 @@
   const holder = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2)); // this tab's control lease id
   let renewTimer = null;
   const state = { browsers: [], browserId: '', targetId: '', canControl: false, control: false, streamKey: '', lastInput: null, inputs: 0, frames: 0 };
+  // follow tabs the page opens (links with target=_blank, window.open) right after your click
+  const knownTargets = new Map();   // browserId -> Set of targetIds seen on the last refresh
+  let followNewTabUntil = 0;
+  const FOLLOW_WINDOW_MS = 6000;
+  function expectNewTab() {
+    if (!state.control) return;
+    followNewTabUntil = Date.now() + FOLLOW_WINDOW_MS;
+    for (const ms of [700, 1800, 3500]) setTimeout(() => { if (Date.now() < followNewTabUntil) refresh(); }, ms);
+  }
   // dashboard links keep the token so moving between the two pages needs no re-entry
   const dashboard = (route = '') => '/' + (token ? `?token=${encodeURIComponent(token)}` : '') + (route ? `#${route}` : '');
   $('homeLink').href = dashboard();
@@ -74,6 +83,15 @@
     state.browserId = $('browserSel').value;
     const { browser } = current();
     const pages = browser.pages;
+    const known = knownTargets.get(browser.id);
+    const opened = known ? pages.filter((p) => !known.has(p.targetId)) : [];
+    knownTargets.set(browser.id, new Set(pages.map((p) => p.targetId)));
+    if (opened.length && state.control && Date.now() < followNewTabUntil) {
+      followNewTabUntil = 0;
+      state.targetId = opened[0].targetId;      // the tab your click opened
+      state.streamKey = '';
+      state.lastInput = { type: 'switched to the new tab', ms: 0 };
+    }
     if (!pages.some((p) => p.targetId === state.targetId)) state.targetId = (pages.find((p) => /^https?:/.test(p.url)) || pages[0])?.targetId || '';
     fillSelect($('pageSel'), pages.map((p) => ({ value: p.targetId, p })), state.targetId, (i) => (i.p.title || i.p.url || 'blank').slice(0, 80));
     state.targetId = $('pageSel').value;
@@ -392,6 +410,7 @@
   screen.addEventListener('pointerup', (event) => {
     if (!state.control || !pressed) return;
     pressed = false;
+    expectNewTab();
     enqueue({ type: 'mouse', phase: 'up', ...frac(event), button: BUTTONS[event.button] || 'left', clickCount: event.detail || 1, modifiers: mods(event) });
   });
   screen.addEventListener('contextmenu', (event) => { if (state.control) event.preventDefault(); });
@@ -416,7 +435,7 @@
     if (event.key === 'Escape') { const now = Date.now(); if (now - lastEsc < 600) { setControl(false); return; } lastEsc = now; }
     const m = mods(event);
     if (SPECIAL.has(event.key) || ((m & 7) && /^[a-zA-Z0-9]$/.test(event.key))) {   // keys and shortcuts (Ctrl+A, Shift+Tab…)
-      event.preventDefault(); flushText(); enqueue({ type: 'key', key: event.key, modifiers: m }); return;
+      event.preventDefault(); flushText(); if (event.key === 'Enter') expectNewTab(); enqueue({ type: 'key', key: event.key, modifiers: m }); return;
     }
     if (m & 7) return;
     if (event.key.length === 1) {                // printable: batch quick typing into one request
