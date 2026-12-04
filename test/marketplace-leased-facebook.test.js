@@ -21,12 +21,13 @@ test('Facebook detail Resolve queues for an eligible persistent profile and save
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const base = `http://127.0.0.1:${server.address().port}`;
-  const worker = new RemoteWorkerRuntime({
+  const createRuntime = () => new RemoteWorkerRuntime({
     hostUrl: base, workerToken: 'worker', workerId: 'facebook-resolver',
     workerType: 'worker_endpoint', strategy: 'endpoint',
     localDbPath: path.join(root, 'worker.db'),
     persistentFacebookProfile: path.join(root, 'facebook-profile'),
   });
+  let worker = createRuntime();
   t.after(async () => {
     worker.close();
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
@@ -60,7 +61,7 @@ test('Facebook detail Resolve queues for an eligible persistent profile and save
   assert.equal(wrongWorker.body.attempt, null);
 
   let calls = 0;
-  worker.facebook = {
+  const executor = {
     resolve: async (listing) => {
       calls++;
       assert.equal(listing.href, href);
@@ -72,9 +73,28 @@ test('Facebook detail Resolve queues for an eligible persistent profile and save
       };
     },
   };
+  worker.facebook = executor;
   const result = await worker.runOnce();
   assert.equal(result.taskResult.status, 'succeeded');
   assert.equal(calls, 1);
+
+  const control = `/api/remote-workers/${worker.sessionId}/commands`;
+  assert.equal((await post(control, 'admin', { commandType: 'drain' })).status, 202);
+  const pending = await post('/api/listings/resolve', 'admin', payload);
+  const drained = await worker.runOnce();
+  assert.equal(drained.drainRequested, true);
+  assert.equal(drained.taskResult, null);
+  worker.close();
+  worker = createRuntime();
+  worker.facebook = executor;
+  assert.equal((await worker.runOnce()).taskResult, null, 'the worker stays drained after restart');
+  assert.equal((await post(control, 'admin', { commandType: 'resume' })).status, 202);
+  const resumed = await worker.runOnce();
+  assert.equal(resumed.drainRequested, false);
+  assert.equal(resumed.taskResult.task.taskId, pending.body.task.task.taskId);
+  assert.equal(resumed.taskResult.status, 'succeeded');
+  assert.equal(calls, 2);
+
 
   const detailDb = openMarketplaceHomepageDatabase(dbPath).db;
   try {

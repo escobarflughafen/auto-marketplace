@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const { setTimeout: delay } = require('node:timers/promises');
 const { browserProfileId } = require('./marketplace-task-profile');
 const { createMarketplaceBrowserTaskExecutor } = require('./goofish-task-executor');
 const { DatabaseSync } = require('node:sqlite');
@@ -490,7 +491,8 @@ class RemoteWorkerRuntime {
     this.savedSession = getState(this.db, 'session', {}) || {};
     this.sessionId = this.savedSession.sessionId || '';
     this.shutdownRequested = false;
-    this.drainRequested = false;
+    this.shutdownSignal = new AbortController();
+    this.drainRequested = getState(this.db, 'workerControl', {}).drained === true;
     this.goofish = options.persistentGoofishProfile
       ? createMarketplaceBrowserTaskExecutor({ profile: options.persistentGoofishProfile })
       : null;
@@ -500,6 +502,11 @@ class RemoteWorkerRuntime {
   }
 
   get browserExecutor() { return this.goofish || this.facebook; }
+
+  requestShutdown() {
+    this.shutdownRequested = true;
+    this.shutdownSignal.abort();
+  }
 
   close() {
     this.db.close();
@@ -522,6 +529,7 @@ class RemoteWorkerRuntime {
         claims: true,
         artifactManifests: true,
         taskEnvelope: true,
+        resumeControl: true,
         leasedGoofish: Boolean(this.goofish),
         leasedGoofishResolve: Boolean(this.goofish),
         goofishProfileId: this.goofishProfileId,
@@ -536,6 +544,7 @@ class RemoteWorkerRuntime {
     this.savedSession = {
       sessionId: this.sessionId,
       registeredAt: new Date().toISOString(),
+      resumeControl: true,
       leasedGoofish: Boolean(this.goofish),
       leasedGoofishResolve: Boolean(this.goofish),
       goofishProfileId: this.goofishProfileId,
@@ -734,14 +743,15 @@ class RemoteWorkerRuntime {
       if (controlsOnly && executableCommand) continue;
       const existing = getLocalCommand(this.db, command.commandId);
       appendLocalCommand(this.db, command);
-      if (command.commandType === 'drain') {
-        this.drainRequested = true;
-      }
-      if (command.commandType === 'shutdown') {
-        this.shutdownRequested = true;
-      }
       if (existing?.completedAt || existing?.ackedAt) {
         continue;
+      }
+      if (command.commandType === 'drain' || command.commandType === 'resume') {
+        this.drainRequested = command.commandType === 'drain';
+        setState(this.db, 'workerControl', { drained: this.drainRequested });
+      }
+      if (command.commandType === 'shutdown') {
+        this.requestShutdown();
       }
       if (!executableCommand) {
         await this.ackCommandDurably(command, {
@@ -1093,7 +1103,7 @@ class RemoteWorkerRuntime {
     const { attempt, output } = completion;
     try {
       if (output.defer) {
-        const result = await this.taskLease(attempt, 'defer');
+        const result = await this.taskLease(attempt, 'defer', { reason: output.defer });
         setState(this.db, 'goofishTaskCompletion', null);
         return result.attempt;
       }
@@ -1154,6 +1164,11 @@ class RemoteWorkerRuntime {
 
   async runLeasedBrowserTask(attempt) {
     const task = normalizeTaskEnvelope(attempt.task);
+    if (this.drainRequested || this.shutdownRequested) {
+      const completion = { attempt, output: { defer: 'draining' } };
+      setState(this.db, 'goofishTaskCompletion', completion);
+      return this.publishTaskCompletion(completion);
+    }
     try {
       await this.taskLease(attempt, 'start');
     } catch (error) {
@@ -1176,7 +1191,7 @@ class RemoteWorkerRuntime {
       } catch (error) {
         const blocked = error.stopsRun || ['auth_required', 'no_results_signed_out', 'challenge', 'access_blocked'].includes(error.collectorStopReason);
         if (blocked) this.rememberBrowserReadiness('blocked');
-        output = error.code === 'CHROME_PROFILE_BUSY' ? { defer: true } : {
+        output = error.code === 'CHROME_PROFILE_BUSY' ? { defer: 'profile_busy' } : {
           error: error.message || String(error),
           retryable: error.code !== 'LISTING_UNAVAILABLE',
         };
@@ -1226,7 +1241,8 @@ class RemoteWorkerRuntime {
     await this.syncPendingCommandAcks();
     const pendingTask = this.browserExecutor && getState(this.db, 'goofishTaskCompletion');
     if (pendingTask?.attempt && pendingTask.output) await this.publishTaskCompletion(pendingTask);
-    if ((this.goofish && (!this.savedSession.leasedGoofishResolve || this.savedSession.goofishProfileId !== this.goofishProfileId))
+    if ((this.browserExecutor && !this.savedSession.resumeControl)
+      || (this.goofish && (!this.savedSession.leasedGoofishResolve || this.savedSession.goofishProfileId !== this.goofishProfileId))
       || (this.facebook && (!this.savedSession.leasedFacebookResolve || this.savedSession.facebookProfileId !== this.facebookProfileId))) {
       // Finish syncing the old protocol session before registering its replacement.
       this.sessionId = '';
@@ -1314,8 +1330,12 @@ class RemoteWorkerRuntime {
           lastError: error.message || String(error),
         });
       }
-      if (this.options.once) break;
-      await new Promise((resolve) => setTimeout(resolve, this.options.pollIntervalMs));
+      if (this.options.once || this.shutdownRequested) break;
+      try {
+        await delay(this.options.pollIntervalMs, undefined, { signal: this.shutdownSignal.signal });
+      } catch (error) {
+        if (error.name !== 'AbortError' || !this.shutdownRequested) throw error;
+      }
     }
     return {
       sessionId: this.sessionId,
@@ -1324,11 +1344,20 @@ class RemoteWorkerRuntime {
   }
 }
 
-async function run(options) {
+async function run(options, { handleSignals = false } = {}) {
   const runtime = new RemoteWorkerRuntime(options);
+  const stop = () => runtime.requestShutdown();
+  if (handleSignals) {
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
+  }
   try {
     return await (options.once ? runtime.runOnce() : runtime.runContinuous());
   } finally {
+    if (handleSignals) {
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+    }
     try {
       await runtime.browserExecutor?.close();
     } finally {
@@ -1339,7 +1368,7 @@ async function run(options) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  const result = await run(options);
+  const result = await run(options, { handleSignals: true });
   if (options.json) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } else {

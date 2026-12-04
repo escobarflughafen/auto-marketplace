@@ -401,9 +401,10 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
          WHERE ${leaseFilter} AND status IN (${LEASED}) RETURNING *`, iso(now + leaseMs), ...key,
       ));
     },
-    defer(lease) {
+    defer(lease, { readiness = 'profile_busy' } = {}) {
       return withLease(lease, async (query, now, key) => {
-        const reason = 'Waiting for the Chrome profile to become available';
+        const reason = readiness === 'draining'
+          ? 'Waiting for a worker accepting new tasks' : 'Waiting for the Chrome profile to become available';
         const rows = await query(`
           UPDATE marketplace_tasks SET status = 'queued', deferred_attempts = deferred_attempts + 1,
             lease_owner = NULL, lease_expires_at = NULL, last_error = ?
@@ -412,7 +413,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         if (rows[0]) {
           await query("UPDATE marketplace_task_attempts SET ended_at = ?, outcome = 'deferred', error = ? WHERE lease_id = ?",
             iso(now), reason, lease.leaseId);
-          await query("UPDATE marketplace_task_workers SET readiness = 'profile_busy' WHERE session_id = ?", lease.sessionId);
+          await query('UPDATE marketplace_task_workers SET readiness = ? WHERE session_id = ?', readiness, lease.sessionId);
         }
         return rows;
       });

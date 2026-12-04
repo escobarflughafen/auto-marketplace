@@ -46,6 +46,7 @@ function createMarketplaceBrowserTaskExecutor({
             browserMode: 'headless',
             headless: true,
             locale: site === 'goofish' ? 'zh-CN' : undefined,
+            launchOptions: { handleSIGINT: false, handleSIGTERM: false },
           });
         } catch (error) {
           if (isProfileLaunchConflict(error)) throw profileInUseError(error);

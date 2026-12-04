@@ -4903,6 +4903,7 @@ function remoteWorkerRenderSignature(workers = store.remoteWorkers) {
     lastSeenAt: worker.lastSeenAt,
     leasedGoofish: worker.capabilities?.leasedGoofish === true,
     leasedFacebookResolve: worker.capabilities?.leasedFacebookResolve === true,
+    resumeControl: worker.capabilities?.resumeControl === true,
     selected: worker.sessionId === store.selectedRemoteWorkerSessionId,
   })));
 }
@@ -5007,6 +5008,7 @@ function renderRemoteWorkerHealthCard() {
     + `<div class="process-meta remote-worker-selected">${html(selectedSummary)}</div>`
     + '<div class="worker-control-actions">'
     + `<button type="button" class="secondary remote-worker-command-button" data-command="drain"${selected ? '' : ' disabled'}>Drain</button>`
+    + `<button type="button" class="secondary remote-worker-command-button" data-command="resume"${selected?.capabilities?.resumeControl ? '' : ' disabled'}>Resume</button>`
     + `<button type="button" class="danger remote-worker-command-button" data-command="shutdown"${selected ? '' : ' disabled'}>Shutdown</button>`
     + '<button type="button" class="secondary" id="remoteWorkerRefreshButton">Refresh</button>'
     + '</div>'
@@ -5255,7 +5257,7 @@ function renderWorkerFleet() {
       const worker = selectedRemoteWorker();
       if (!worker) return;
       const command = button.dataset.command || '';
-      const label = command === 'shutdown' ? 'shutdown' : 'drain';
+      const label = command === 'shutdown' ? 'shutdown' : command === 'resume' ? 'resume' : 'drain';
       if (!window.confirm(`Queue ${label} command for ${remoteWorkerDisplayLabel(worker)}?`)) return;
       button.disabled = true;
       try {

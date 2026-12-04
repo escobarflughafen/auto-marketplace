@@ -88,7 +88,9 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
               detail: body.detail ?? null,
               worker,
             })
-            : await store[action](lease);
+            : action === 'defer'
+              ? await store.defer(lease, { readiness: body.reason === 'draining' ? 'draining' : 'profile_busy' })
+              : await store[action](lease);
           writeJson(response, 200, { attempt: result });
         }
         return true;

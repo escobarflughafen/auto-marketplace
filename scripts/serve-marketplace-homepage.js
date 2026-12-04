@@ -4884,12 +4884,15 @@ function createRemoteWorkerUiCommand(db, sessionId, body = {}) {
     throw error;
   }
   const commandType = String(body.commandType || body.type || body.command || '').trim();
-  const allowed = new Set(['drain', 'shutdown']);
+  const allowed = new Set(['drain', 'resume', 'shutdown']);
   if (!allowed.has(commandType)) {
     const error = new Error(`Unsupported remote worker UI command: ${commandType || '(empty)'}`);
     error.statusCode = 400;
     error.code = 'unsupported_remote_worker_command';
     throw error;
+  }
+  if (commandType === 'resume' && parseSafeJsonObject(session.capabilities_json).resumeControl !== true) {
+    throw workflowArgError('Update this worker before sending a Resume command.');
   }
   const commandId = createRemoteWorkerCommand(db, {
     sessionId: session.session_id,
@@ -4898,7 +4901,7 @@ function createRemoteWorkerUiCommand(db, sessionId, body = {}) {
     strategy: session.strategy,
     commandType,
     payload: body.payload || {},
-    priority: Number.isFinite(Number(body.priority)) ? Number(body.priority) : 10,
+    priority: 100,
   });
   return {
     commandId,
