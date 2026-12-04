@@ -5,17 +5,7 @@ const {
   createLogger,
   ensureDir,
   safeGoto,
-  waitForListingPage,
-  expandMarketplaceListingDetails,
-  captureListingThumbnails,
-  cleanText,
-  detectListingUnavailablePage,
-  readListingDetailPanelText,
-  readListingTitle,
-  extractListingContent,
-  writeListingDetailHtmlArtifact,
   writeListingSnapshot,
-  slugify,
 } = require('./marketplace-utils');
 const {
   DEFAULT_DB_PATH,
@@ -33,14 +23,11 @@ const {
   appendWorkflowEvent,
   getLatestListingEvent,
   scanPurchaseHistoryMatchesForListings,
-  upsertListingMediaForListing,
 } = require('./marketplace-homepage-db');
 const {
   DEFAULT_CREDENTIALS_PATH,
   DEFAULT_CREDENTIALS_PROFILE,
   DEFAULT_LOGIN_TIMEOUT_MS,
-  ensureFacebookMarketplaceLogin,
-  describeFacebookMarketplaceSession,
   normalizeAuthMode,
 } = require('./marketplace-profile-auth');
 const {
@@ -53,7 +40,26 @@ const {
   startWorkerScreenshotMonitor,
 } = require('./marketplace-worker-screenshots');
 
+const { buildDetailEventContent, contentHashForDetailEvent } = require('./marketplace-listing-events');
+const {
+  persistDetailMedia,
+  siteById,
+  siteForListing,
+  siteForSource,
+  stopsRun,
+} = require('./marketplace-sites');
+
 const log = createLogger('process-marketplace-homepage-backlog');
+
+// Opens one claimed listing with the adapter of its site (marketplace-sites.js).
+async function captureClaimedListing(page, listing, options) {
+  return siteForListing(listing).captureDetail(page.context(), page, listing, options, {
+    safeGoto,
+    captureScreenshot: captureListingScreenshot,
+    writeSnapshot: writeListingSnapshot,
+    log,
+  });
+}
 
 function readFlagValue(argv, index, flagName) {
   const value = argv[index + 1];
@@ -404,10 +410,6 @@ async function appendLog(logFile, message) {
   await fs.promises.appendFile(logFile, line, 'utf8');
 }
 
-function screenshotExtension(format) {
-  return format === 'png' ? 'png' : 'jpg';
-}
-
 function screenshotQualityCandidates(quality) {
   const start = Math.max(1, Math.min(100, Number.parseInt(String(quality), 10) || 55));
   return [...new Set([start, 45, 35, 25, 15].filter((item) => item <= start && item >= 1))];
@@ -460,210 +462,6 @@ async function captureListingScreenshot(page, screenshotPath, options = {}) {
   };
 }
 
-async function captureListingRecord(context, page, listing, options) {
-  const captureDir = options.captureDir;
-  const activePage = await safeGoto(context, page, listing.href);
-  await waitForListingPage(activePage);
-  await expandMarketplaceListingDetails(activePage, { logger: log });
-
-  const pageText = cleanText(await activePage.locator('body').innerText().catch(() => ''));
-  const unavailable = await detectListingUnavailablePage(activePage, pageText);
-  if (unavailable) {
-    const error = new Error(`Listing page appears unavailable: ${unavailable.reason}`);
-    error.code = 'LISTING_UNAVAILABLE';
-    error.reason = unavailable.reason;
-    error.unavailable = unavailable;
-    throw error;
-  }
-
-  const fallbackTitle = listing.card_title || listing.card_text || listing.listing_id;
-  let listingContent;
-  let detailPanel = null;
-  try {
-    detailPanel = await readListingDetailPanelText(activePage);
-    listingContent = extractListingContent(detailPanel.text, detailPanel.title || fallbackTitle);
-    listingContent.extractionSource = 'listing_detail_panel';
-    listingContent.extractionSelector = detailPanel.selector;
-    listingContent.extractionScore = detailPanel.score;
-  } catch (error) {
-    log(`listing_detail_panel_extract_failed listing_id=${listing.listing_id} fallback=body_text error=${error.message}`);
-    listingContent = extractListingContent(pageText, fallbackTitle);
-    listingContent.extractionSource = 'body_text_fallback';
-  }
-  const title = await readListingTitle(activePage, listingContent.rawText || pageText, listingContent.title || fallbackTitle);
-  const baseName = `${listing.listing_id}-${slugify(title)}`;
-  const screenshotPath = path.join(captureDir, `${baseName}.${screenshotExtension(options.screenshotFormat)}`);
-
-  const screenshot = await captureListingScreenshot(activePage, screenshotPath, options);
-  const thumbnails = options.captureThumbnails
-    ? await captureListingThumbnails(activePage, captureDir, baseName, { logger: log })
-    : [];
-  const detailHtmlPath = await writeListingDetailHtmlArtifact({
-    captureDir,
-    baseName,
-    html: detailPanel?.html || '',
-  });
-  const detailFullHtmlPath = await writeListingDetailHtmlArtifact({
-    captureDir,
-    baseName: `${baseName}-full`,
-    html: detailPanel?.fullHtml || '',
-  });
-  const snapshotPath = await writeListingSnapshot({
-    captureDir,
-    baseName,
-    url: listing.href,
-    screenshotPath,
-    detailHtmlPath,
-    detailFullHtmlPath,
-    listingContent,
-    thumbnails,
-  });
-
-  return {
-    page: activePage,
-    detailRecord: {
-      title,
-      listingContent,
-      thumbnails,
-      screenshotPath,
-      snapshotPath,
-      screenshot,
-      detailHtmlPath,
-      detailFullHtmlPath,
-      detailHtml: detailHtmlPath
-        ? {
-          path: detailHtmlPath,
-          selector: detailPanel?.htmlSelector || detailPanel?.selector || '',
-          xpath: detailPanel?.htmlXPath || '',
-          textLength: detailPanel?.htmlText?.length || 0,
-          htmlLength: detailPanel?.htmlLength || 0,
-          score: detailPanel?.htmlScore || detailPanel?.score || 0,
-          rect: detailPanel?.htmlRect || detailPanel?.rect || null,
-        }
-        : null,
-      detailFullHtml: detailFullHtmlPath
-        ? {
-          path: detailFullHtmlPath,
-          selector: detailPanel?.fullHtmlSelector || detailPanel?.selector || '',
-          xpath: detailPanel?.fullHtmlXPath || '',
-          textLength: detailPanel?.fullHtmlText?.length || 0,
-          htmlLength: detailPanel?.fullHtmlLength || 0,
-          score: detailPanel?.fullHtmlScore || detailPanel?.score || 0,
-          rect: detailPanel?.fullHtmlRect || detailPanel?.rect || null,
-        }
-        : null,
-    },
-  };
-}
-
-function buildDetailEventContent(listing, detailRecord, workerId) {
-  const listingContent = detailRecord.listingContent || {};
-  const capturedAt = new Date().toISOString();
-  const detail = {
-    title: detailRecord.title || listingContent.title || '',
-    price: listingContent.price || '',
-    previousPrice: listingContent.previousPrice || '',
-    location: listingContent.location || '',
-    condition: listingContent.condition || '',
-    listedAgo: listingContent.listedAgo || '',
-    sellerName: listingContent.sellerName || '',
-    sellerRating: listingContent.sellerRating || '',
-    sellerJoined: listingContent.sellerJoined || '',
-    availabilityStatus: listingContent.availabilityStatus || '',
-    availabilityReason: listingContent.availabilityReason || '',
-    description: listingContent.description || '',
-    rawText: listingContent.rawText || '',
-  };
-  const comparableDetail = {
-    title: detail.title,
-    price: detail.price,
-    previousPrice: detail.previousPrice,
-    location: detail.location,
-    condition: detail.condition,
-    sellerName: detail.sellerName,
-    sellerRating: detail.sellerRating,
-    sellerJoined: detail.sellerJoined,
-    availabilityStatus: detail.availabilityStatus,
-    availabilityReason: detail.availabilityReason,
-    description: detail.description,
-  };
-  const thumbnailCount = Array.isArray(detailRecord.thumbnails) ? detailRecord.thumbnails.length : 0;
-  const extractedFields = {
-    title: Boolean(detail.title),
-    price: Boolean(detail.price),
-    location: Boolean(detail.location),
-    condition: Boolean(detail.condition),
-    sellerName: Boolean(detail.sellerName),
-    description: Boolean(detail.description),
-    availability: Boolean(detail.availabilityStatus && detail.availabilityStatus !== 'unknown'),
-    screenshot: Boolean(detailRecord.screenshotPath),
-    snapshot: Boolean(detailRecord.snapshotPath),
-    detailHtml: Boolean(detailRecord.detailHtmlPath),
-    detailFullHtml: Boolean(detailRecord.detailFullHtmlPath),
-    thumbnails: thumbnailCount > 0,
-  };
-  const extractedCount = Object.values(extractedFields).filter(Boolean).length;
-  return {
-    listingId: listing.listing_id,
-    href: listing.href,
-    card: {
-      title: listing.card_title || '',
-      text: listing.card_text || '',
-      source: listing.source || '',
-      sourceKeyword: listing.source_keyword || '',
-      firstSeenAt: listing.first_seen_at || '',
-      lastSeenAt: listing.last_seen_at || '',
-      lastSeenRank: listing.last_seen_rank ?? null,
-      detailStatusBeforeCapture: listing.detail_status || '',
-      attemptsBeforeCapture: listing.detail_attempts ?? null,
-    },
-    detail,
-    comparable: {
-      detail: comparableDetail,
-    },
-    freshness: {
-      sourceFirstSeenAt: listing.first_seen_at || '',
-      sourceLastSeenAt: listing.last_seen_at || '',
-      sourceLastSeenRank: listing.last_seen_rank ?? null,
-      listedAgo: detail.listedAgo,
-      capturedAt,
-      sourceAgeSeconds: listing.last_seen_at
-        ? Math.max(0, Math.round((Date.parse(capturedAt) - Date.parse(listing.last_seen_at)) / 1000))
-        : null,
-    },
-    availability: {
-      status: detail.availabilityStatus || 'unknown',
-      reason: detail.availabilityReason || 'no_signal',
-      isInactive: ['sold', 'pending_sale'].includes(detail.availabilityStatus || ''),
-      isAvailable: detail.availabilityStatus === 'available',
-    },
-    extraction: {
-      extractedFields,
-      extractedCount,
-      totalFields: Object.keys(extractedFields).length,
-      rawTextLength: detail.rawText.length,
-      descriptionLength: detail.description.length,
-      thumbnailCount,
-    },
-    artifacts: {
-      screenshotPath: detailRecord.screenshotPath || '',
-      snapshotPath: detailRecord.snapshotPath || '',
-      detailHtmlPath: detailRecord.detailHtmlPath || '',
-      detailFullHtmlPath: detailRecord.detailFullHtmlPath || '',
-      thumbnails: detailRecord.thumbnails || [],
-      screenshot: detailRecord.screenshot || null,
-      detailHtml: detailRecord.detailHtml || null,
-      detailFullHtml: detailRecord.detailFullHtml || null,
-    },
-    runtime: {
-      workerId,
-      attempt: listing.detail_attempts,
-      capturedAt,
-      contentHashStrategy: 'comparable.detail.v1',
-    },
-  };
-}
-
 function buildJobCardEventContent(listing, workerId, extra = {}) {
   return {
     listingId: listing.listing_id,
@@ -688,35 +486,6 @@ function buildJobCardEventContent(listing, workerId, extra = {}) {
   };
 }
 
-function persistDetailListingMedia(db, listingId, detailRecord) {
-  const thumbnails = Array.isArray(detailRecord?.thumbnails) ? detailRecord.thumbnails : [];
-  if (thumbnails.length === 0) {
-    return [];
-  }
-
-  return upsertListingMediaForListing(
-    db,
-    listingId,
-    thumbnails.map((thumbnail, index) => ({
-      source: 'detail_thumbnail',
-      sourceUrl: thumbnail.src || '',
-      artifactPath: thumbnail.screenshotPath || '',
-      altText: thumbnail.alt || '',
-      width: thumbnail.width,
-      height: thumbnail.height,
-      position: index,
-      metadata: {
-        thumbnailIndex: index,
-        captureSource: 'detail_resolver',
-      },
-    })),
-    { source: 'detail_thumbnail' },
-  );
-}
-
-function contentHashForDetailEvent(content) {
-  return hashContent(content.comparable?.detail || content.detail || {});
-}
 
 function buildClaimOptions(options) {
   return {
@@ -774,7 +543,7 @@ async function processBatch(page, db, options, state = {}) {
     attemptedCount += 1;
 
     try {
-      const capture = await captureListingRecord(activePage.context(), activePage, listing, options);
+      const capture = await captureClaimedListing(activePage, listing, options);
       activePage = capture.page;
       lifecycle.currentPage = activePage;
       const content = buildDetailEventContent(listing, capture.detailRecord, options.workerId);
@@ -810,7 +579,7 @@ async function processBatch(page, db, options, state = {}) {
             capture.detailRecord,
             capture.detailRecord.listingContent?.availabilityReason || inactiveStatus,
           );
-          persistDetailListingMedia(db, listing.listing_id, capture.detailRecord);
+          persistDetailMedia(db, listing.listing_id, capture.detailRecord);
         });
         await appendLog(
           options.logFile,
@@ -863,7 +632,7 @@ async function processBatch(page, db, options, state = {}) {
         }
 
         markHomepageListingProcessed(db, listing.listing_id, capture.detailRecord);
-        persistDetailListingMedia(db, listing.listing_id, capture.detailRecord);
+        persistDetailMedia(db, listing.listing_id, capture.detailRecord);
       });
       await appendLog(
         options.logFile,
@@ -875,10 +644,12 @@ async function processBatch(page, db, options, state = {}) {
       lifecycle.activeListing = null;
       processedCount += 1;
     } catch (error) {
-      if (isFatalBrowserContextError(error) || lifecycle.shutdownRequested) {
+      if (isFatalBrowserContextError(error) || stopsRun(error) || lifecycle.shutdownRequested) {
         const reason = lifecycle.shutdownRequested
           ? `worker_shutdown:${lifecycle.signal || 'requested'}`
-          : 'fatal_browser_context_error';
+          : stopsRun(error)
+            ? `site_blocked:${error.code}`
+            : 'fatal_browser_context_error';
         runTransaction(db, () => {
           appendListingEvent(db, {
             workflowRunId: options.workerId,
@@ -912,7 +683,7 @@ async function processBatch(page, db, options, state = {}) {
           options.logFile,
           `job_interrupted listing_id=${listing.listing_id} reason=${reason} error="${error instanceof Error ? error.message : String(error)}"`,
         );
-        appendWorkflowLifecycleEvent(db, options, lifecycle.shutdownRequested ? 'active_claim_interrupted' : 'browser_context_failed', {
+        appendWorkflowLifecycleEvent(db, options, lifecycle.shutdownRequested || stopsRun(error) ? 'active_claim_interrupted' : 'browser_context_failed', {
           status: lifecycle.shutdownRequested ? 'interrupted' : 'error',
           error,
           content: {
@@ -1133,11 +904,16 @@ async function main() {
         headless: options.headless,
       },
     });
+    // The site this run works on: the one its --source-filter belongs to; Facebook when
+    // the run takes every source (Facebook rows need its session; other sites check
+    // their own on the first item).
+    const site = siteForSource(options.sourceFilter) || siteById('facebook');
     browser = await launchWorkerBrowser({
       userDataDir: resolvedUserDataDir,
       browserMode: options.browserMode,
       headless: options.headless,
       xvfbScreen: options.xvfbScreen,
+      locale: site.locale,
       log: (message) => appendLog(options.logFile, message),
     });
     context = browser.context;
@@ -1147,37 +923,27 @@ async function main() {
       content: browser.describe(),
     });
 
-    let page = await ensureFacebookMarketplaceLogin(context, {
+    const session = await site.prepareSession(context, {
       useCredentials: options.useCredentials,
       authMode: options.authMode,
       credentialsPath: options.credentialsPath,
       credentialsProfile: options.credentialsProfile,
       loginTimeoutMs: options.loginTimeoutMs,
-      failOnAdditionalVerification: options.headless,
-      logger: (message) => appendLog(options.logFile, message),
+      headless: options.headless,
+      log: (message) => appendLog(options.logFile, message),
     });
+    let { page } = session;
     lifecycle.currentPage = page;
     stopScreenshotMonitor = startWorkerScreenshotMonitor(options, lifecycle, {
       log: (message) => appendLog(options.logFile, message),
     });
-    const sessionSummary = await describeFacebookMarketplaceSession(context, page, {
-      credentialsPath: options.credentialsPath,
-      credentialsProfile: options.credentialsProfile,
-    });
-    await appendLog(
-      options.logFile,
-      `worker_session_ready signed_in_user_id=${sessionSummary.signedInUserId || 'n/a'} logged_in=${sessionSummary.loggedIn} current_url=${sessionSummary.currentUrl || 'n/a'}`,
-    );
+    await appendLog(options.logFile, session.ready.logLine);
     appendWorkflowLifecycleEvent(db, options, 'session_ready', {
-      status: sessionSummary.loggedIn && sessionSummary.signedInUserId ? 'authenticated' : 'unauthenticated',
-      content: {
-        loggedIn: sessionSummary.loggedIn,
-        signedInUserId: sessionSummary.signedInUserId || '',
-        currentUrl: sessionSummary.currentUrl || '',
-      },
+      status: session.ready.status,
+      content: session.ready.content,
     });
-    if (!['none', 'optional'].includes(options.authMode) && (!sessionSummary.loggedIn || !sessionSummary.signedInUserId)) {
-      throw new Error('Facebook session is not fully authenticated; refresh the signed-in persistent profile or run a headed worker and complete Facebook verification before processing backlog.');
+    if (session.error) {
+      throw session.error;
     }
 
     let totalProcessed = 0;

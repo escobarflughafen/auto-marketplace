@@ -479,6 +479,7 @@ const WORKFLOWS = {
           { value: '', label: 'All sources', args: [] },
           { value: 'homepage', label: 'Homepage', args: ['--source-filter', 'homepage'] },
           { value: 'search', label: 'Search', args: ['--source-filter', 'search'] },
+          { value: 'goofish', label: 'Goofish (闲鱼)', args: ['--source-filter', 'goofish'] },
         ],
       },
       { id: 'keywordFilter', label: 'Keyword filter', kind: 'text', flag: '--keyword-filter', defaultValue: '' },
@@ -562,6 +563,7 @@ const WORKFLOWS = {
           { value: '', label: 'All sources', args: [] },
           { value: 'homepage', label: 'Homepage', args: ['--source-filter', 'homepage'] },
           { value: 'search', label: 'Search', args: ['--source-filter', 'search'] },
+          { value: 'goofish', label: 'Goofish (闲鱼)', args: ['--source-filter', 'goofish'] },
         ],
       },
       { id: 'keywordFilter', label: 'Keyword filter', kind: 'text', flag: '--keyword-filter', defaultValue: '' },
@@ -5645,11 +5647,15 @@ function formatPathLink(filePath) {
 }
 
 function isPriceLike(value) {
+  // a price as cards show it: CA$150, $1,200, ¥6.50, ￥88, €20, a range, a sale price next
+  // to the old one, or free. Goofish card text starts with its price (¥…), Facebook's with CA$/$.
   const text = String(value || '').trim();
-  return /^(?:CA\$|\$)\s*[\d,]+(?:\.\d{2})?$/.test(text)
-    || /^(?:CA\$|\$)?\s*[\d,]+\s*(?:-|to|–|—)\s*(?:CA\$|\$)?\s*[\d,]+$/i.test(text)
-    || /^(?:CA\$|\$)\s*[\d,]+(?:CA\$|\$)\s*[\d,]+$/i.test(text)
-    || /^free$/i.test(text);
+  const money = String.raw`(?:CA\$|US\$|CN¥|RMB\s?|\$|¥|￥|€|£)`;
+  const amount = String.raw`[\d,]+(?:\.\d+)?`;
+  return new RegExp(`^${money}\\s*${amount}$`, 'i').test(text)
+    || new RegExp(`^${money}?\\s*${amount}\\s*(?:-|to|–|—|~)\\s*${money}?\\s*${amount}$`, 'i').test(text)
+    || new RegExp(`^${money}\\s*${amount}\\s*${money}\\s*${amount}$`, 'i').test(text)
+    || /^(?:free|免费|免費)$/i.test(text);
 }
 
 function isFreshnessLike(value) {
@@ -5853,7 +5859,7 @@ function createServer(options) {
       return;
     }
 
-    if (/^\/api\/live-(browsers|recordings|sessions)(\/|$)/.test(requestUrl.pathname)
+    if (/^\/api\/live-(browsers|recordings|sessions|collected)(\/|$)/.test(requestUrl.pathname)
       && await liveView.handle(request, response, requestUrl, access, { writeJson, writeAuthError })) {
       return;
     }

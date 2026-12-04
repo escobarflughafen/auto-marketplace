@@ -442,3 +442,36 @@ test('getWorkerAuditEventStats merges live listing and workflow stats', async ()
     count: 4,
   });
 });
+
+test('lists a collect run\'s listings and recent runs from PostgreSQL', async () => {
+  const pool = createFakePool((sql) => {
+    if (/GROUP BY e\.workflow_run_id, e\.listing_id/.test(sql)) {
+      return [{ listing_id: 'goofish:1', event_count: '2', event_types: 'detail_capture_succeeded,listing_observed', origin: 'goofish_home_feed' }];
+    }
+    if (/GROUP BY workflow_run_id/.test(sql)) {
+      return [{ run_id: 'live-b-20261204T000000Z', listings: '3', events: '4' }];
+    }
+    return [];
+  });
+  const store = createMarketplaceWorkerEventsPostgresStore({ pool });
+  const listed = await store.listRunListings('live-b-20261204T000000Z');
+  assert.deepEqual(listed[0].event_types, ['detail_capture_succeeded', 'listing_observed']);
+  assert.equal(listed[0].event_count, 2);
+  assert.deepEqual(pool.calls[0].params, ['live-b-20261204T000000Z', 300]);
+  assert.deepEqual(await store.listRunListings(''), [], 'no run, no query');
+
+  const runs = await store.listListingEventRuns({ prefix: 'live-b_', limit: 5 });
+  assert.deepEqual(runs, [{ run_id: 'live-b-20261204T000000Z', listings: 3, events: 4 }]);
+  assert.deepEqual(pool.calls.at(-1).params, ['live-b\\_%', 5], 'the prefix is matched literally');
+});
+
+test('lists a collect run\'s events from PostgreSQL, newest first', async () => {
+  const pool = createFakePool((sql) => (/ORDER BY e\.event_at DESC, e\.event_id DESC/.test(sql)
+    ? [{ event_id: 'e2', event_type: 'listing_observed', rank: '3', origin: 'goofish_home_feed' }, { event_id: 'e1', event_type: 'detail_capture_succeeded', rank: null }]
+    : []));
+  const store = createMarketplaceWorkerEventsPostgresStore({ pool });
+  const events = await store.listRunEvents('live-b-20261204T000000Z', { limit: 50 });
+  assert.deepEqual(events.map((e) => [e.event_id, e.rank]), [['e2', 3], ['e1', null]]);
+  assert.deepEqual(pool.calls[0].params, ['live-b-20261204T000000Z', 50]);
+  assert.deepEqual(await store.listRunEvents(''), []);
+});

@@ -7,20 +7,74 @@
 // artifacts/recordings/<id>/
 //   summary.json      label, browser, start/end, pages visited, event counts, auth changes
 //   events.jsonl      one line per event: navigate, page, mouse, key, text, wheel, auth_state…
-//   pages/NNN.jpg     screenshot of each page visited
+//   pages/NNN.jpg     screenshot of what was on screen at each snapshot
+//   pages/NNN-full.jpg  the whole page, top to bottom (capped at FULL_PAGE_MAX_HEIGHT)
 //   pages/NNN.html    the page's HTML with <script> bodies removed (Facebook keeps session
 //                     tokens in them)
 //   pages/NNN.json    url, title, page type, text, links, listing cards, forms
+//   api/NNNN-<api>.json  data responses the page loaded (Goofish mtop APIs), see API_CAPTURE
+//
+// The recorder follows the person: input sent to another tab moves the recording there,
+// and a tab opened from the recorded one (a link with target=_blank) is followed as soon
+// as it opens. Closing the recorded tab goes back to the tab it came from.
 //
 // Privacy: text typed into password, email/phone/username and one-time-code fields is
 // never stored, only "[redacted: …]" and its length. Cookies are never stored here (see the
-// session saver for that, which writes to secrets/).
+// session saver for that, which writes to secrets/). API responses are kept only for the
+// APIs in API_CAPTURE; responses that describe the signed-in viewer are skipped, and every
+// buyer*/b2cBuyer* field (the viewer's account) is removed from the rest.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
 const SAFE_RECORDING_ID = /^rec-\d{8}-\d{6}-[a-f0-9]{6}$/;
+const FULL_PAGE_MAX_HEIGHT = 16000;
+const API_BODY_MAX_BYTES = 2 * 1024 * 1024;
+
+// Data APIs worth keeping, by URL. Facebook GraphQL is deliberately not here: its
+// responses are full of the signed-in account's own data.
+const API_CAPTURE = Object.freeze([
+  {
+    site: 'goofish',
+    match: /^https:\/\/[\w.-]*(goofish|taobao)\.com\/h5\/(mtop\.[\w.]+)\//i,
+    name: (m) => m[2].toLowerCase(),
+    // about the viewer, not the page: who is signed in, unread messages, own nav menu
+    skip: /loginuser|user\.page\.nav|redpoint|idlemessage/i,
+  },
+]);
+
+function apiCaptureFor(url) {
+  for (const rule of API_CAPTURE) {
+    const m = String(url || '').match(rule.match);
+    if (!m) continue;
+    const name = rule.name(m);
+    return rule.skip.test(name) ? { skip: true, name } : { site: rule.site, name };
+  }
+  return null;
+}
+
+// Removes the viewer's account: buyerDO, b2cBuyerDO and every buyer* key, at any depth.
+function stripViewerData(value) {
+  if (Array.isArray(value)) return value.map(stripViewerData);
+  if (!value || typeof value !== 'object') return value;
+  const out = {};
+  for (const [key, child] of Object.entries(value)) {
+    if (/^(b2c)?buyer/i.test(key)) continue;
+    out[key] = stripViewerData(child);
+  }
+  return out;
+}
+
+// mtop answers JSON or JSONP (mtopjsonp1({...})).
+function parseApiBody(text) {
+  const raw = String(text || '').trim();
+  try { return JSON.parse(raw); } catch {}
+  const first = raw.indexOf('{');
+  const last = raw.lastIndexOf('}');
+  if (first < 0 || last <= first) return null;
+  try { return JSON.parse(raw.slice(first, last + 1)); } catch { return null; }
+}
 
 // Element under a point, climbing to the nearest thing a person would call a control.
 const ELEMENT_AT = `(x, y) => {
@@ -142,6 +196,7 @@ function createRecorder({ rootDir, CdpConnection, classify, log = () => {} }) {
       recording: !rec.endedAt,
       pages: rec.pages,
       events: rec.events,
+      apiResponses: rec.apiCount || 0,
       counts: rec.counts,
       authChanges: rec.authChanges,
     };
@@ -157,17 +212,25 @@ function createRecorder({ rootDir, CdpConnection, classify, log = () => {} }) {
 
   async function snapshot(rec, reason) {
     if (rec.endedAt) return;
+    const cdp = rec.cdp;
     const n = String(rec.pages.length + 1).padStart(3, '0');
     try {
-      const facts = (await rec.cdp.send('Runtime.evaluate', { expression: PAGE_FACTS, returnByValue: true })).result.value;
-      const shot = await rec.cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 60 }).catch(() => null);
+      const facts = (await cdp.send('Runtime.evaluate', { expression: PAGE_FACTS, returnByValue: true })).result.value;
       const pagesDir = path.join(rec.dir, 'pages');
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 60 }).catch(() => null);
       if (shot?.data) fs.writeFileSync(path.join(pagesDir, `${n}.jpg`), Buffer.from(shot.data, 'base64'), { mode: 0o600 });
+      const full = await fullPageScreenshot(cdp);
+      if (full) fs.writeFileSync(path.join(pagesDir, `${n}-full.jpg`), full.buffer, { mode: 0o600 });
       fs.writeFileSync(path.join(pagesDir, `${n}.html`), stripScripts(facts.html), { mode: 0o600 });
       const kind = classify(facts.url);
       const { html, ...rest } = facts;
-      fs.writeFileSync(path.join(pagesDir, `${n}.json`), JSON.stringify({ n, reason, kind, ...rest }, null, 2), { mode: 0o600 });
-      const page = { n, at: new Date().toISOString(), url: facts.url, title: facts.title, kind: kind.type, query: kind.query || '', listingCards: facts.listingCards, loginForm: facts.hasPasswordField };
+      const apis = rec.apiSinceSnapshot.splice(0);
+      fs.writeFileSync(path.join(pagesDir, `${n}.json`), JSON.stringify({ n, reason, kind, tab: rec.targetId, apis, fullPage: full ? { height: full.height, cut: full.cut } : null, ...rest }, null, 2), { mode: 0o600 });
+      const page = {
+        n, at: new Date().toISOString(), url: facts.url, title: facts.title, kind: kind.type, query: kind.query || '',
+        listingCards: facts.listingCards, loginForm: facts.hasPasswordField, tab: rec.targetId,
+        fullPage: Boolean(full), apis: apis.map((a) => a.file),
+      };
       rec.pages.push(page);
       write(rec, { type: 'page', reason, ...page });
       const auth = await authState(rec);
@@ -184,9 +247,133 @@ function createRecorder({ rootDir, CdpConnection, classify, log = () => {} }) {
     }
   }
 
+  // The whole page as one picture. Pages taller than FULL_PAGE_MAX_HEIGHT are cut there.
+  async function fullPageScreenshot(cdp) {
+    try {
+      const metrics = await cdp.send('Page.getLayoutMetrics');
+      const size = metrics.cssContentSize || metrics.contentSize;
+      const view = metrics.cssLayoutViewport || metrics.layoutViewport;
+      const width = Math.ceil(Math.max(size?.width || 0, view?.clientWidth || 0));
+      const pageHeight = Math.ceil(size?.height || 0);
+      if (!width || !pageHeight) return null;
+      const height = Math.min(pageHeight, FULL_PAGE_MAX_HEIGHT);
+      const shot = await cdp.send('Page.captureScreenshot', {
+        format: 'jpeg', quality: 55, captureBeyondViewport: true,
+        clip: { x: 0, y: 0, width, height, scale: 1 },
+      });
+      return shot?.data ? { buffer: Buffer.from(shot.data, 'base64'), height: pageHeight, cut: pageHeight > height } : null;
+    } catch { return null; }
+  }
+
   function scheduleSnapshot(rec, reason, delayMs = 2000) {
     clearTimeout(rec.snapTimer);              // pages settle (and SPAs re-render) before we look
     rec.snapTimer = setTimeout(() => snapshot(rec, reason), delayMs);
+  }
+
+  // Keeps the data responses (API_CAPTURE) the recorded tab loads.
+  function watchApis(rec, cdp) {
+    const pending = new Map();   // requestId -> { name, site, url, status }
+    cdp.on('Network.responseReceived', ({ requestId, response, type }) => {
+      if (cdp !== rec.cdp || !['XHR', 'Fetch', 'Script', 'Other'].includes(type)) return;
+      const rule = apiCaptureFor(response.url);
+      if (!rule) return;
+      if (rule.skip) { rec.counts.api_skipped = (rec.counts.api_skipped || 0) + 1; return; }
+      pending.set(requestId, { ...rule, url: response.url.split('?')[0], status: response.status });
+    });
+    cdp.on('Network.loadingFailed', ({ requestId }) => pending.delete(requestId));
+    cdp.on('Network.loadingFinished', async ({ requestId, encodedDataLength }) => {
+      const info = pending.get(requestId);
+      if (!info) return;
+      pending.delete(requestId);
+      if (cdp !== rec.cdp || rec.endedAt) return;
+      try {
+        const body = await cdp.send('Network.getResponseBody', { requestId });
+        const text = body.base64Encoded ? Buffer.from(body.body, 'base64').toString('utf8') : body.body;
+        if (text.length > API_BODY_MAX_BYTES) { write(rec, { type: 'api', api: info.name, status: info.status, skipped: 'too large', bytes: text.length }); return; }
+        const json = parseApiBody(text);
+        const kept = json ? stripViewerData(json) : { unparsed: text.slice(0, 2000) };
+        rec.apiCount += 1;
+        const file = `api/${String(rec.apiCount).padStart(4, '0')}-${info.name.replace(/[^\w.-]/g, '_').slice(0, 80)}.json`;
+        fs.writeFileSync(path.join(rec.dir, file), JSON.stringify({ api: info.name, url: info.url, status: info.status, tab: rec.targetId, at: new Date().toISOString(), body: kept }, null, 2), { mode: 0o600 });
+        const ret = Array.isArray(json?.ret) ? String(json.ret[0] || '') : '';
+        rec.apiSinceSnapshot.push({ file, api: info.name, ret });
+        write(rec, { type: 'api', api: info.name, site: info.site, status: info.status, ret, bytes: encodedDataLength || text.length, file });
+      } catch (error) {
+        write(rec, { type: 'api', api: info.name, recordError: error.message });
+      }
+    });
+  }
+
+  // Points the recording at one tab: navigation, API responses and snapshots come from it.
+  async function attachTab(rec, targetId, wsUrl) {
+    const cdp = await new CdpConnection(wsUrl).open();
+    const previous = rec.cdp;
+    rec.cdp = cdp;
+    rec.targetId = targetId;
+    rec.wsUrl = wsUrl;
+    if (previous) previous.close();
+    await cdp.send('Page.enable');
+    await cdp.send('Network.enable', { maxResourceBufferSize: API_BODY_MAX_BYTES, maxTotalBufferSize: API_BODY_MAX_BYTES * 8 }).catch(() => {});
+    cdp.on('Page.frameNavigated', ({ frame }) => {
+      if (cdp !== rec.cdp || frame.parentId) return;            // main frame of the recorded tab only
+      write(rec, { type: 'navigate', url: frame.url, how: 'load' });
+      scheduleSnapshot(rec, 'navigated');
+    });
+    cdp.on('Page.navigatedWithinDocument', ({ url }) => {   // Facebook moves between pages without loads
+      if (cdp !== rec.cdp) return;
+      write(rec, { type: 'navigate', url, how: 'in_page' });
+      scheduleSnapshot(rec, 'navigated_in_page');
+    });
+    watchApis(rec, cdp);
+    cdp.on('close', () => { if (cdp === rec.cdp && !rec.endedAt) tabClosed(rec); });
+  }
+
+  async function switchTab(rec, target, reason) {
+    if (!target || target.targetId === rec.targetId || rec.endedAt) return;
+    const from = rec.targetId;
+    rec.tabTrail.push({ targetId: from, wsUrl: rec.wsUrl });
+    await attachTab(rec, target.targetId, target.wsUrl);
+    write(rec, { type: 'tab_switched', reason, from, to: target.targetId, url: target.url || '' });
+    scheduleSnapshot(rec, `tab_${reason}`, reason === 'opened' ? 3000 : 1500);
+  }
+
+  // The recorded tab went away: go back to the tab it came from, if that is still open.
+  async function tabClosed(rec) {
+    const closed = rec.targetId;
+    while (rec.tabTrail.length) {
+      const back = rec.tabTrail.pop();
+      try {
+        await attachTab(rec, back.targetId, back.wsUrl);
+        write(rec, { type: 'tab_switched', reason: 'closed', from: closed, to: back.targetId });
+        scheduleSnapshot(rec, 'tab_closed', 1000);
+        return;
+      } catch { /* that one is gone too */ }
+    }
+    stop(rec.browserId, 'browser_closed');
+  }
+
+  // Browser-level events: a tab opened from the recorded tab is followed when it opens.
+  async function watchNewTabs(rec, browser) {
+    if (!browser.port) return;
+    try {
+      const version = await (await fetch(`http://127.0.0.1:${browser.port}/json/version`)).json();
+      const cdp = await new CdpConnection(version.webSocketDebuggerUrl).open();
+      rec.browserCdp = cdp;
+      const existing = new Set();   // tabs already open when watching starts are never "opened"
+      let ready = false;
+      cdp.on('Target.targetCreated', ({ targetInfo }) => {
+        if (!ready) { existing.add(targetInfo.targetId); return; }
+        if (rec.endedAt || targetInfo.type !== 'page' || existing.has(targetInfo.targetId)) return;
+        if (!targetInfo.openerId || targetInfo.openerId !== rec.targetId) return;
+        const wsUrl = `ws://127.0.0.1:${browser.port}/devtools/page/${targetInfo.targetId}`;
+        switchTab(rec, { targetId: targetInfo.targetId, wsUrl, url: targetInfo.url }, 'opened')
+          .catch((error) => write(rec, { type: 'tab_switch_failed', to: targetInfo.targetId, error: error.message }));
+      });
+      await cdp.send('Target.setDiscoverTargets', { discover: true });   // reports open tabs first
+      ready = true;
+    } catch (error) {
+      write(rec, { type: 'tab_watch_failed', error: error.message });
+    }
   }
 
   async function start(browser, page, label = '') {
@@ -194,24 +381,16 @@ function createRecorder({ rootDir, CdpConnection, classify, log = () => {} }) {
     const id = newId();
     const dir = path.join(baseDir, id);
     fs.mkdirSync(path.join(dir, 'pages'), { recursive: true, mode: 0o700 });
-    const cdp = await new CdpConnection(page.webSocketDebuggerUrl).open();
+    fs.mkdirSync(path.join(dir, 'api'), { recursive: true, mode: 0o700 });
     const rec = {
-      id, dir, cdp, label: String(label || '').slice(0, 120), browserId: browser.id, targetId: page.targetId,
+      id, dir, cdp: null, browserCdp: null, label: String(label || '').slice(0, 120), browserId: browser.id, targetId: '', wsUrl: '',
+      tabTrail: [], apiCount: 0, apiSinceSnapshot: [],
       startedAt: Date.now(), endedAt: null, pages: [], events: 0, counts: {}, authChanges: [], lastAuth: undefined,
     };
+    await attachTab(rec, page.targetId, page.webSocketDebuggerUrl);
     active.set(browser.id, rec);
-    await cdp.send('Page.enable');
-    cdp.on('Page.frameNavigated', ({ frame }) => {
-      if (frame.parentId) return;            // main frame only
-      write(rec, { type: 'navigate', url: frame.url, how: 'load' });
-      scheduleSnapshot(rec, 'navigated');
-    });
-    cdp.on('Page.navigatedWithinDocument', ({ url }) => {   // Facebook moves between pages without loads
-      write(rec, { type: 'navigate', url, how: 'in_page' });
-      scheduleSnapshot(rec, 'navigated_in_page');
-    });
-    cdp.on('close', () => { if (!rec.endedAt) stop(browser.id, 'browser_closed'); });
-    write(rec, { type: 'recording_started', label: rec.label, browser: browser.id, browserVersion: browser.browser });
+    write(rec, { type: 'recording_started', label: rec.label, browser: browser.id, browserVersion: browser.browser, tab: page.targetId });
+    await watchNewTabs(rec, browser);
     saveSummary(rec);
     await snapshot(rec, 'start');
     log(`live_view_recording_started id=${id} browser=${browser.id}`);
@@ -225,15 +404,21 @@ function createRecorder({ rootDir, CdpConnection, classify, log = () => {} }) {
     write(rec, { type: 'recording_stopped', reason });
     rec.endedAt = Date.now();
     active.delete(browserId);
-    rec.cdp.close();
-    log(`live_view_recording_stopped id=${rec.id} pages=${rec.pages.length} events=${rec.events} reason=${reason}`);
+    if (rec.cdp) rec.cdp.close();
+    if (rec.browserCdp) rec.browserCdp.close();
+    log(`live_view_recording_stopped id=${rec.id} pages=${rec.pages.length} events=${rec.events} apis=${rec.apiCount} reason=${reason}`);
     return saveSummary(rec);
   }
 
-  // Called by the input handler before the action is sent to the browser.
-  async function beforeInput(browserId, action, point) {
+  // Called by the input handler before the action is sent to the browser. `page` is the
+  // tab the input goes to; when it is not the recorded tab, the recording moves there first.
+  async function beforeInput(browserId, action, point, page = null) {
     const rec = active.get(browserId);
     if (!rec) return;
+    if (page && page.targetId && page.targetId !== rec.targetId) {
+      await switchTab(rec, { targetId: page.targetId, wsUrl: page.webSocketDebuggerUrl, url: page.url }, 'input')
+        .catch((error) => write(rec, { type: 'tab_switch_failed', to: page.targetId, error: error.message }));
+    }
     const type = action.type;
     if (type === 'mouse' && action.phase === 'move' && !action.pressed) return;   // hover is too noisy to keep
     const base = { type: type === 'mouse' ? `mouse_${action.phase}` : type, modifiers: action.modifiers || 0 };
@@ -280,7 +465,7 @@ function createRecorder({ rootDir, CdpConnection, classify, log = () => {} }) {
 
   // file inside a recording, e.g. pages/003.jpg; null for anything else
   function filePath(id, name) {
-    if (!SAFE_RECORDING_ID.test(id) || !/^pages\/\d{3}\.(jpg|html|json)$|^events\.jsonl$|^summary\.json$/.test(name)) return null;
+    if (!SAFE_RECORDING_ID.test(id) || !/^pages\/\d{3}(-full)?\.jpg$|^pages\/\d{3}\.(html|json)$|^api\/\d{4}-[\w.-]+\.json$|^events\.jsonl$|^summary\.json$/.test(name)) return null;
     return path.join(baseDir, id, name);
   }
 
@@ -294,4 +479,4 @@ function createRecorder({ rootDir, CdpConnection, classify, log = () => {} }) {
   return { start, stop, stopAll, beforeInput, list, read, filePath, status, snapshot: (browserId) => { const r = active.get(browserId); return r ? snapshot(r, 'manual') : null; } };
 }
 
-module.exports = { createRecorder, redactionReason, sensitiveField, stripScripts };
+module.exports = { API_CAPTURE, apiCaptureFor, createRecorder, parseApiBody, redactionReason, sensitiveField, stripScripts, stripViewerData };

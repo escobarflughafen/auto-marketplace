@@ -95,7 +95,7 @@ const SOURCES = {
     fields: [
       { name: 'id', label: 'Listing ID', type: 'text', column: 'listing_id', aliases: ['listing_id'], indexed: true, operators: COMMON_TEXT_OPERATORS },
       { name: 'status', label: 'Status', type: 'enum', column: 'detail_status', aliases: ['detail_status', 'outcome'], indexed: true, values: ['pending', 'processing', 'done', 'error', 'sold', 'pending_sale'], operators: COMMON_ENUM_OPERATORS },
-      { name: 'source', label: 'Source', type: 'enum', column: 'source', indexed: true, values: ['homepage', 'search', 'manual', 'ebay'], operators: COMMON_ENUM_OPERATORS },
+      { name: 'source', label: 'Source', type: 'enum', column: 'source', indexed: true, values: ['homepage', 'search', 'manual', 'ebay', 'goofish'], operators: COMMON_ENUM_OPERATORS },
       { name: 'keyword', label: 'Source keyword', type: 'text', column: 'source_keyword', aliases: ['source_keyword'], indexed: true, operators: COMMON_TEXT_OPERATORS },
       { name: 'title', label: 'Title', type: 'text', columns: ['card_title', 'detail_title'], aliases: ['card_title', 'detail_title'], operators: COMMON_TEXT_OPERATORS },
       { name: 'text', label: 'Card/detail text', type: 'text', columns: ['card_text', 'detail_json'], aliases: ['card_text', 'detail_text', 'description'], operators: COMMON_TEXT_OPERATORS },
@@ -108,6 +108,8 @@ const SOURCES = {
       { name: 'last_seen_at', label: 'Last seen', type: 'date', column: 'last_seen_at', aliases: ['seen', 'recent'], indexed: true, operators: COMMON_DATE_OPERATORS },
       { name: 'first_seen_at', label: 'First seen', type: 'date', column: 'first_seen_at', aliases: ['first_seen'], indexed: true, operators: COMMON_DATE_OPERATORS },
       { name: 'completed_at', label: 'Completed', type: 'date', column: 'detail_completed_at', aliases: ['completed', 'detail_completed_at'], operators: COMMON_DATE_OPERATORS },
+      // listings with an event in that collect run (a worker run or a Live browser session)
+      { name: 'collected_in', label: 'Collected in run', type: 'text', eventRun: true, aliases: ['run', 'workflow_run_id'], operators: ['==', '!=', 'in', '!in'] },
     ],
   },
   events: {

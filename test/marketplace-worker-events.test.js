@@ -31,11 +31,12 @@ function createTempDbPath() {
 }
 
 test('worker model exposes primary worker types with explicit strategies', () => {
-  assert.deepEqual(Object.values(WORKER_TYPES).sort(), ['backlog_indexer', 'collector', 'profile_onboarder', 'resolver']);
+  assert.deepEqual(Object.values(WORKER_TYPES).sort(), ['backlog_indexer', 'collector', 'operator', 'profile_onboarder', 'resolver']);
   assert.deepEqual(WORKER_STRATEGIES.collector, ['feed', 'search', 'explorer', 'goofish_search']);
   assert.deepEqual(WORKER_STRATEGIES.resolver, ['queue', 'selected', 'filtered']);
   assert.deepEqual(WORKER_STRATEGIES.backlog_indexer, ['resolved_metadata']);
   assert.deepEqual(WORKER_STRATEGIES.profile_onboarder, ['guided_login']);
+  assert.deepEqual(WORKER_STRATEGIES.operator, ['live_view']);
   assert.equal(normalizeWorkerStrategy('collector', 'SEARCH'), 'search');
   assert.equal(normalizeWorkerStrategy('collector', 'GOOFISH_SEARCH'), 'goofish_search');
   assert.equal(normalizeWorkerStrategy('backlog_indexer', 'RESOLVED_METADATA'), 'resolved_metadata');

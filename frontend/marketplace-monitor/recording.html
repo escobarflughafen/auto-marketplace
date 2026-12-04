@@ -28,6 +28,7 @@
     .rec-page img { display: block; width: 100%; aspect-ratio: 6 / 5; object-fit: cover; object-position: top; background: #000; }
     .rec-page div { padding: 6px 8px; display: grid; gap: 3px; }
     .rec-page .url { font-family: var(--mono); color: var(--muted); word-break: break-all; }
+    .rec-page .apis { font-family: var(--mono); color: var(--muted); word-break: break-all; }
     .rec-page a { color: var(--accent); margin-right: 8px; }
     .rec-events { width: 100%; border-collapse: collapse; font: 12px/1.35 var(--mono); background: var(--panel); }
     .rec-events th, .rec-events td { text-align: left; vertical-align: top; padding: 6px 8px; border-top: 1px solid var(--line-soft); }
@@ -64,9 +65,9 @@
         <div class="rec-filter" id="filter"></div>
         <table class="rec-events"><thead><tr><th>Time</th><th>Event</th><th>Details</th></tr></thead><tbody id="events"></tbody></table>
       </div>
-      <p class="tips workspace-row">Files: <a id="eventsFile" href="#">events.jsonl</a> (one JSON event per line) · <a id="summaryFile" href="#">summary.json</a>. Saved HTML has its scripts removed and opens without running anything.</p>
+      <p class="tips workspace-row">Files: <a id="eventsFile" href="#">events.jsonl</a> (one JSON event per line) · <a id="summaryFile" href="#">summary.json</a>. Saved HTML has its scripts removed and opens without running anything. “whole page” is the full-length screenshot; API responses are the data the page loaded, with the signed-in account's own fields removed.</p>
     </section>
   </div>
-  <script src="/app/recording.js?v=live-browser-20261203"></script>
+  <script src="/app/recording.js?v=recording-20261204"></script>
 </body>
 </html>

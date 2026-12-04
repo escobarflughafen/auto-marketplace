@@ -530,6 +530,108 @@ function createMarketplaceWorkerEventsPostgresStore(options = {}) {
       return rows.map(normalizeListingEventRow);
     },
 
+    // Listings touched by one collect run, one row per listing (see listRunListings in
+    // marketplace-homepage-db.js for the SQLite version).
+    async listRunListings(runId, options = {}) {
+      const id = String(runId || '').trim();
+      if (!id) return [];
+      const limit = Math.max(1, Math.min(Number.parseInt(options.limit, 10) || 300, 1000));   // as the SQLite version
+      const rows = await queryRows(pool, `
+        SELECT
+          e.listing_id,
+          MIN(e.event_at) AS first_event_at,
+          MAX(e.event_at) AS last_event_at,
+          COUNT(*)::INT AS event_count,
+          string_agg(DISTINCT e.event_type, ',') AS event_types,
+          (
+            SELECT x.event_type FROM listing_events x
+            WHERE x.workflow_run_id = e.workflow_run_id AND x.listing_id = e.listing_id
+            ORDER BY x.event_at DESC LIMIT 1
+          ) AS last_event_type,
+          (
+            SELECT COALESCE(NULLIF(x.content_json::text, ''), '{}')::jsonb ->> 'origin' FROM listing_events x
+            WHERE x.workflow_run_id = e.workflow_run_id AND x.listing_id = e.listing_id
+              AND COALESCE(COALESCE(NULLIF(x.content_json::text, ''), '{}')::jsonb ->> 'origin', '') != ''
+            ORDER BY x.event_at DESC LIMIT 1
+          ) AS origin,
+          MAX(h.href) AS href,
+          MAX(h.source) AS source,
+          MAX(h.source_keyword) AS source_keyword,
+          MAX(h.card_title) AS card_title,
+          MAX(h.card_text) AS card_text,
+          MAX(h.detail_title) AS detail_title,
+          MAX(h.detail_price) AS detail_price,
+          MAX(h.detail_location) AS detail_location,
+          MAX(h.detail_seller_name) AS detail_seller_name,
+          MAX(h.detail_status) AS detail_status
+        FROM listing_events e
+        LEFT JOIN homepage_listings h ON h.listing_id = e.listing_id
+        WHERE e.workflow_run_id = $1
+        GROUP BY e.workflow_run_id, e.listing_id
+        ORDER BY last_event_at DESC
+        LIMIT $2
+      `, [id, limit]);
+      return rows.map((row) => ({
+        ...row,
+        event_count: Number(row.event_count) || 0,
+        event_types: String(row.event_types || '').split(',').filter(Boolean),
+      }));
+    },
+
+    // One collect run's events, newest first (see listRunEvents in marketplace-homepage-db.js).
+    async listRunEvents(runId, options = {}) {
+      const id = String(runId || '').trim();
+      if (!id) return [];
+      const limit = Math.max(1, Math.min(Number.parseInt(options.limit, 10) || 300, 1000));
+      const rows = await queryRows(pool, `
+        SELECT
+          e.event_id,
+          e.event_at,
+          e.event_type,
+          e.status,
+          e.error,
+          e.listing_id,
+          e.source_url,
+          c.content ->> 'origin' AS origin,
+          c.content ->> 'rank' AS rank,
+          COALESCE(c.content ->> 'pageUrl', c.content -> 'capture' ->> 'pageUrl') AS page_url,
+          h.href,
+          h.source,
+          h.card_title,
+          h.card_text,
+          h.detail_title,
+          h.detail_price,
+          h.detail_status
+        FROM listing_events e
+        CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(e.content_json::text, ''), '{}')::jsonb AS content) c
+        LEFT JOIN homepage_listings h ON h.listing_id = e.listing_id
+        WHERE e.workflow_run_id = $1
+        ORDER BY e.event_at DESC, e.event_id DESC
+        LIMIT $2
+      `, [id, limit]);
+      return rows.map((row) => ({ ...row, rank: row.rank === null || row.rank === undefined ? null : Number(row.rank) }));
+    },
+
+    // Recent collect runs whose id starts with options.prefix.
+    async listListingEventRuns(options = {}) {
+      const limit = boundedLimit(options.limit, 20);
+      const prefix = String(options.prefix || '').replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+      const rows = await queryRows(pool, `
+        SELECT
+          workflow_run_id AS run_id,
+          MIN(event_at) AS started_at,
+          MAX(event_at) AS last_event_at,
+          COUNT(DISTINCT listing_id)::INT AS listings,
+          COUNT(*)::INT AS events
+        FROM listing_events
+        WHERE workflow_run_id LIKE $1 ESCAPE '\\'
+        GROUP BY workflow_run_id
+        ORDER BY last_event_at DESC
+        LIMIT $2
+      `, [`${prefix}%`, limit]);
+      return rows.map((row) => ({ ...row, listings: Number(row.listings) || 0, events: Number(row.events) || 0 }));
+    },
+
     async listWorkerAuditEvents(workerId, options = {}) {
       const limit = boundedLimit(options.limit, 50);
       const category = normalizeKeyword(options.category || 'all').toLowerCase();

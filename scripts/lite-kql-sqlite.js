@@ -107,6 +107,16 @@ function compileCondition(node) {
   const field = node.fieldMeta;
   const operator = node.operator;
   const expression = sqlExpressionForField(field);
+  if (field.eventRun) {
+    const values = (operator === 'in' || operator === '!in' ? node.values : node.values.slice(0, 1))
+      .map((item) => valueForField(field, item)).filter(Boolean);
+    if (!values.length) return null;
+    const negate = operator === '!=' || operator === '!in';
+    return {
+      sql: `listing_id ${negate ? 'NOT ' : ''}IN (SELECT run_events.listing_id FROM listing_events run_events WHERE run_events.workflow_run_id IN (${values.map(() => '?').join(', ')}))`,
+      params: values,
+    };
+  }
   if (operator === 'in' || operator === '!in') {
     const values = node.values.map((item) => valueForField(field, item)).filter((item) => item !== null && item !== '');
     if (!values.length) return null;

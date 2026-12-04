@@ -1169,6 +1169,19 @@ export function createListingsViewer(config = {}) {
       if (isInteractiveTableTarget(event.target)) return;
       renderSnapshotPanel(row.getData() || null);
     });
+    // ?open=<listing id> (links from the Live browser page): show that listing's details
+    // once it is among the loaded rows, then forget the parameter.
+    state.table.on('dataProcessed', () => {
+      const params = new URLSearchParams(window.location.search);
+      const openId = params.get('open');
+      if (!openId) return;
+      const row = state.table.getRows().find((candidate) => candidate.getData()?.listing_id === openId);
+      if (!row) return;
+      renderSnapshotPanel(row.getData());
+      const next = new URL(window.location.href);
+      next.searchParams.delete('open');
+      window.history.replaceState(null, '', `${next.pathname}${next.search}${next.hash}`);
+    });
     state.table._marketplaceViewer = {
       showSnapshot: renderSnapshotPanel,
       resolveListing: resolveListing,

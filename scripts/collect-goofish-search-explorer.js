@@ -30,7 +30,12 @@ const {
   startWorkerScreenshotMonitor,
 } = require('./marketplace-worker-screenshots');
 
-const GOOFISH_SOURCE = 'goofish';
+const {
+  GOOFISH_SOURCE,
+  classifyGoofishAccessStatus,
+  decodeMtopJson,
+  detectGoofishChallengeUrl,
+} = require('./marketplace-site-goofish');
 const DEFAULT_SEARCH_URL = 'https://www.goofish.com/search';
 const GOOFISH_HOME_URL = 'https://www.goofish.com/';
 const GOOFISH_SEARCH_INPUT_SELECTOR = [
@@ -380,36 +385,6 @@ function buildGoofishSearchUrl(query, options = {}) {
   return url.toString();
 }
 
-function detectGoofishChallengeUrl(value) {
-  return /_____tmd_____|baxia|mini_login|qrcode|captcha|nocaptcha|passport\.goofish\.com/i.test(String(value || ''));
-}
-
-function classifyGoofishAccessStatus(input = {}) {
-  const text = cleanText(input.text || input.textSample || '');
-  const title = String(input.title || '');
-  const url = String(input.url || '');
-  const combined = `${url} ${title} ${text}`;
-  const hasItemLink = Boolean(input.hasItemLink);
-  const hasLoginInput = Boolean(input.hasLoginInput)
-    || /立即登录|手机扫码|短信登录|登录后可以更懂你/.test(text);
-  const isAccessBlocked = /非法访问|正常浏览器访问闲鱼|为了保障您的体验，请使用正常浏览器访问闲鱼/i.test(combined);
-  const isLoadingOnly = /加载中/.test(text) && !hasItemLink;
-  const isErrorPage = /error page|哎哟喂|被挤爆啦|网络繁忙|请稍后重试/i.test(combined);
-  const isChallenge = isAccessBlocked
-    || /captcha|verify.*human|security check|baxia|_____tmd_____|nocaptcha|滑块|安全验证|请完成验证/i.test(combined);
-  return {
-    url,
-    title,
-    hasLoginInput,
-    hasItemLink,
-    isLoadingOnly,
-    isErrorPage,
-    isChallenge,
-    isAccessBlocked,
-    textSample: text.slice(0, 240),
-  };
-}
-
 async function readGoofishAccessStatus(page) {
   const status = await page.evaluate(() => {
     const text = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
@@ -453,18 +428,6 @@ function shouldRetryGoofishSearchViaHomepage(accessStatus, pageNumber) {
     && !accessStatus.isChallenge
     && !accessStatus.browserCrashed
     && (accessStatus.isErrorPage || accessStatus.isLoadingOnly);
-}
-
-function decodeMtopJson(raw) {
-  const text = String(raw || '').trim();
-  const firstBrace = text.indexOf('{');
-  const lastBrace = text.lastIndexOf('}');
-  if (firstBrace < 0 || lastBrace <= firstBrace) return null;
-  try {
-    return JSON.parse(text.slice(firstBrace, lastBrace + 1));
-  } catch {
-    return null;
-  }
 }
 
 function collectGoofishTags(fishTags) {
@@ -1232,6 +1195,7 @@ module.exports = {
   extractGoofishApiItems,
   goofishItemIdFromUrl,
   goofishListingId,
+  goofishPriceText,
   normalizeGoofishApiCard,
   parseArgs,
   shouldRetryGoofishSearchViaHomepage,

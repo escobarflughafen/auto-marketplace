@@ -243,3 +243,21 @@ test('recordings and saved sessions are reachable, and only with the admin token
   assert.equal((await call(api, 'GET', '/api/live-recordings/%2E%2E%2F%2E%2E%2Fsecrets', { role: 'admin', canWrite: true })).status, 404);
   assert.equal((await call(api, 'GET', '/api/live-recordings/rec-20260101-000000-abcdef/file?name=../../secrets/sessions/x.json', { role: 'admin', canWrite: true })).status, 404, 'only files inside a recording');
 });
+
+test('a browser that misses one probe stays listed for a moment, then goes', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-view-grace-'));
+  const devtools = await fakeDevTools();
+  t.after(() => { devtools.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  fs.mkdirSync(path.join(root, 'profiles', 'busy'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'profiles', 'busy', 'DevToolsActivePort'), `${devtools.address().port}\n/devtools/browser/x`);
+  const api = createLiveViewApi({ rootDir: root }, { MARKETPLACE_LIVE_VIEW: '1' });
+  assert.deepEqual((await api.listBrowsers()).map((b) => b.id), ['busy']);
+  await new Promise((resolve) => devtools.close(resolve));            // the port stops answering
+  assert.deepEqual((await api.listBrowsers()).map((b) => b.id), ['busy'], 'one missed probe: still listed');
+  const realNow = Date.now;
+  Date.now = () => realNow() + 11000;
+  try {
+    assert.deepEqual(await api.listBrowsers(), [], 'still not answering after the grace period: gone');
+  } finally { Date.now = realNow; }
+  api.close();
+});

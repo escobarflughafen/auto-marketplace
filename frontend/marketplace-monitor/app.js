@@ -1,5 +1,5 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { createListingsViewer } from './listings-viewer.js?v=query-price-buckets-20260612';
+import { createListingsViewer } from './listings-viewer.js?v=live-open-20261204';
 import {
   listingDisplayTitle,
   listingHasFetchedDetail,
