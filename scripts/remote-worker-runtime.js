@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { browserProfileId } = require('./marketplace-task-profile');
-const { createMarketplaceBrowserTaskExecutor } = require('./goofish-task-executor');
+const { createMarketplaceTaskBrowser } = require('./marketplace-browser-jobs');
 const { DatabaseSync } = require('node:sqlite');
 const { listedAgoToUnixRange } = require('./marketplace-listed-time-normalizer');
 const { RemoteWorkerApiClient } = require('./remote-worker-api-client');
@@ -159,6 +159,14 @@ function parseArgs(argv) {
         break;
       case '--events-file':
         options.eventsFile = readArg(argv, index, arg);
+        index += 1;
+        break;
+      case '--persistent-goofish-profile':
+        options.persistentGoofishProfile = readArg(argv, index, arg);
+        index += 1;
+        break;
+      case '--persistent-facebook-profile':
+        options.persistentFacebookProfile = readArg(argv, index, arg);
         index += 1;
         break;
       case '--once':
@@ -338,6 +346,8 @@ function stripManagedCollectorArgs(args = []) {
     '--max-pending-artifact-bytes',
     '--heartbeat-interval-ms',
     '--poll-interval-ms',
+    '--persistent-goofish-profile',
+    '--persistent-facebook-profile',
   ]);
   const managedBooleanFlags = new Set(['--once', '--json']);
   const out = [];
@@ -467,15 +477,17 @@ function readCollectorRunEvents(dbPath, adapterRunId) {
 }
 
 const BLOCKED_WAIT_MAX_MS = 60 * 60_000;
+const DEFAULT_HOST_JOB_KINDS = ['collect_search_results', 'resolve_backlog_listing'];
 function blockedWaitMs(streak) {
   return Math.min(60_000 * 2 ** Math.max(0, streak - 1), BLOCKED_WAIT_MAX_MS);
 }
 
+function taskSite(task) {
+  return String(task?.strategy || '').startsWith('facebook') ? 'facebook' : 'goofish';
+}
+
 class RemoteWorkerRuntime {
   constructor(options = {}) {
-    if (options.persistentGoofishProfile && options.persistentFacebookProfile) {
-      throw new Error('Configure one marketplace profile per worker. Start separate workers for Goofish and Facebook.');
-    }
     this.options = {
       ...options,
       workerToken: loadWorkerToken(options),
@@ -487,26 +499,52 @@ class RemoteWorkerRuntime {
       workerToken: this.options.workerToken,
       timeoutMs: this.options.timeoutMs,
     });
-    this.goofishProfileId = options.persistentGoofishProfile
-      ? browserProfileId(options.persistentGoofishProfile)
-      : '';
-    this.facebookProfileId = options.persistentFacebookProfile
-      ? browserProfileId(options.persistentFacebookProfile)
-      : '';
     this.savedSession = getState(this.db, 'session', {}) || {};
     this.sessionId = this.savedSession.sessionId || '';
     this.shutdownRequested = false;
     this.shutdownSignal = new AbortController();
     this.drainRequested = getState(this.db, 'workerControl', {}).drained === true;
-    this.goofish = options.persistentGoofishProfile
-      ? createMarketplaceBrowserTaskExecutor({ profile: options.persistentGoofishProfile })
-      : null;
-    this.facebook = options.persistentFacebookProfile
-      ? createMarketplaceBrowserTaskExecutor({ profile: options.persistentFacebookProfile, site: 'facebook' })
-      : null;
+    this.browserHosts = new Map();
+    if (Array.isArray(options.browserHosts)) {
+      for (const spec of options.browserHosts) {
+        if (spec) this.addBrowserHost(spec);
+      }
+    }
+    if (options.persistentGoofishProfile) {
+      this.addBrowserHost({ profile: options.persistentGoofishProfile, site: 'goofish' });
+    }
+    if (options.persistentFacebookProfile) {
+      this.addBrowserHost({ profile: options.persistentFacebookProfile, site: 'facebook' });
+    }
   }
 
-  get browserExecutor() { return this.goofish || this.facebook; }
+  addBrowserHost({ profile = '', profileId = '', site = 'goofish', jobKinds = DEFAULT_HOST_JOB_KINDS, host = null }) {
+    const id = String(profileId || (profile ? browserProfileId(profile) : '')).trim();
+    if (!id) throw new Error('A browser host requires a profile path or profileId.');
+    if (this.browserHosts.has(id)) throw new Error(`Duplicate browser profile configured: ${id}`);
+    const kinds = Array.isArray(jobKinds) && jobKinds.length ? [...jobKinds] : [...DEFAULT_HOST_JOB_KINDS];
+    const resolvedHost = host || createMarketplaceTaskBrowser({ profile, site });
+    const entry = { profileId: id, site, jobKinds: kinds, host: resolvedHost };
+    this.browserHosts.set(id, entry);
+    return entry;
+  }
+
+  get hasBrowserHosts() { return this.browserHosts.size > 0; }
+
+  hostForSite(site) {
+    for (const entry of this.browserHosts.values()) {
+      if (entry.site === site) return entry;
+    }
+    return null;
+  }
+
+  hostCapabilitiesList() {
+    return [...this.browserHosts.values()].map(({ profileId, site, jobKinds }) => ({
+      profileId,
+      site,
+      jobKinds: [...jobKinds],
+    }));
+  }
 
   requestShutdown() {
     this.shutdownRequested = true;
@@ -521,6 +559,9 @@ class RemoteWorkerRuntime {
     if (this.sessionId) {
       return { sessionId: this.sessionId, resumed: true };
     }
+    const hosts = this.hostCapabilitiesList();
+    const goofishHost = this.hostForSite('goofish');
+    const facebookHost = this.hostForSite('facebook');
     const registered = await this.api.registerSession({
       workerId: this.options.workerId,
       workerType: this.options.workerType,
@@ -535,14 +576,14 @@ class RemoteWorkerRuntime {
         artifactManifests: true,
         taskEnvelope: true,
         resumeControl: true,
-        leasedGoofish: Boolean(this.goofish),
-        leasedGoofishResolve: Boolean(this.goofish),
-        // Facebook listings are public pages: any browser can resolve them signed out
-        publicFacebookResolve: Boolean(this.goofish),
-        goofishProfileId: this.goofishProfileId,
-        leasedFacebookResolve: Boolean(this.facebook),
-        leasedFacebookCollect: Boolean(this.facebook),
-        facebookProfileId: this.facebookProfileId,
+        ...(hosts.length ? { hosts } : {}),
+        // Legacy capability flags retained for one release for mixed-version dashboards.
+        leasedGoofish: Boolean(goofishHost),
+        leasedGoofishResolve: Boolean(goofishHost),
+        goofishProfileId: goofishHost?.profileId || '',
+        leasedFacebookResolve: Boolean(facebookHost),
+        leasedFacebookCollect: Boolean(facebookHost),
+        facebookProfileId: facebookHost?.profileId || '',
       },
       lastCheckpoint: {
         lastAckedSequence: getState(this.db, 'checkpoint', { lastAckedSequence: 0 })?.lastAckedSequence || 0,
@@ -553,23 +594,24 @@ class RemoteWorkerRuntime {
       sessionId: this.sessionId,
       registeredAt: new Date().toISOString(),
       resumeControl: true,
-      leasedGoofish: Boolean(this.goofish),
-      leasedGoofishResolve: Boolean(this.goofish),
-      publicFacebookResolve: Boolean(this.goofish),
-      goofishProfileId: this.goofishProfileId,
-      leasedFacebookResolve: Boolean(this.facebook),
-      leasedFacebookCollect: Boolean(this.facebook),
-      facebookProfileId: this.facebookProfileId,
+      hosts,
+      leasedGoofish: Boolean(goofishHost),
+      leasedGoofishResolve: Boolean(goofishHost),
+      goofishProfileId: goofishHost?.profileId || '',
+      leasedFacebookResolve: Boolean(facebookHost),
+      leasedFacebookCollect: Boolean(facebookHost),
+      facebookProfileId: facebookHost?.profileId || '',
     };
     setState(this.db, 'session', this.savedSession);
     return registered;
   }
 
   async sendHeartbeat(runtimeState = 'working') {
-    if (runtimeState === 'idle' && this.browserExecutor) {
-      const readiness = this.browserReadiness();
-      if (readiness === 'blocked') runtimeState = 'needs_sign_in';
-      if (readiness === 'profile_busy') runtimeState = 'profile_in_use';
+    const hosts = this.hasBrowserHosts ? this.hostHealthReport() : null;
+    if (runtimeState === 'idle' && hosts?.length) {
+      const states = new Set(hosts.map((host) => host.readiness));
+      if (states.size === 1 && states.has('blocked')) runtimeState = 'needs_sign_in';
+      else if (states.size === 1 && states.has('profile_busy')) runtimeState = 'profile_in_use';
     }
     const pendingEventCount = countPendingOutboxEvents(this.db);
     const pendingArtifacts = countPendingArtifacts(this.db);
@@ -581,6 +623,7 @@ class RemoteWorkerRuntime {
       pendingEventCount,
       pendingArtifactCount: pendingArtifacts.count,
       pendingArtifactBytes: pendingArtifacts.bytes,
+      ...(hosts ? { hosts } : {}),
     });
   }
 
@@ -828,8 +871,9 @@ class RemoteWorkerRuntime {
       '--snapshot-file', paths.snapshotFile,
       '--once',
     ];
-    const result = strategy === 'goofish_search' && this.goofish
-      ? await this.goofish.run(args.slice(1))
+    const goofishHost = this.hostForSite('goofish');
+    const result = strategy === 'goofish_search' && goofishHost
+      ? await goofishHost.host.run({ kind: 'collect_search_results', args: args.slice(1) })
           .then(() => ({ code: 0 }))
           .catch((error) => ({ code: 1, stderr: error.message || String(error) }))
       : await runNodeScript(args);
@@ -1087,38 +1131,127 @@ class RemoteWorkerRuntime {
     return result;
   }
 
-  browserReadiness() {
-    if (this.drainRequested || this.shutdownRequested) return 'draining';
-    if (this.browserExecutor?.profileBusy?.()) return 'profile_busy';
-    const check = getState(this.db, 'goofishReadiness');
-    return check?.profileId === (this.goofishProfileId || this.facebookProfileId) && check.validUntil > Date.now()
-      ? check.readiness : 'unknown';
+  hostReadinessMap() {
+    const stored = getState(this.db, 'hostReadiness');
+    return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
   }
 
-  // A blocked profile (signed out, challenge, access blocked) waits longer after each
+  hostReadinessRecord(profileId, site) {
+    return this.hostReadinessMap()[`${profileId}:${site}`] || null;
+  }
+
+  hostSiteReadiness(entry, site = entry?.site) {
+    if (this.drainRequested || this.shutdownRequested) return 'draining';
+    if (!entry) return 'unknown';
+    if (entry.host?.profileBusy?.()) return 'profile_busy';
+    const check = this.hostReadinessRecord(entry.profileId, site);
+    if (!check || check.validUntil <= Date.now()) return 'unknown';
+    const releasedAt = entry.host?.health?.()?.operatorReleasedAt;
+    const checkedAt = check.checkedAt ?? check.validUntil - blockedWaitMs(check.blockedStreak || 1);
+    if (check.readiness === 'blocked' && releasedAt > checkedAt) return 'unknown';
+    return check.readiness;
+  }
+
+  // A blocked profile+site (signed out, challenge, access blocked) waits longer after each
   // block in a row: 1, 2, 4, 8, 16, 32 minutes, then at most an hour, so a worker does not
   // keep poking a site that is challenging it. Success starts over; "Resume" from the
   // dashboard (or retryBlockedNow) clears the wait at once.
-  rememberBrowserReadiness(readiness) {
-    const profileId = this.goofishProfileId || this.facebookProfileId;
-    const previous = getState(this.db, 'goofishReadiness');
-    const streak = readiness === 'blocked'
-      ? (previous?.profileId === profileId ? (previous.blockedStreak || 0) + 1 : 1)
-      : 0;
-    setState(this.db, 'goofishReadiness', {
+  rememberHostReadiness(profileId, site, readiness) {
+    const map = { ...this.hostReadinessMap() };
+    const key = `${profileId}:${site}`;
+    const previous = map[key];
+    const streak = readiness === 'blocked' ? (previous?.blockedStreak || 0) + 1 : 0;
+    map[key] = {
       profileId,
+      site,
       readiness,
       blockedStreak: streak,
+      checkedAt: Date.now(),
       validUntil: Date.now() + (readiness === 'ready' ? 30 * 60_000 : blockedWaitMs(streak)),
-    });
+    };
+    setState(this.db, 'hostReadiness', map);
   }
 
   retryBlockedNow() {
-    const check = getState(this.db, 'goofishReadiness');
-    if (check?.readiness !== 'blocked') return false;
-    // keep the streak, so a block right after the manual retry continues the backoff
-    setState(this.db, 'goofishReadiness', { ...check, readiness: 'unknown', validUntil: 0 });
-    return true;
+    const map = { ...this.hostReadinessMap() };
+    let changed = false;
+    for (const [key, check] of Object.entries(map)) {
+      if (check?.readiness !== 'blocked') continue;
+      // keep the streak, so a block right after the manual retry continues the backoff
+      map[key] = { ...check, readiness: 'unknown', validUntil: 0 };
+      changed = true;
+    }
+    if (changed) setState(this.db, 'hostReadiness', map);
+    return changed;
+  }
+
+  hostHealthReport() {
+    return [...this.browserHosts.values()].map((entry) => {
+      const readiness = this.hostSiteReadiness(entry, entry.site);
+      const rawHealth = entry.host?.health?.();
+      const health = rawHealth && typeof rawHealth === 'object'
+        ? { profileId: entry.profileId, site: entry.site, ...rawHealth }
+        : { profileId: entry.profileId, site: entry.site, state: 'stopped' };
+      const siteReadiness = { [entry.site]: readiness };
+      if (entry.site !== 'facebook' && entry.jobKinds.includes('resolve_backlog_listing')) {
+        const fbReadiness = this.hostSiteReadiness(entry, 'facebook');
+        if (fbReadiness !== 'unknown') siteReadiness.facebook = fbReadiness;
+      }
+      return {
+        profileId: entry.profileId,
+        site: entry.site,
+        readiness,
+        siteReadiness,
+        health,
+      };
+    });
+  }
+
+  hasClaimableHost() {
+    if (this.drainRequested || this.shutdownRequested) return false;
+    for (const entry of this.browserHosts.values()) {
+      const own = this.hostSiteReadiness(entry, entry.site);
+      if (['ready', 'unknown'].includes(own)) return true;
+      if (own === 'blocked' && entry.site !== 'facebook' && entry.jobKinds.includes('resolve_backlog_listing')
+        && this.hostSiteReadiness(entry, 'facebook') !== 'blocked') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  selectHostForTask(task, assignedProfileId = '') {
+    const site = taskSite(task);
+    const canRun = (entry) => {
+      if (!entry.jobKinds.includes(task.taskType)) return false;
+      if (task.taskType === 'collect_search_results') return entry.site === site;
+      if (task.taskType === 'resolve_backlog_listing') return entry.site === site || site === 'facebook';
+      return false;
+    };
+    if (assignedProfileId) {
+      const assigned = this.browserHosts.get(assignedProfileId);
+      if (assigned && canRun(assigned)) return assigned;
+    }
+    const candidates = [...this.browserHosts.values()].filter(canRun);
+    if (!candidates.length) return null;
+    const rank = (entry) => {
+      const own = this.hostSiteReadiness(entry, entry.site);
+      const forTaskSite = this.hostSiteReadiness(entry, site);
+      const busy = own === 'profile_busy' || own === 'draining';
+      return [
+        busy ? 1 : 0,
+        entry.site === site && ['ready', 'unknown'].includes(own) ? 0 : 1,
+        forTaskSite === 'ready' ? 0 : forTaskSite === 'unknown' ? 1 : 2,
+      ];
+    };
+    return [...candidates].sort((left, right) => {
+      const a = rank(left);
+      const b = rank(right);
+      for (let i = 0; i < a.length; i += 1) {
+        if (a[i] !== b[i]) return a[i] - b[i];
+      }
+      return 0;
+    })[0];
   }
 
   // An idle worker's claim waits on the host (a long poll) up to this long, and is
@@ -1128,9 +1261,10 @@ class RemoteWorkerRuntime {
   }
 
   taskLease(attempt, action, input = {}) {
+    const hosts = !attempt && this.hasBrowserHosts ? this.hostHealthReport() : null;
     return this.api.taskLease(this.sessionId, {
       workerId: this.options.workerId, leaseId: attempt?.leaseId,
-      ...(!attempt && { readiness: this.browserReadiness() }), ...input,
+      ...(hosts && { hosts, readiness: hosts[0]?.readiness || 'unknown' }), ...input,
     }, attempt?.task?.taskId, action);
   }
 
@@ -1138,7 +1272,10 @@ class RemoteWorkerRuntime {
     const { attempt, output } = completion;
     try {
       if (output.defer) {
-        const result = await this.taskLease(attempt, 'defer', { reason: output.defer });
+        const result = await this.taskLease(attempt, 'defer', {
+          reason: output.defer,
+          ...(output.profileId && { profileId: output.profileId }),
+        });
         setState(this.db, 'goofishTaskCompletion', null);
         return result.attempt;
       }
@@ -1165,26 +1302,31 @@ class RemoteWorkerRuntime {
     }
   }
 
-  async executeLeasedBrowserTask(task, leaseId) {
+  async executeLeasedBrowserTask(task, leaseId, assignedProfileId = '') {
+    const entry = this.selectHostForTask(task, assignedProfileId);
+    if (!entry) throw new Error(`This worker cannot run ${task.strategy || task.taskType || 'this'} tasks.`);
     if (task.taskType === 'resolve_backlog_listing') {
-      const detail = await this.browserExecutor.resolve(task.payload.listing);
-      return { detail, result: { listingId: task.entityId, availability: detail.listingContent.availabilityStatus } };
+      const detail = await entry.host.run({ kind: task.taskType, listing: task.payload.listing });
+      return {
+        detail,
+        profileId: entry.profileId,
+        result: { listingId: task.entityId, availability: detail.listingContent.availabilityStatus },
+      };
     }
     if (task.taskType !== 'collect_search_results') throw new Error('Unsupported task type.');
     const facebook = ['facebook_homepage', 'facebook_search'].includes(task.strategy);
-    const executor = facebook ? this.facebook : this.goofish;
-    if (!executor) throw new Error(`This worker cannot run ${task.strategy || 'this'} tasks.`);
     const paths = this.collectorAdapterPaths(facebook ? task.strategy : 'goofish_search');
     const adapterRunId = `leased-${facebook ? 'facebook' : 'goofish'}:${leaseId}`;
     await fs.promises.mkdir(path.dirname(paths.adapterDbPath), { recursive: true });
-    const { cycleSummary } = await executor.run([
+    const args = [
       ...task.payload.adapterArgs,
       '--db-path', paths.adapterDbPath,
       '--worker-id', adapterRunId,
       '--log-file', paths.logFile,
       '--snapshot-file', paths.snapshotFile,
       '--once',
-    ]);
+    ];
+    const { cycleSummary } = await entry.host.run({ kind: task.taskType, args });
     const { listingEvents } = readCollectorRunEvents(paths.adapterDbPath, adapterRunId);
     const observations = listingEvents.map((event) => ({
       listingId: event.listingId,
@@ -1197,7 +1339,11 @@ class RemoteWorkerRuntime {
     if (observations.length !== cycleSummary.totalCollected) {
       throw new Error('Collected listings are missing from the worker event store.');
     }
-    return { observations, result: { count: observations.length, stopReason: cycleSummary.collectionStats.stopReason } };
+    return {
+      observations,
+      profileId: entry.profileId,
+      result: { count: observations.length, stopReason: cycleSummary.collectionStats.stopReason },
+    };
   }
 
   async runLeasedBrowserTask(attempt) {
@@ -1213,9 +1359,8 @@ class RemoteWorkerRuntime {
       if (error.body?.error?.code === 'stale_task_lease') return { status: 'lease_lost', task };
       throw error;
     }
-    // Readiness is the profile's standing on its own site: a public Facebook resolve run by
-    // a Goofish worker says nothing about its Goofish sign-in.
-    const ownSite = String(task.strategy || '').startsWith(this.goofish ? 'goofish' : 'facebook');
+    const entry = this.selectHostForTask(task, attempt.browserProfileId || '');
+    const site = taskSite(task);
     let renewal;
     let leaseLost = false;
     const timer = setInterval(() => {
@@ -1227,15 +1372,21 @@ class RemoteWorkerRuntime {
     try {
       let output;
       try {
-        output = await this.executeLeasedBrowserTask(task, attempt.leaseId);
-        if (ownSite && (output.detail || output.observations?.length)) this.rememberBrowserReadiness('ready');
+        const executed = await this.executeLeasedBrowserTask(task, attempt.leaseId, entry?.profileId || '');
+        const { profileId: usedProfile, ...payload } = executed;
+        output = payload;
+        if (usedProfile && (output.detail || output.observations?.length)) {
+          this.rememberHostReadiness(usedProfile, site, 'ready');
+        }
       } catch (error) {
         const blocked = error.stopsRun || ['auth_required', 'no_results_signed_out', 'challenge', 'access_blocked'].includes(error.collectorStopReason);
-        if (blocked && ownSite) this.rememberBrowserReadiness('blocked');
-        output = error.code === 'CHROME_PROFILE_BUSY' ? { defer: 'profile_busy' } : {
-          error: error.message || String(error),
-          retryable: !['LISTING_UNAVAILABLE', 'DETAIL_INACCESSIBLE'].includes(error.code),
-        };
+        if (blocked && entry) this.rememberHostReadiness(entry.profileId, site, 'blocked');
+        output = error.code === 'CHROME_PROFILE_BUSY'
+          ? { defer: 'profile_busy', ...(entry && { profileId: entry.profileId }) }
+          : {
+            error: error.message || String(error),
+            retryable: !['LISTING_UNAVAILABLE', 'DETAIL_INACCESSIBLE'].includes(error.code),
+          };
       }
       if (leaseLost) return { status: 'lease_lost', task };
       const completion = { attempt, output };
@@ -1280,28 +1431,27 @@ class RemoteWorkerRuntime {
       : this.drainRequested ? 'draining' : registration.resumed ? 'idle' : 'starting');
     await this.syncPendingUploads({ drainAll: true });
     await this.syncPendingCommandAcks();
-    const pendingTask = this.browserExecutor && getState(this.db, 'goofishTaskCompletion');
+    const pendingTask = this.hasBrowserHosts && getState(this.db, 'goofishTaskCompletion');
     if (pendingTask?.attempt && pendingTask.output) await this.publishTaskCompletion(pendingTask);
-    if ((this.browserExecutor && !this.savedSession.resumeControl)
-      || (this.goofish && (!this.savedSession.leasedGoofishResolve || !this.savedSession.publicFacebookResolve
-        || this.savedSession.goofishProfileId !== this.goofishProfileId))
-      || (this.facebook && (!this.savedSession.leasedFacebookResolve || !this.savedSession.leasedFacebookCollect
-        || this.savedSession.facebookProfileId !== this.facebookProfileId))) {
+    const currentHosts = this.hostCapabilitiesList();
+    if (this.hasBrowserHosts && (!this.savedSession.resumeControl
+      || JSON.stringify(this.savedSession.hosts || []) !== JSON.stringify(currentHosts))) {
       // Finish syncing the old protocol session before registering its replacement.
       this.sessionId = '';
       await this.registerSession();
     }
-    const commands = await this.pollCommands({ controlsOnly: Boolean(this.facebook) });
+    const commands = await this.pollCommands({ controlsOnly: this.hasBrowserHosts && !this.hostForSite('goofish') });
     const executableCommands = commands;
     const commandResults = [];
+    const allProfilesBusy = () => this.hasBrowserHosts
+      && [...this.browserHosts.values()].every((entry) => entry.host?.profileBusy?.());
     for (const command of executableCommands) {
-      if (this.drainRequested || this.shutdownRequested || this.browserExecutor?.profileBusy?.()) break;
+      if (this.drainRequested || this.shutdownRequested || allProfilesBusy()) break;
       commandResults.push(await this.whileWorking(() => command.commandType === 'execute_task'
         ? this.executeTaskCommand(command)
         : this.executeCollectorCommand(command)));
     }
     if (executableCommands.length > 0) {
-      if (this.browserExecutor && ['draining', 'profile_busy'].includes(this.browserReadiness())) await this.taskLease();
       await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
       return {
         sessionId: this.sessionId,
@@ -1313,7 +1463,7 @@ class RemoteWorkerRuntime {
         backpressure: null,
       };
     }
-    if (isCollectorRuntime(this.options) && !this.drainRequested && !this.shutdownRequested && !this.browserExecutor) {
+    if (isCollectorRuntime(this.options) && !this.drainRequested && !this.shutdownRequested && !this.hasBrowserHosts) {
       const collectorResult = await this.whileWorking(() => this.executeCollectorAdapterRun());
       await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
       return {
@@ -1327,7 +1477,7 @@ class RemoteWorkerRuntime {
         backpressure: null,
       };
     }
-    if (this.browserExecutor) {
+    if (this.hasBrowserHosts) {
       let taskResult = null;
       const waitMs = this.options.once || this.drainRequested ? 0 : this.taskWaitMs;
       const { attempt, waited } = await this.taskLease(null, undefined, waitMs ? { waitMs } : {});
@@ -1335,17 +1485,26 @@ class RemoteWorkerRuntime {
       // go straight round again; after a task, too, so queued work runs back to back. A host
       // that does not hold claims answers without "waited", and the usual pause applies.
       this.skipPause = Boolean(attempt || waited);
-      if (attempt) taskResult = await this.whileWorking(() => this.runLeasedBrowserTask(attempt));
-      if (this.browserReadiness() === 'draining' || (attempt && ['blocked', 'profile_busy'].includes(this.browserReadiness()))) {
-        // Tells the host this worker's new readiness. A blocked worker may still be handed
-        // work it can do signed out (a public Facebook listing): run it, never drop a lease.
-        const next = await this.taskLease();
-        if (next?.attempt) {
-          taskResult = await this.whileWorking(() => this.runLeasedBrowserTask(next.attempt));
-          this.skipPause = true;
+      if (attempt) {
+        taskResult = await this.whileWorking(() => this.runLeasedBrowserTask(attempt));
+        await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
+        const usedHost = attempt.browserProfileId ? this.browserHosts.get(attempt.browserProfileId) : null;
+        const blockedAfterTask = usedHost
+          ? this.hostSiteReadiness(usedHost, usedHost.site) === 'blocked'
+          : [...this.browserHosts.values()].some((entry) => this.hostSiteReadiness(entry, entry.site) === 'blocked');
+        if (blockedAfterTask && this.hasClaimableHost()) {
+          // A host blocked on its own site may still take public pages, or another host on
+          // this worker may be ready; claim once more so eligible queued work runs now.
+          const next = await this.taskLease();
+          if (next?.attempt) {
+            taskResult = await this.whileWorking(() => this.runLeasedBrowserTask(next.attempt));
+            this.skipPause = true;
+            await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
+          }
         }
+      } else {
+        await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
       }
-      await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
       return { sessionId: this.sessionId, taskResult, drainRequested: this.drainRequested };
     }
     const claimsResult = await this.claimWork();
@@ -1416,7 +1575,7 @@ async function run(options, { handleSignals = false } = {}) {
       process.off('SIGTERM', stop);
     }
     try {
-      await runtime.browserExecutor?.close();
+      await Promise.allSettled([...runtime.browserHosts.values()].map((entry) => entry.host?.close?.()));
     } finally {
       runtime.close();
     }

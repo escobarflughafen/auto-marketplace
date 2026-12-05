@@ -1,5 +1,5 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=resolve-feedback-2-20261205';
+import { bindTaskQueue } from './task-queue.js?v=dialog-backdrop-close-20261205';
 import { createListingsViewer } from './listings-viewer.js?v=resolve-feedback-2-20261205';
 import {
   listingDisplayTitle,
@@ -37,6 +37,7 @@ const ROUTES = {
   '/tasks': { panel: 'opsPanel' },
   '/workers': { panel: 'workersPanel' },
   '/settings': { panel: 'settingsPanel' },
+  '/browsers': { panel: 'livePanel' },
   '/live': { panel: 'livePanel' },
 };
 
@@ -264,7 +265,7 @@ function syncLivePanel(visible) {
   if (!frame) return;
   if (visible && !frame.getAttribute('src')) {
     const token = apiToken();
-    frame.src = `/app/live.html?embedded=1${token ? `&token=${encodeURIComponent(token)}` : ''}`;
+    frame.src = `/app/live.html?embedded=1&v=browsers-fullwidth-20261205${token ? `&token=${encodeURIComponent(token)}` : ''}`;
     return; // a fresh frame starts visible
   }
   postToLiveFrame({ type: 'marketplace-live-visibility', visible });
@@ -3742,12 +3743,36 @@ function renderSummary() {
     kind: card.error ? 'error' : 'saved',
   }));
   const cards = [...builtInCards, ...savedCards];
+  const toggleLabel = store.savedQueryOverviewMode === 'all' ? 'Only pinned' : 'Show all';
+  const cardKey = (card) => (card.id ? `saved:${card.id}` : `builtin:${card.kind || card.label}`);
+  const summaryKeySig = JSON.stringify([...cards.map(cardKey), toggleLabel]);
+  if (els.summary.dataset.summarySig === summaryKeySig) {
+    // Update only the text values in place so background refreshes never disturb hover or focus.
+    cards.forEach((card) => {
+      const node = els.summary.querySelector(`[data-summary-key="${CSS.escape(cardKey(card))}"]`);
+      if (!node) return;
+      const displayValue = formatSummaryValue(card.value);
+      const valueTitle = typeof card.value === 'number' ? formatSummaryValue(card.value, { compact: false }) : String(card.value);
+      const valEl = node.querySelector('.value');
+      if (valEl) {
+        if (valEl.textContent !== displayValue) valEl.textContent = displayValue;
+        if (valEl.title !== valueTitle) valEl.title = valueTitle;
+      }
+      const pinEl = node.querySelector('.summary-card-pin');
+      if (pinEl) {
+        const pinText = card.showInOverview ? 'Pinned' : 'Pin';
+        if (pinEl.textContent !== pinText) pinEl.textContent = pinText;
+      }
+    });
+    return;
+  }
   const cardHtml = cards.map((card) => {
+    const keyAttr = ` data-summary-key="${html(cardKey(card))}"`;
     const displayValue = formatSummaryValue(card.value);
     const valueTitle = typeof card.value === 'number' ? formatSummaryValue(card.value, { compact: false }) : card.value;
     const kindClass = `summary-kind-${html(card.kind || 'default')}`;
     if (card.id) {
-      return `<div class="card summary-card summary-saved-query-card ${kindClass}">`
+      return `<div class="card summary-card summary-saved-query-card ${kindClass}"${keyAttr}>`
         + '<button type="button" class="summary-card-main" data-summary-action="navigate"'
           + ` data-query="${html(card.query)}"`
           + (card.error ? ` title="${html(card.error)}"` : '')
@@ -3763,7 +3788,7 @@ function renderSummary() {
         + '</button>'
       + '</div>';
     }
-    return `<button type="button" class="card summary-card ${kindClass}" data-summary-action="navigate"`
+    return `<button type="button" class="card summary-card ${kindClass}"${keyAttr} data-summary-action="navigate"`
       + (card.route ? ` data-route="${html(card.route)}"` : ` data-query="${html(card.query)}"`)
       + (card.error ? ` title="${html(card.error)}"` : '')
       + ` aria-label="${html(`${card.label}: ${card.value}${card.error ? `, ${card.error}` : ''}`)}">`
@@ -3773,7 +3798,7 @@ function renderSummary() {
       + '</span>'
     + '</button>';
   }).join('');
-  const toggleLabel = store.savedQueryOverviewMode === 'all' ? 'Only pinned' : 'Show all';
+  els.summary.dataset.summarySig = summaryKeySig;
   els.summary.innerHTML = cardHtml
     + '<button type="button" class="card summary-card summary-add-card summary-kind-action" data-summary-action="toggle-saved-query-mode"'
       + ` aria-label="${html(toggleLabel)} saved views">`
@@ -5006,12 +5031,46 @@ function remoteWorkerRenderSignature(workers = store.remoteWorkers) {
     queuedCommandCount: worker.queuedCommandCount,
     eventCount: worker.eventCount,
     latestEventType: worker.latestEventType,
+    latestEventAt: worker.latestEventAt,
+    registeredAt: worker.registeredAt,
+    endedAt: worker.endedAt,
     lastSeenAt: worker.lastSeenAt,
     leasedGoofish: worker.capabilities?.leasedGoofish === true,
     leasedFacebookResolve: worker.capabilities?.leasedFacebookResolve === true,
     resumeControl: worker.capabilities?.resumeControl === true,
+    hosts: (worker.hosts || []).map((host) => ({
+      profileId: host.profileId,
+      site: host.site,
+      readiness: host.readiness,
+      state: host.health?.state || '',
+      jobs: host.health?.jobs ?? 0,
+    })),
     selected: worker.sessionId === store.selectedRemoteWorkerSessionId,
   })));
+}
+
+function remoteWorkerTasksLabel(worker) {
+  const hosts = Array.isArray(worker.capabilities?.hosts) && worker.capabilities.hosts.length
+    ? worker.capabilities.hosts
+    : null;
+  if (hosts) {
+    const labels = [...new Set(hosts.map((host) => (
+      host.site === 'goofish' ? 'Goofish' : host.site === 'facebook' ? 'Facebook' : host.site
+    )).filter(Boolean))];
+    return labels.length ? `${labels.join(' + ')} tasks` : '—';
+  }
+  if (worker.capabilities?.leasedGoofish === true) return 'Goofish Explore / Resolve';
+  if (worker.capabilities?.leasedFacebookResolve === true) return 'Facebook Resolve';
+  return '—';
+}
+
+function remoteWorkerHostSummary(hosts = []) {
+  return hosts.map((host) => {
+    const parts = [host.site, host.readiness];
+    if (host.health?.state) parts.push(host.health.state);
+    if (Number.isFinite(host.health?.jobs)) parts.push(`${host.health.jobs} jobs`);
+    return `${host.profileId || host.site} (${parts.join(' · ')})`;
+  }).join('; ');
 }
 
 function remoteWorkerRows(workers = store.remoteWorkers) {
@@ -5021,8 +5080,7 @@ function remoteWorkerRows(workers = store.remoteWorkers) {
     label: remoteWorkerDisplayLabel(worker),
     workerType: worker.workerType || '',
     strategy: worker.strategy || '',
-    tasks: worker.capabilities?.leasedGoofish === true ? 'Goofish Explore / Resolve'
-      : worker.capabilities?.leasedFacebookResolve === true ? 'Facebook Resolve' : '—',
+    tasks: remoteWorkerTasksLabel(worker),
     state: remoteWorkerStateLabel(worker),
     runtimeState: worker.runtimeState || '',
     livenessState: worker.livenessState || '',
@@ -5032,13 +5090,30 @@ function remoteWorkerRows(workers = store.remoteWorkers) {
     queuedCommands: worker.queuedCommandCount || 0,
     lastAcked: `${worker.lastAckedSequence || 0}/${worker.lastLocalSequence || 0}`,
     latestEvent: worker.latestEventType || '',
-    lastSeen: remoteWorkerLastSeen(worker),
+    latestEventAt: worker.latestEventAt || '',
+    lastSeen: worker.lastSeenAt || '',
+    registeredAt: worker.registeredAt || '',
     selected: worker.sessionId === store.selectedRemoteWorkerSessionId,
   }));
 }
 
 function selectedRemoteWorker() {
   return (store.remoteWorkers || []).find((worker) => worker.sessionId === store.selectedRemoteWorkerSessionId) || null;
+}
+
+function replaceTabulatorDataPreservingScroll(table, tableEl, rows, sigKey) {
+  const nextSig = JSON.stringify(rows);
+  if (store[sigKey] === nextSig) return;
+  store[sigKey] = nextSig;
+  const holder = tableEl?.querySelector?.('.tabulator-tableholder');
+  const scrollTop = holder?.scrollTop || 0;
+  const scrollLeft = holder?.scrollLeft || 0;
+  const winX = window.scrollX;
+  const winY = window.scrollY;
+  Promise.resolve(table.replaceData(rows)).then(() => {
+    if (holder) { holder.scrollTop = scrollTop; holder.scrollLeft = scrollLeft; }
+    if (window.scrollX !== winX || window.scrollY !== winY) window.scrollTo(winX, winY);
+  }).catch(() => {});
 }
 
 function renderRemoteWorkerHealthTable(rows) {
@@ -5067,9 +5142,12 @@ function renderRemoteWorkerHealthTable(rows) {
     { title: 'Commands', field: 'queuedCommands', width: 100, hozAlign: 'right', headerHozAlign: 'right' },
     { title: 'ACK', field: 'lastAcked', width: 96, hozAlign: 'right', headerHozAlign: 'right' },
     { title: 'Latest Event', field: 'latestEvent', minWidth: 136, formatter: 'plaintext' },
-    { title: 'Last Seen', field: 'lastSeen', width: 110, formatter: 'plaintext' },
+    { title: 'Event time', field: 'latestEventAt', minWidth: 170, formatter: (cell) => html(formatDate(cell.getValue())) },
+    { title: 'Last Seen', field: 'lastSeen', minWidth: 170, formatter: (cell) => html(formatDate(cell.getValue())) },
+    { title: 'Registered', field: 'registeredAt', minWidth: 170, formatter: (cell) => html(formatDate(cell.getValue())) },
   ];
   if (!store.remoteWorkerTable) {
+    store.remoteWorkerTableSig = JSON.stringify(rows);
     store.remoteWorkerTable = new Tabulator(tableEl, {
       data: rows,
       columns,
@@ -5085,9 +5163,21 @@ function renderRemoteWorkerHealthTable(rows) {
       renderWorkerFleet();
     });
   } else {
-    store.remoteWorkerTable.setColumns(columns);
-    store.remoteWorkerTable.replaceData(rows);
+    replaceTabulatorDataPreservingScroll(store.remoteWorkerTable, tableEl, rows, 'remoteWorkerTableSig');
   }
+}
+
+function remoteWorkerSelectedRows(selected) {
+  if (!selected) return [];
+  return [
+    ['Registered', formatDate(selected.registeredAt)],
+    ['Last seen', formatDate(selected.lastSeenAt)],
+    ['Latest event', formatDate(selected.latestEventAt)],
+    ['Ended', formatDate(selected.endedAt)],
+    ...(Array.isArray(selected.hosts) && selected.hosts.length
+      ? [['Browser hosts', remoteWorkerHostSummary(selected.hosts)]]
+      : []),
+  ];
 }
 
 function renderRemoteWorkerHealthCard() {
@@ -5095,7 +5185,7 @@ function renderRemoteWorkerHealthCard() {
   if (!workers.length) {
     store.remoteWorkerTable?.destroy?.();
     store.remoteWorkerTable = null;
-    return '<div class="card remote-worker-card">'
+    return '<div class="card remote-worker-card" data-empty="1">'
       + '<div class="process-header"><div><div class="label">Remote Worker Health</div><div class="process-meta">Installable remote workers appear here after they register to the host API.</div></div></div>'
       + '<div class="empty-state">No remote workers have registered yet. Create/delete is handled by a sysadmin on the worker host, not from this web UI.</div>'
       + '</div>';
@@ -5107,11 +5197,12 @@ function renderRemoteWorkerHealthCard() {
   const selectedSummary = selected
     ? `${remoteWorkerDisplayLabel(selected)} · ${remoteWorkerStateLabel(selected)} · last seen ${remoteWorkerLastSeen(selected)}`
     : 'Select a remote worker row to target control commands.';
-  return '<div class="card remote-worker-card">'
+  const selectedTimes = selected ? tableRows(remoteWorkerSelectedRows(selected)) : '';
+  return '<div class="card remote-worker-card" data-mounted="1">'
     + '<div class="process-header"><div><div class="label">Remote Worker Health</div><div class="process-meta">Registered remote workers, heartbeat health, local outbox sync, and queued host commands.</div></div></div>'
     + '<div class="settings-note remote-worker-note">The web UI does not create or delete remote workers. Install, start, stop, and remove OS services from the worker host. Standby means the worker is online, idle, and has no pending local event backlog or active claim.</div>'
     + '<div class="remote-worker-command-bar">'
-    + `<div class="process-meta remote-worker-selected">${html(selectedSummary)}</div>`
+    + `<div class="process-meta remote-worker-selected" id="remoteWorkerSelectedSummary">${html(selectedSummary)}</div>`
     + '<div class="worker-control-actions">'
     + `<button type="button" class="secondary remote-worker-command-button" data-command="drain"${selected ? '' : ' disabled'}>Drain</button>`
     + `<button type="button" class="secondary remote-worker-command-button" data-command="resume" title="Accept new work again, and retry now if the worker is waiting after a sign-in or challenge block"${selected?.capabilities?.resumeControl ? '' : ' disabled'}>Resume</button>`
@@ -5119,6 +5210,7 @@ function renderRemoteWorkerHealthCard() {
     + '<button type="button" class="secondary" id="remoteWorkerRefreshButton">Refresh</button>'
     + '</div>'
     + '</div>'
+    + `<table class="compact-kv-table" id="remoteWorkerSelectedTimes"${selectedTimes ? '' : ' hidden'}><tbody>${selectedTimes}</tbody></table>`
     + '<div class="tablewrap worker-table-wrap remote-worker-table-wrap" tabindex="0"><div id="remoteWorkerHealthTable" class="utility-table remote-worker-tabulator"></div></div>'
     + '</div>';
 }
@@ -5330,6 +5422,7 @@ function renderWorkerOverviewTable(rows) {
   ];
 
   if (!store.workerOverviewTable) {
+    store.workerOverviewTableSig = JSON.stringify(rows);
     store.workerOverviewTable = new Tabulator(tableEl, {
       data: rows,
       columns,
@@ -5344,13 +5437,45 @@ function renderWorkerOverviewTable(rows) {
       openWorkerDetail(row.getData().id);
     });
   } else {
-    store.workerOverviewTable.setColumns(columns);
-    store.workerOverviewTable.replaceData(rows);
+    replaceTabulatorDataPreservingScroll(store.workerOverviewTable, tableEl, rows, 'workerOverviewTableSig');
   }
 }
 
 function renderWorkerFleet() {
   const fleet = document.getElementById('workerFleet');
+  const workers = store.remoteWorkers || [];
+  const mounted = Boolean(fleet?.querySelector('.remote-worker-card[data-mounted="1"]'));
+  if (mounted && workers.length && store.remoteWorkerTable) {
+    // Patch the selected worker summary, detail rows, button states and table data in place.
+    if (store.selectedRemoteWorkerSessionId && !workers.some((worker) => worker.sessionId === store.selectedRemoteWorkerSessionId)) {
+      store.selectedRemoteWorkerSessionId = '';
+    }
+    const selected = selectedRemoteWorker();
+    const summaryEl = document.getElementById('remoteWorkerSelectedSummary');
+    const summaryText = selected
+      ? `${remoteWorkerDisplayLabel(selected)} · ${remoteWorkerStateLabel(selected)} · last seen ${remoteWorkerLastSeen(selected)}`
+      : 'Select a remote worker row to target control commands.';
+    if (summaryEl && summaryEl.textContent !== summaryText) summaryEl.textContent = summaryText;
+    const timesTable = document.getElementById('remoteWorkerSelectedTimes');
+    if (timesTable) {
+      const pairs = remoteWorkerSelectedRows(selected);
+      timesTable.hidden = !pairs.length;
+      const tbody = timesTable.querySelector('tbody');
+      if (tbody) {
+        const nextHtml = pairs.length ? tableRows(pairs) : '';
+        if (tbody.dataset.kvSig !== nextHtml) {
+          tbody.dataset.kvSig = nextHtml;
+          tbody.innerHTML = nextHtml;
+        }
+      }
+    }
+    for (const button of fleet.querySelectorAll('.remote-worker-command-button')) {
+      const command = button.dataset.command || '';
+      button.disabled = command === 'resume' ? !(selected?.capabilities?.resumeControl) : !selected;
+    }
+    renderRemoteWorkerHealthTable(remoteWorkerRows());
+    return;
+  }
   store.remoteWorkerTable?.destroy?.();
   store.remoteWorkerTable = null;
   fleet.innerHTML = renderRemoteWorkerHealthCard();
@@ -5395,6 +5520,12 @@ function renderProcesses(options = {}) {
     ? (store.workerDetailProcess || activeProcess())
     : null;
   document.body.classList.toggle('worker-inspector-open', Boolean(selectedProcess));
+  if (!selectedProcess && store.processes.length && store.workerOverviewTable
+    && els.processList.querySelector('#workerOverviewTable')
+    && !els.processList.querySelector('.worker-inspector')) {
+    renderWorkerOverviewTable(rows);
+    return;
+  }
   store.workerOverviewTable?.destroy?.();
   store.workerOverviewTable = null;
   els.processList.innerHTML = '<div class="card">'
@@ -6528,6 +6659,24 @@ function bindEvents() {
       }
     });
   }
+  // Clicking the backdrop outside any open <dialog> modal closes it (ignoring drags from inside).
+  let backdropDownDialog = null;
+  const isOutsideDialog = (dialog, event) => {
+    const rect = dialog.getBoundingClientRect();
+    return event.clientX < rect.left || event.clientX > rect.right
+      || event.clientY < rect.top || event.clientY > rect.bottom;
+  };
+  document.addEventListener('pointerdown', (event) => {
+    const dialog = event.target instanceof HTMLDialogElement && event.target.open ? event.target : null;
+    backdropDownDialog = dialog && isOutsideDialog(dialog, event) ? dialog : null;
+  });
+  document.addEventListener('click', (event) => {
+    const dialog = event.target instanceof HTMLDialogElement && event.target.open ? event.target : null;
+    const shouldClose = dialog && dialog === backdropDownDialog && isOutsideDialog(dialog, event);
+    backdropDownDialog = null;
+    if (shouldClose) dialog.close();
+  });
+
   window.addEventListener('hashchange', () => {
     navigateToRoute(normalizeRoute(window.location.hash), { replace: true }).catch((error) => {
       alert(error.message || 'Route could not be loaded.');

@@ -17,6 +17,9 @@ const KINDS = {
   facebook_homepage: { label: 'Facebook homepage', needsQuery: false, defaultItems: 60, maxItems: 300 },
   facebook_search: { label: 'Facebook search', needsQuery: true, defaultItems: 60, maxItems: 300 },
 };
+const SITE_LABELS = { facebook: 'Facebook', goofish: 'Goofish' };
+const KIND_LABELS = { search: 'Search', homepage: 'Homepage', detail: 'Resolve' };
+const INTERVAL_UNITS = [604800, 86400, 3600, 60, 1];
 const STRATEGY_LABELS = {
   ...Object.fromEntries(Object.entries(KINDS).map(([kind, { label }]) => [kind, label])),
   goofish_detail: 'Goofish resolve',
@@ -24,15 +27,18 @@ const STRATEGY_LABELS = {
 };
 const FREQUENCIES = [
   ['', 'Run once'], ['300', 'Every 5 minutes'], ['900', 'Every 15 minutes'], ['1800', 'Every 30 minutes'],
-  ['3600', 'Hourly'], ['21600', 'Every 6 hours'], ['86400', 'Daily'],
+  ['3600', 'Hourly'], ['21600', 'Every 6 hours'], ['86400', 'Daily'], ['604800', 'Weekly'],
+  ['custom', 'Custom interval…'],
 ];
 const OUTCOME_COLORS = { succeeded: 'var(--good)', failed: 'var(--bad)', expired: 'var(--warm)', deferred: 'var(--muted)', cancelled: 'var(--muted)' };
 const HOUR = 3_600_000;
 const SVG = 'http://www.w3.org/2000/svg';
 
 function strategyOf(task) { return task?.strategy || 'goofish_search'; }
-function marketplaceOf(task) { return strategyOf(task).startsWith('facebook') ? 'Facebook' : 'Goofish'; }
-function kindLabel(task) { return STRATEGY_LABELS[strategyOf(task)] || strategyOf(task); }
+function taskSite(task) { return strategyOf(task).split('_')[0]; }
+function taskKind(task) { return strategyOf(task).split('_')[1]; }
+function marketplaceOf(task) { return SITE_LABELS[taskSite(task)] || taskSite(task); }
+function kindLabel(task) { return KIND_LABELS[taskKind(task)] || strategyOf(task); }
 
 function queryLabel(task) {
   if (task?.taskType === 'resolve_backlog_listing') {
@@ -59,7 +65,7 @@ function shorten(text, length) {
 function dateLabel(value) {
   const date = new Date(value);
   if (!value || !Number.isFinite(date.valueOf())) return '—';
-  return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return date.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short' });
 }
 
 function durationLabel(from, to) {
@@ -71,10 +77,13 @@ function durationLabel(from, to) {
 }
 
 function intervalLabel(ms) {
-  const minutes = ms / 60_000;
-  if (minutes % 1440 === 0) return minutes === 1440 ? 'Daily' : `Every ${minutes / 1440} days`;
-  if (minutes % 60 === 0) return minutes === 60 ? 'Hourly' : `Every ${minutes / 60} h`;
-  return `Every ${minutes} min`;
+  const seconds = ms / 1000;
+  if (seconds === 604800) return 'Weekly';
+  if (seconds === 86400) return 'Daily';
+  if (seconds === 3600) return 'Hourly';
+  const labels = { 604800: 'wk', 86400: 'd', 3600: 'h', 60: 'min', 1: 's' };
+  const unit = INTERVAL_UNITS.find((value) => seconds % value === 0) || 1;
+  return `Every ${seconds / unit} ${labels[unit]}`;
 }
 
 function el(tag, className, text) {
@@ -105,13 +114,33 @@ function listingLink(listingId, text) {
   return link;
 }
 
+function taskLiveLink(profileId) {
+  const url = new URL('/app/live.html', location.origin);
+  const params = new URLSearchParams(location.search);
+  const token = params.get('token') || params.get('apiToken');
+  if (token) url.searchParams.set('token', token);
+  url.searchParams.set('profile', profileId);
+  const link = el('a', 'button-link', 'Go to Live View');
+  link.href = url.toString();
+  link.target = '_blank';
+  link.rel = 'noopener';
+  link.addEventListener('click', (event) => event.stopPropagation());
+  return link;
+}
+
 export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const form = root.querySelector('form');
   const kind = form.elements.namedItem('kind');
+  const site = form.elements.namedItem('marketplace');
   const query = form.elements.namedItem('query');
   const queryField = query.closest('label');
   const maxItems = form.elements.namedItem('maxItems');
   const frequency = form.elements.namedItem('frequency');
+  const intervalValue = form.elements.namedItem('intervalValue');
+  const intervalUnit = form.elements.namedItem('intervalUnit');
+  const runAt = form.elements.namedItem('runAt');
+  const runAtLabel = form.querySelector('[data-run-at-label]');
+  const homepage = kind.querySelector('option[value="homepage"]');
   const submit = form.querySelector('button[type="submit"]');
   const cancelEdit = form.querySelector('[data-task-cancel-edit]');
   const formTitle = root.querySelector('[data-task-form-title]');
@@ -147,7 +176,16 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
 
   // ---------------- the form: queue once, schedule, or edit a schedule
   function syncForm() {
-    const spec = KINDS[kind.value] || KINDS.goofish_search;
+    homepage.disabled = !KINDS[`${site.value}_homepage`];
+    if (homepage.disabled && kind.value === 'homepage') kind.value = 'search';
+    const spec = KINDS[`${site.value}_${kind.value}`];
+    const custom = frequency.value === 'custom';
+    intervalValue.closest('label').hidden = !custom;
+    intervalUnit.closest('label').hidden = !custom;
+    intervalValue.required = custom;
+    intervalValue.disabled = intervalUnit.disabled = !canWrite || !custom;
+    runAtLabel.textContent = editing ? 'Next run' : frequency.value ? 'First run' : 'Run at';
+    runAt.title = editing ? 'Leave blank to keep the next run time' : 'Leave blank to run as soon as a worker is available';
     queryField.hidden = !spec.needsQuery;
     query.required = spec.needsQuery;
     maxItems.placeholder = `${spec.defaultItems} (default)`;
@@ -155,22 +193,26 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     frequency.options[0].disabled = Boolean(editing);   // a schedule cannot become a one-off
     submit.textContent = editing ? 'Save changes' : frequency.value ? 'Save schedule' : 'Queue task';
     cancelEdit.hidden = !editing;
+    form.classList.toggle('is-editing', Boolean(editing));
     formTitle.textContent = editing ? `Edit schedule ${editing.ref || ''}`.trim() : 'New task';
-    for (const control of [kind, query, maxItems, frequency]) control.disabled = !canWrite;
+    for (const control of [kind, site, query, maxItems, frequency, runAt]) control.disabled = !canWrite;
     submit.disabled = submitting || !canWrite;
   }
 
   function startEdit(schedule) {
     editing = schedule;
-    kind.value = strategyOf(schedule.task) in KINDS ? strategyOf(schedule.task) : 'goofish_search';
-    query.value = schedule.task?.payload?.query || (kind.value === 'goofish_search' ? queryLabel(schedule.task) : '');
+    const strategy = strategyOf(schedule.task) in KINDS ? strategyOf(schedule.task) : 'goofish_search';
+    [site.value, kind.value] = strategy.split('_');
+    query.value = KINDS[strategy].needsQuery ? queryLabel(schedule.task) : '';
     const items = maxItemsOf(schedule.task);
-    maxItems.value = items && items !== KINDS[kind.value].defaultItems ? String(items) : '';
-    const seconds = String(schedule.intervalMs / 1000);
-    if (![...frequency.options].some((option) => option.value === seconds)) {
-      frequency.append(new Option(intervalLabel(schedule.intervalMs), seconds));
-    }
-    frequency.value = seconds;
+    maxItems.value = items && items !== KINDS[strategy].defaultItems ? String(items) : '';
+    const seconds = schedule.intervalMs / 1000;
+    const preset = FREQUENCIES.some(([value]) => value === String(seconds));
+    frequency.value = preset ? String(seconds) : 'custom';
+    const unit = INTERVAL_UNITS.find((value) => seconds % value === 0) || 1;
+    intervalUnit.value = String(unit);
+    intervalValue.value = String(seconds / unit);
+    runAt.value = '';
     status.textContent = '';
     syncForm();
     form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -185,21 +227,30 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   }
 
   function formBody() {
-    const body = { kind: kind.value };
-    if (KINDS[kind.value].needsQuery) body.query = query.value.trim();
+    const body = { kind: `${site.value}_${kind.value}`, marketplace: site.value, operation: kind.value };
+    if (KINDS[body.kind].needsQuery) body.query = query.value.trim();
     if (maxItems.value) body.maxItems = Number(maxItems.value);
-    if (frequency.value) body.intervalSeconds = Number(frequency.value);
+    if (frequency.value === 'custom') body.intervalSeconds = Number(intervalValue.value) * Number(intervalUnit.value);
+    else if (frequency.value) body.intervalSeconds = Number(frequency.value);
+    if (runAt.value) body.runAt = new Date(runAt.value).toISOString();
     return body;
   }
 
   // ---------------- tables
   function actionButtons(cell) {
     const actions = cell.getValue();
-    if (!canWrite || !actions?.length) return '';
+    if (!actions?.length) return '';
     const box = el('div', 'task-actions');
     for (const action of actions) {
+      if (action.profileId) {
+        box.append(taskLiveLink(action.profileId));
+        continue;
+      }
+      if (!canWrite) continue;
       const button = el('button', action.danger ? 'secondary danger' : 'secondary', action.label);
       button.type = 'button';
+      button.disabled = Boolean(action.disabledReason);
+      if (action.disabledReason) button.title = action.disabledReason;
       button.addEventListener('click', async (event) => {
         event.stopPropagation();   // not a row click (which opens the details)
         if (action.run) { action.run(); return; }
@@ -230,18 +281,24 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const refColumn = { title: 'ID', field: 'ref', minWidth: 100, width: 105, cssClass: 'task-ref' };
   const scheduleColumns = [
     refColumn,
-    { title: 'Kind', field: 'kind', minWidth: 130 },
+    { title: 'Kind', field: 'kind', minWidth: 110 },
+    { title: 'Site', field: 'site', minWidth: 100 },
     { title: 'Search', field: 'search', minWidth: 140, widthGrow: 2 },
     { title: 'Repeats', field: 'repeats', minWidth: 110 },
+    { title: 'Configured', field: 'configuredAt', minWidth: 175, formatter: (cell) => dateLabel(cell.getValue()) },
     { title: 'Next run', field: 'nextRun', minWidth: 140, headerSort: false },
-    { title: 'Last run', field: 'lastRun', minWidth: 120 },
+    { title: 'Last run', field: 'lastRun', minWidth: 150, formatter: 'textarea' },
     actionColumn,
   ];
   const taskColumns = [
     refColumn,
     { title: 'Task', field: 'label', minWidth: 170, widthGrow: 2, formatter: 'textarea' },
-    { title: 'Kind', field: 'kind', minWidth: 130 },
+    { title: 'Kind', field: 'kind', minWidth: 110 },
+    { title: 'Site', field: 'site', minWidth: 100 },
     { title: 'Status', field: 'status', minWidth: 110 },
+    { title: 'Queued at', field: 'createdAt', minWidth: 175, formatter: (cell) => dateLabel(cell.getValue()) },
+    { title: 'Started', field: 'startedAt', minWidth: 175, formatter: (cell) => dateLabel(cell.getValue()) },
+    { title: 'Ended', field: 'endedAt', minWidth: 175, formatter: (cell) => dateLabel(cell.getValue()) },
     { title: 'Worker', field: 'worker', minWidth: 150, formatter: 'textarea' },
     { title: 'Result', field: 'result', minWidth: 140, widthGrow: 2, formatter: 'textarea' },
     { ...actionColumn, widthGrow: 1, minWidth: 120 },
@@ -251,17 +308,32 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     let table;
     let built = false;
     let data;
+    let lastSig = '';
+    const replacePreservingScroll = (rows) => {
+      const sig = JSON.stringify(rows);
+      if (sig === lastSig) return Promise.resolve();
+      lastSig = sig;
+      const holder = element.querySelector('.tabulator-tableholder');
+      const scrollTop = holder?.scrollTop || 0;
+      const scrollLeft = holder?.scrollLeft || 0;
+      const winX = window.scrollX;
+      const winY = window.scrollY;
+      return Promise.resolve(table.replaceData(rows)).then(() => {
+        if (holder) { holder.scrollTop = scrollTop; holder.scrollLeft = scrollLeft; }
+        if (window.scrollX !== winX || window.scrollY !== winY) window.scrollTo(winX, winY);
+      });
+    };
     return {
       update(rows) {
         data = rows;
-        if (built) return table.replaceData(rows);
+        if (built) return replacePreservingScroll(rows);
         if (table) return;
         table = new Tabulator(element, { layout: 'fitColumns', placeholder, columns, index: 'id' });
         if (onRowClick) table.on('rowClick', (_event, row) => onRowClick(row.getData()));
         table.on('tableBuilt', () => {
           built = true;
           element.setAttribute('role', 'table');
-          void table.replaceData(data);
+          void replacePreservingScroll(data);
         });
       },
       redraw() {
@@ -274,23 +346,30 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const taskRunTable = taskTable(taskElement, taskColumns, 'No queued or recent tasks.', (row) => openDetails(row.id));
 
   function scheduleRow(schedule) {
-    const inProgress = ACTIVE_STATES.has(schedule.latestTask?.status);
+    const currentStatus = schedule.latestTask?.status;
+    const inProgress = ACTIVE_STATES.has(currentStatus);
+    const waitLabel = currentStatus === 'queued' ? 'Due after queued run' : 'Due after active run';
     const isDue = Date.parse(schedule.nextRunAt) <= Date.now();
     const name = schedule.label || queryLabel(schedule.task);
     return {
       id: schedule.id,
       ref: schedule.ref || '',
       kind: kindLabel(schedule.task),
+      site: marketplaceOf(schedule.task),
       search: KINDS[strategyOf(schedule.task)]?.needsQuery === false ? '—' : name,
       repeats: intervalLabel(schedule.intervalMs),
-      nextRun: !schedule.enabled ? 'Paused' : isDue
-        ? (inProgress ? 'Due after current task' : 'Due now')
+      configuredAt: schedule.task?.createdAt,
+      nextRun: !schedule.enabled ? `Paused · ${dateLabel(schedule.nextRunAt)}` : isDue
+        ? `${inProgress ? waitLabel : 'Due now'} · ${dateLabel(schedule.nextRunAt)}`
         : dateLabel(schedule.nextRunAt),
-      lastRun: schedule.latestTask ? TASK_STATES[schedule.latestTask.status] || schedule.latestTask.status : 'No runs yet',
+      lastRun: schedule.latestTask
+        ? [TASK_STATES[currentStatus] || currentStatus, dateLabel(schedule.latestTask.endedAt || schedule.latestTask.startedAt || schedule.latestTask.createdAt)].join(' · ')
+        : 'No runs yet',
       actions: [
-        ...(inProgress ? [] : [{
+        {
           label: 'Run now', url: `/api/task-schedules/${encodeURIComponent(schedule.id)}/run`, done: `${name}: queued now.`,
-        }]),
+          disabledReason: inProgress ? `This schedule already has a ${currentStatus === 'queued' ? 'queued' : 'running'} run.` : '',
+        },
         {
           label: schedule.enabled ? 'Pause schedule' : 'Resume schedule',
           url: '/api/task-schedules/' + encodeURIComponent(schedule.id),
@@ -320,14 +399,22 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
         ref: run.ref || '',
         label: shorten(run.label || queryLabel(run.task), 90),
         kind: kindLabel(run.task),
+        site: marketplace,
+        createdAt: run.createdAt,
+        startedAt: run.startedAt,
+        endedAt: run.endedAt,
         status: TASK_STATES[run.status] || run.status,
         worker: run.status === 'queued'
-          ? (run.attempt > 0 ? `Retry after ${dateLabel(run.readyAt)}` : `Next available ${marketplace} worker`)
+          ? (run.attempt > 0 ? `Retry after ${dateLabel(run.readyAt)}`
+            : Date.parse(run.readyAt) > Date.now() ? `Scheduled for ${dateLabel(run.readyAt)}` : `Next available ${marketplace} worker`)
           : (worker?.workerId || run.workerId || (run.attempt ? `Attempt ${run.attempt}` : '—')),
         result: run.lastError || (Number.isInteger(run.result?.count) ? `${run.result.count} listings` : run.result?.availability || '—'),
-        actions: ACTIVE_STATES.has(run.status)
-          ? [{ label: 'Cancel task', url: '/api/tasks/' + encodeURIComponent(run.task.taskId) + '/cancel' }]
-          : [],
+        actions: [
+          ...(run.browserProfileId ? [{ profileId: run.browserProfileId }] : []),
+          ...(ACTIVE_STATES.has(run.status) && canWrite
+            ? [{ label: 'Cancel task', url: '/api/tasks/' + encodeURIComponent(run.task.taskId) + '/cancel' }]
+            : []),
+        ],
       };
     }));
     renderTimeline(payload);
@@ -335,13 +422,25 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
 
   // ---------------- timeline: one lane per worker with its runs, and per marketplace the
   // runs the schedules will start next. Click a run to open it, a planned run to edit it.
+  let lastTimelineSig = '';
   function renderTimeline(payload) {
     if (!timelineElement) return;
     const attempts = payload.timeline?.attempts || [];
     const now = Date.now();
+    const minuteBucket = Math.floor(now / 60_000);
+    const width = Math.max(480, timelineElement.clientWidth || 900);
+    const timelineSig = JSON.stringify([
+      minuteBucket,
+      width,
+      workers.map((w) => [w.sessionId, w.workerId, w.marketplace, w.readiness]),
+      (payload.schedules || []).map((s) => [s.id, s.enabled, s.nextRunAt, s.intervalMs, s.label]),
+      attempts.map((a) => [a.taskId, a.attempt, a.startedAt, a.endedAt, a.outcome, a.workerId]),
+    ]);
+    if (timelineSig === lastTimelineSig) return;
+    lastTimelineSig = timelineSig;
+    const prevScrollLeft = timelineElement.scrollLeft || 0;
     const from = now - 6 * HOUR;
     const to = now + 6 * HOUR;
-    const width = Math.max(480, timelineElement.clientWidth || 900);
     const labelWidth = 190;
     const laneHeight = 26;
     const x = (ms) => labelWidth + ((Math.min(Math.max(ms, from), to) - from) / (to - from)) * (width - labelWidth - 8);
@@ -423,11 +522,26 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     });
     chart.append(svg('line', { x1: x(now), x2: x(now), y1: 0, y2: height - 18, class: 'timeline-now' }));
     timelineElement.replaceChildren(chart);
+    if (prevScrollLeft) timelineElement.scrollLeft = prevScrollLeft;
   }
 
   // ---------------- one task: what it was, its attempts, and the events it produced
   const dialog = el('dialog', 'history-edit-dialog task-details-dialog');
   dialog.setAttribute('aria-label', 'Task details');
+  let downOutsideDialog = false;
+  const outsideDialog = (event) => {
+    const rect = dialog.getBoundingClientRect();
+    return event.clientX < rect.left || event.clientX > rect.right
+      || event.clientY < rect.top || event.clientY > rect.bottom;
+  };
+  dialog.addEventListener('pointerdown', (event) => {
+    downOutsideDialog = event.target === dialog && outsideDialog(event);
+  });
+  dialog.addEventListener('click', (event) => {
+    const shouldClose = downOutsideDialog && event.target === dialog && outsideDialog(event);
+    downOutsideDialog = false;
+    if (shouldClose && dialog.open) dialog.close();
+  });
   root.append(dialog);
 
   async function openDetails(taskId) {
@@ -446,26 +560,35 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const meta = el('dl', 'task-details-meta');
     const facts = [
       ['Kind', kindLabel(run.task)],
+      ['Site', marketplaceOf(run.task)],
       ['Status', TASK_STATES[run.status] || run.status],
-      ['Created', dateLabel(run.createdAt)],
+      ['Queued at', dateLabel(run.createdAt)],
+      ...(run.status === 'queued' && Date.parse(run.readyAt) > Date.parse(run.createdAt) ? [['Available at', dateLabel(run.readyAt)]] : []),
+      ['Started', dateLabel(run.startedAt)],
+      ['Ended', dateLabel(run.endedAt)],
       ['Schedule', run.scheduleId ? (lastPayload?.schedules || []).find((schedule) => schedule.id === run.scheduleId)?.ref || 'deleted or unknown' : 'none (queued once)'],
       ['Result', run.lastError || (Number.isInteger(run.result?.count) ? `${run.result.count} listings` : run.result?.availability || '—')],
       ['Task ID', run.task.taskId],
     ];
     for (const [term, value] of facts) meta.append(el('dt', '', term), el('dd', '', value));
+    if (run.browserProfileId) {
+      const browser = el('dd');
+      browser.append(taskLiveLink(run.browserProfileId));
+      meta.append(el('dt', '', 'Browser'), browser);
+    }
 
     const attemptList = el('table', 'task-details-table');
     attemptList.setAttribute('aria-label', 'Attempts');
-    attemptList.append(Object.assign(el('thead'), { innerHTML: '<tr><th>#</th><th>Worker</th><th>Started</th><th>Took</th><th>Outcome</th></tr>' }));
+    attemptList.append(Object.assign(el('thead'), { innerHTML: '<tr><th>#</th><th>Worker</th><th>Started</th><th>Ended</th><th>Took</th><th>Outcome</th></tr>' }));
     const attemptBody = el('tbody');
     for (const attempt of attempts) {
       const row = el('tr');
       row.append(el('td', '', String(attempt.attempt)), el('td', '', attempt.workerId || attempt.sessionId),
-        el('td', '', dateLabel(attempt.startedAt)), el('td', '', durationLabel(attempt.startedAt, attempt.endedAt)),
+        el('td', '', dateLabel(attempt.startedAt)), el('td', '', dateLabel(attempt.endedAt)), el('td', '', durationLabel(attempt.startedAt, attempt.endedAt)),
         el('td', '', attempt.error ? `${attempt.outcome || 'running'}: ${attempt.error}` : attempt.outcome || 'running'));
       attemptBody.append(row);
     }
-    if (!attempts.length) attemptBody.append(Object.assign(el('tr'), { innerHTML: '<td colspan="5">No worker has taken it yet.</td>' }));
+    if (!attempts.length) attemptBody.append(Object.assign(el('tr'), { innerHTML: '<td colspan="6">No worker has taken it yet.</td>' }));
     attemptList.append(attemptBody);
 
     const eventList = el('ul', 'task-details-events');
@@ -512,6 +635,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   }
 
   kind.addEventListener('change', syncForm);
+  site.addEventListener('change', syncForm);
   frequency.addEventListener('change', syncForm);
   cancelEdit.addEventListener('click', stopEdit);
   form.addEventListener('submit', async (event) => {
@@ -519,6 +643,10 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (submitting || !canWrite) return;
     const body = formBody();
     if (KINDS[body.kind].needsQuery && !body.query) return;
+    if (frequency.value && (!Number.isSafeInteger(body.intervalSeconds) || body.intervalSeconds < 1)) {
+      status.textContent = 'Enter a positive repeat interval in whole seconds.';
+      return;
+    }
     submitting = true;
     submit.disabled = true;
     status.textContent = '';
@@ -544,7 +672,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
           body: JSON.stringify({ id: request.id, ...body }),
         });
         request = null;
-        status.textContent = body.intervalSeconds ? 'Schedule saved.' : 'Task queued.';
+        status.textContent = body.intervalSeconds ? 'Schedule saved.' : body.runAt ? 'Task scheduled.' : 'Task queued.';
       }
       if (inFlight) await inFlight;
       await refresh();
@@ -565,7 +693,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
         scheduleTable.redraw();
         taskRunTable.redraw();
         void refresh();
-        timer = setInterval(() => { if (!document.hidden) void refresh(); }, 5000);
+        timer = setInterval(() => {
+          if (!document.hidden && root.closest('.panel')?.classList.contains('active')) void refresh();
+        }, 5000);
       }
     },
   };

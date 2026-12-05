@@ -527,7 +527,7 @@ function createGoofishApiCapture(options) {
   return {
     responses,
     async attach(page) {
-      page.on('response', async (response) => {
+      const onResponse = async (response) => {
         const url = response.url();
         if (!GOOFISH_SEARCH_API_PATTERN.test(url)) return;
         const contentType = response.headers()['content-type'] || '';
@@ -550,7 +550,9 @@ function createGoofishApiCapture(options) {
           await fs.promises.writeFile(filePath, raw, 'utf8').catch(() => null);
         }
         responses.push({ url, ret, isChallenge, items, rawBytes: Buffer.byteLength(raw) });
-      });
+      };
+      page.on('response', onResponse);
+      return () => page.off('response', onResponse);
     },
     drainItems() {
       const items = [];
@@ -1066,21 +1068,18 @@ async function runRound(page, db, options, state, apiCapture) {
   return { cycleSummary };
 }
 
-// Each invocation owns its page and DB connection. The caller owns the browser.
+// The caller owns the browser and kept tab. Each invocation owns its response listener and DB connection.
 async function runGoofishSearchTask(context, options) {
   const { db } = openMarketplaceHomepageDatabase(options.dbPath);
-  let page;
+  let detach;
   try {
-    page = await context.newPage();
+    const page = context.pages().find((candidate) => !candidate.isClosed()) || await context.newPage();
     const capture = createGoofishApiCapture(options);
-    await capture.attach(page);
+    detach = await capture.attach(page);
     return await runRound(page, db, options, { roundNumber: 1, seedIndex: 0 }, capture);
   } finally {
-    try {
-      if (page) await page.close();
-    } finally {
-      closeMarketplaceHomepageDatabase(db);
-    }
+    detach?.();
+    closeMarketplaceHomepageDatabase(db);
   }
 }
 

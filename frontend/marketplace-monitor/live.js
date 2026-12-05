@@ -3,7 +3,9 @@
 // Live browser page: watch (MJPEG stream in an <img>) and optionally drive a worker's browser.
 (() => {
   const $ = (id) => document.getElementById(id);
-  const token = new URLSearchParams(location.search).get('token') || '';
+  const params = new URLSearchParams(location.search);
+  const token = params.get('token') || '';
+  let selectedProfile = params.get('profile') || '';
   const withToken = (url) => { const u = new URL(url, location.origin); if (token) u.searchParams.set('token', token); return u.pathname + u.search; };
 
   const holder = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2)); // this tab's control lease id
@@ -72,34 +74,282 @@
     return { browser, page };
   }
 
-  function fillSelect(sel, items, value, label) {
-    const keep = sel.value;
-    sel.textContent = '';
-    for (const item of items) {
-      const o = document.createElement('option');
-      o.value = item.value; o.textContent = label(item); sel.append(o);
+  function syncSelectOptions(sel, entries, targetValue) {
+    // Update options in place so polling refreshes never close an open dropdown or lose focus.
+    const focused = document.activeElement === sel;
+    const sameValues = sel.options.length === entries.length
+      && entries.every((entry, index) => sel.options[index].value === entry.value);
+    if (sameValues) {
+      for (let i = 0; i < entries.length; i += 1) {
+        if (sel.options[i].textContent !== entries[i].text) sel.options[i].textContent = entries[i].text;
+      }
+    } else if (!focused) {
+      while (sel.options.length > entries.length) sel.remove(sel.options.length - 1);
+      for (let i = 0; i < entries.length; i += 1) {
+        const option = sel.options[i] || document.createElement('option');
+        if (option.value !== entries[i].value) option.value = entries[i].value;
+        if (option.textContent !== entries[i].text) option.textContent = entries[i].text;
+        if (!option.parentNode) sel.append(option);
+      }
     }
-    sel.value = items.some((i) => i.value === value) ? value : (items.some((i) => i.value === keep) ? keep : items[0]?.value || '');
-    sel.disabled = items.length === 0;
+    const desired = entries.some((i) => i.value === targetValue)
+      ? targetValue
+      : (entries.some((i) => i.value === sel.value) ? sel.value : entries[0]?.value || '');
+    if (!focused && sel.value !== desired) sel.value = desired;
+    sel.disabled = entries.length === 0;
+  }
+
+  function fillSelect(sel, items, value, label, extra = []) {
+    const entries = [...items.map((item) => ({ value: item.value, text: label(item) })), ...extra];
+    syncSelectOptions(sel, entries, value);
   }
 
   // The browser list ends with "＋ Open a browser…" (admin only): choosing it shows the open
   // form instead of switching browsers.
   const OPEN_CHOICE = '__open__';
-  function addOpenChoice(canControl) {
-    const sel = $('browserSel');
-    if (!canControl) return;
-    if (!sel.options.length) {
-      const none = document.createElement('option');
-      none.value = ''; none.textContent = 'No browser running'; sel.append(none);
-    }
-    const o = document.createElement('option');
-    o.value = OPEN_CHOICE; o.textContent = '＋ Open a browser…'; sel.append(o);
-    sel.disabled = false;
+  function openChoiceEntries(browsers, canControl) {
+    if (!canControl) return [];
+    const extra = [];
+    if (!browsers.length) extra.push({ value: '', text: 'No browser running' });
+    extra.push({ value: OPEN_CHOICE, text: '＋ Open a browser…' });
+    return extra;
   }
   function showOpenForm() {
     $('openForm').hidden = false; state.openFormByUser = true;
-    $('openUrl').focus({ preventScroll: false });
+    $('openUrl').focus({ preventScroll: true });
+  }
+  function setText(node, text) {
+    if (node && node.textContent !== text) node.textContent = text;
+  }
+
+  function browserStatusText(b) {
+    if (b.id === state.browserId && state.control) return ['you have control', 'on'];
+    if (b.control?.held) return ['controlled', 'error'];
+    if (b.operator?.availableToWorkers) return ['available', 'on'];
+    if (b.operator) return ['operator', ''];
+    return ['worker', 'live'];
+  }
+
+  function renderBrowserList(browsers) {
+    const list = $('browserList');
+    if (!list) return;
+    setText($('browserCount'), browsers.length ? `(${browsers.length})` : '');
+    const openToggle = $('openToggleBtn');
+    if (openToggle) openToggle.hidden = !state.canControl;
+    const filterBar = $('profileFilterBar');
+    if (filterBar) filterBar.hidden = !selectedProfile;
+
+    if (!browsers.length) {
+      if (list.children.length !== 1 || !list.firstElementChild?.classList.contains('live-instance-empty')) {
+        list.textContent = '';
+        const empty = document.createElement('li');
+        empty.className = 'live-instance-empty';
+        list.append(empty);
+      }
+      setText(list.firstElementChild, selectedProfile ? 'Waiting for this task’s browser…' : 'No browser instances running.');
+      return;
+    }
+
+    const existing = new Map();
+    for (const child of [...list.children]) {
+      if (child.dataset.browserId) existing.set(child.dataset.browserId, child);
+      else child.remove();
+    }
+    const desiredIds = new Set(browsers.map((b) => b.id));
+    for (const [id, node] of existing) {
+      if (!desiredIds.has(id)) { node.remove(); existing.delete(id); }
+    }
+
+    browsers.forEach((b, index) => {
+      let li = existing.get(b.id);
+      if (!li) {
+        li = document.createElement('li');
+        li.className = 'live-instance';
+        li.dataset.browserId = b.id;
+
+        const head = document.createElement('div');
+        head.className = 'live-instance-head';
+        const name = document.createElement('span');
+        name.className = 'live-instance-name';
+        const badge = document.createElement('span');
+        badge.className = 'status';
+        head.append(name, badge);
+
+        const meta = document.createElement('div');
+        meta.className = 'live-instance-meta';
+
+        const actions = document.createElement('div');
+        actions.className = 'live-instance-actions';
+        const ctrlBtn = document.createElement('button');
+        ctrlBtn.type = 'button';
+        ctrlBtn.className = 'secondary';
+        ctrlBtn.dataset.action = 'control';
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'secondary';
+        closeBtn.dataset.action = 'close';
+        closeBtn.textContent = 'Close';
+        actions.append(ctrlBtn, closeBtn);
+
+        li.append(head, meta, actions);
+        li.addEventListener('click', async (event) => {
+          const btn = event.target.closest('button[data-action]');
+          if (btn) {
+            event.stopPropagation();
+            if (btn.dataset.action === 'control') {
+              if (state.browserId !== b.id) {
+                if (state.control) await setControl(false);
+                state.browserId = b.id; state.targetId = ''; state.streamKey = ''; state.collectedRun = '';
+                await refresh();
+                loadCollected();
+              }
+              await setControl(!(state.browserId === b.id && state.control));
+            } else if (btn.dataset.action === 'close') {
+              if (state.browserId === b.id && state.control) await setControl(false);
+              try { await api(`/api/live-browsers/${encodeURIComponent(b.id)}/close`, { method: 'POST' }); }
+              catch (error) { state.lastInput = { type: `close failed: ${error.message}`, ms: 0 }; }
+              if (state.browserId === b.id) stopStream();
+              setTimeout(refresh, 800);
+            }
+            return;
+          }
+          if (state.browserId === b.id) return;
+          if (state.control) await setControl(false);
+          state.browserId = b.id; state.targetId = ''; state.streamKey = ''; state.collectedRun = '';
+          await refresh();
+          loadCollected();
+        });
+      }
+      if (list.children[index] !== li) list.insertBefore(li, list.children[index] || null);
+      const isSelected = b.id === state.browserId;
+      li.classList.toggle('active', isSelected);
+      const [statusLabel, statusCls] = browserStatusText(b);
+      const nameEl = li.querySelector('.live-instance-name');
+      const badgeEl = li.querySelector('.status');
+      const metaEl = li.querySelector('.live-instance-meta');
+      const ctrlBtn = li.querySelector('button[data-action="control"]');
+      const closeBtn = li.querySelector('button[data-action="close"]');
+      setText(nameEl, b.id);
+      if (nameEl.title !== b.id) nameEl.title = b.id;
+      const badgeClass = `status ${statusCls}`.trim();
+      if (badgeEl.className !== badgeClass) badgeEl.className = badgeClass;
+      setText(badgeEl, statusLabel);
+      const activePage = b.pages.find((p) => /^https?:/.test(p.url)) || b.pages[0];
+      const pageSummary = `${b.pages.length} page${b.pages.length === 1 ? '' : 's'}${activePage ? ` · ${(activePage.title || activePage.url || '').slice(0, 48)}` : ''}`;
+      setText(metaEl, pageSummary);
+      if (metaEl.title !== (activePage?.url || '')) metaEl.title = activePage?.url || '';
+      const controllingThis = isSelected && state.control;
+      ctrlBtn.disabled = !state.canControl;
+      setText(ctrlBtn, controllingThis ? 'Release' : 'Take control');
+      closeBtn.hidden = !(b.operator && state.canControl);
+    });
+  }
+
+  async function openProfileInBrowser(profileName, url) {
+    $('openBtn').disabled = true;
+    setText($('openHint'), `Starting ${profileName}…`);
+    try {
+      await api('/api/live-browsers/open', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ profile: profileName, url }),
+      });
+      $('openForm').hidden = true;
+      state.openFormByUser = false;
+      if ($('openNewProfile')) $('openNewProfile').value = '';
+      state.browserId = profileName;
+      state.targetId = '';
+      state.streamKey = '';
+      await refresh();
+      await setControl(true);
+      setText($('openHint'), 'Uses the workers\' profile, so a login you do here is kept for them. It closes by itself after 10 minutes unused.');
+    } catch (error) {
+      $('openForm').hidden = false;
+      state.openFormByUser = true;
+      setText($('openHint'), `Could not open ${profileName}: ${error.message}`);
+    } finally {
+      $('openBtn').disabled = false;
+    }
+  }
+
+  function renderProfileList(profiles, runningBrowsers) {
+    const list = $('profileList');
+    if (!list) return;
+    const all = Array.isArray(profiles) ? profiles : [];
+    setText($('profileCount'), all.length ? `(${all.length})` : '');
+    if (!all.length) {
+      if (list.children.length !== 1 || !list.firstElementChild?.classList.contains('live-instance-empty')) {
+        list.textContent = '';
+        const empty = document.createElement('li');
+        empty.className = 'live-instance-empty';
+        list.append(empty);
+      }
+      setText(list.firstElementChild, 'No saved browser profiles found.');
+      return;
+    }
+    const runningById = new Map((runningBrowsers || []).map((b) => [b.id, b]));
+    const existing = new Map();
+    for (const child of [...list.children]) {
+      if (child.dataset.profileName) existing.set(child.dataset.profileName, child);
+      else child.remove();
+    }
+    const desired = new Set(all);
+    for (const [name, node] of existing) {
+      if (!desired.has(name)) { node.remove(); existing.delete(name); }
+    }
+    all.forEach((profileName, index) => {
+      let li = existing.get(profileName);
+      if (!li) {
+        li = document.createElement('li');
+        li.className = 'live-profile-row';
+        li.dataset.profileName = profileName;
+        const nameEl = document.createElement('span');
+        nameEl.className = 'live-profile-name';
+        const statusEl = document.createElement('span');
+        statusEl.className = 'status';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'secondary';
+        li.append(nameEl, statusEl, btn);
+        btn.addEventListener('click', async () => {
+          const running = state.allBrowsers?.find((b) => b.id === profileName);
+          if (running) {
+            selectedProfile = '';
+            if (state.browserId !== profileName) {
+              if (state.control) await setControl(false);
+              state.browserId = profileName; state.targetId = ''; state.streamKey = ''; state.collectedRun = '';
+              await refresh();
+              loadCollected();
+            }
+            return;
+          }
+          if (!state.canControl) return;
+          const defaultUrl = /goofish/i.test(profileName) ? 'https://www.goofish.com/' : 'https://www.facebook.com/marketplace/';
+          btn.disabled = true;
+          try { await openProfileInBrowser(profileName, defaultUrl); }
+          finally { btn.disabled = false; }
+        });
+      }
+      if (list.children[index] !== li) list.insertBefore(li, list.children[index] || null);
+      const running = runningById.get(profileName);
+      const nameEl = li.querySelector('.live-profile-name');
+      const statusEl = li.querySelector('.status');
+      const btn = li.querySelector('button');
+      setText(nameEl, profileName);
+      if (nameEl.title !== profileName) nameEl.title = profileName;
+      const stClass = running ? 'status live' : 'status';
+      if (statusEl.className !== stClass) statusEl.className = stClass;
+      setText(statusEl, running ? 'running' : 'idle');
+      if (running) {
+        btn.hidden = false;
+        btn.disabled = false;
+        setText(btn, state.browserId === profileName ? 'Viewing' : 'View');
+      } else {
+        btn.hidden = !state.canControl;
+        btn.disabled = !state.canControl;
+        setText(btn, 'Open');
+      }
+    });
   }
 
   async function refresh() {
@@ -112,36 +362,49 @@
       if (state.streamKey) renderStatus(); else showMsg(error.message);
       return;
     }
-    state.browsers = data.browsers;
+    state.allBrowsers = data.browsers || [];
+    const browsers = selectedProfile
+      ? data.browsers.filter((browser) => browser.profileId === selectedProfile || browser.id === selectedProfile)
+      : data.browsers;
+    state.browsers = browsers;
     state.canControl = data.canControl;
     state.canCollect = data.canCollect;
-    if (!$('openProfile').options.length) fillSelect($('openProfile'), data.profiles.map((p) => ({ value: p })), 'facebook-marketplace', (i) => i.value);
+    fillSelect($('openProfile'), (data.profiles || []).map((p) => ({ value: p })), $('openProfile').value || 'facebook-marketplace', (i) => i.value);
     $('openProfile').disabled = false;
+    renderProfileList(data.profiles || [], data.browsers || []);
     $('controlBtn').disabled = !data.canControl;
     $('controlBtn').title = data.canControl ? 'Send your clicks, scrolling and typing to this browser' : 'Needs the admin token';
-    if (!data.browsers.length) {
+    if (!browsers.length) {
       state.browserId = state.targetId = '';
-      fillSelect($('browserSel'), [], '', () => '');
-      addOpenChoice(data.canControl);
+      fillSelect($('browserSel'), [], '', () => '', openChoiceEntries([], data.canControl && !selectedProfile));
       fillSelect($('pageSel'), [], '', () => '');
+      renderBrowserList([]);
       stopStream();
-      showMsg(data.canControl
-        ? 'No browser is running.\nOpen one yourself (Running → ＋ Open a browser…), or start a worker from the Workers tab.'
+      showMsg(selectedProfile ? 'Waiting for this task’s browser to appear.' : data.canControl
+        ? 'No browser is running.\nOpen one yourself (＋ Open), or start a worker from the Workers tab.'
         : 'No browser is running.\nStart a worker from the Workers tab; it will appear here within a few seconds.');
-      $('openForm').hidden = !data.canControl;
+      $('openForm').hidden = Boolean(selectedProfile) || !data.canControl;
       $('closeBrowserBtn').hidden = true;
       renderKind(null);
       renderRecording(null);
-      $('authChip').textContent = 'Facebook: –'; state.authFor = '';
+      setText($('authChip'), 'Facebook: –'); state.authFor = '';
       renderStatus();
       return;
     }
     if (!state.openFormByUser) $('openForm').hidden = true;   // shown automatically only while nothing runs
-    const followed = followListing(data.browsers);
-    if (!data.browsers.some((b) => b.id === state.browserId)) state.browserId = data.browsers[0].id;
-    fillSelect($('browserSel'), data.browsers.map((b) => ({ value: b.id, b })), state.browserId, (i) => `${i.b.id} (${i.b.pages.length} page${i.b.pages.length === 1 ? '' : 's'})`);
-    state.browserId = $('browserSel').value;
-    addOpenChoice(data.canControl);
+    const followed = !selectedProfile && followListing(browsers);
+    if (!browsers.some((b) => b.id === state.browserId)) state.browserId = browsers[0].id;
+    fillSelect(
+      $('browserSel'),
+      browsers.map((b) => ({ value: b.id, b })),
+      state.browserId,
+      (i) => `${i.b.id} (${i.b.pages.length} page${i.b.pages.length === 1 ? '' : 's'})`,
+      openChoiceEntries(browsers, data.canControl && !selectedProfile),
+    );
+    if (document.activeElement !== $('browserSel') && $('browserSel').value && $('browserSel').value !== OPEN_CHOICE) {
+      state.browserId = $('browserSel').value;
+    }
+    renderBrowserList(browsers);
     const { browser } = current();
     const pages = browser.pages;
     const known = knownTargets.get(browser.id);
@@ -160,16 +423,21 @@
     }
     if (!pages.some((p) => p.targetId === state.targetId)) state.targetId = (pages.find((p) => /^https?:/.test(p.url)) || pages[0])?.targetId || '';
     fillSelect($('pageSel'), pages.map((p) => ({ value: p.targetId, p })), state.targetId, (i) => (i.p.title || i.p.url || 'blank').slice(0, 80));
-    state.targetId = $('pageSel').value;
+    if (document.activeElement !== $('pageSel')) state.targetId = $('pageSel').value;
     if (state.control && !browser.control?.held) applyControl(false);   // lease ended on the server
     const { page } = current();
-    if (page && document.activeElement !== $('urlBox')) $('urlBox').value = page.url;
+    if (page && document.activeElement !== $('urlBox') && $('urlBox').value !== page.url) $('urlBox').value = page.url;
     $('closeBrowserBtn').hidden = !(browser.operator && state.canControl);
     renderKind(page);
     renderRecording(browser);
     if (state.authFor !== browser.id) { state.authFor = browser.id; loadAuth(); }
     autoCollect(page);
-    startStream();
+    if (!state.targetId) {
+      stopStream();
+      showMsg(`Browser ${browser.id} is running with no open pages.`);
+    } else {
+      startStream();
+    }
     renderStatus();
     if (followed === 'browser') loadCollected();
   }
@@ -209,8 +477,9 @@
 
   function renderStatus() {                 // same .status chips the dashboard uses for worker state
     const { browser, page } = current();
-    const s = $('status'); s.textContent = '';
-    const chip = (text, cls = '') => { const c = document.createElement('span'); c.className = `status ${cls}`.trim(); c.textContent = text; s.append(c); };
+    const s = $('status');
+    const chips = [];
+    const chip = (text, cls = '') => chips.push([text, `status ${cls}`.trim()]);
     chip(state.streamKey ? '● streaming' : '○ not streaming', state.streamKey ? 'live' : '');
     if (browser) chip(`${browser.id} · ${browser.browser || 'Chromium'}`);
     if (page) chip(`viewers ${page.streaming || 0}`);
@@ -218,29 +487,37 @@
     const c = browser?.control;
     if (c?.held && c.workerWaiting) chip(`worker paused before ${c.waitingBefore} (pid ${c.workerPid})`, 'pending');
     else if (c?.held && c.workerPaused) chip(`worker pausing… finishing its current step (pid ${c.workerPid})`, 'processing');
+    else if (browser?.operator?.availableToWorkers) chip('available to workers', 'on');
     else if (browser?.operator) chip('opened by hand · closes after 10 min unused', '');
     else if (c?.held) chip('no worker attached to pause', '');
     if (c?.held && !state.control) chip('someone else has control', 'error');
     if (state.refreshError) chip(`server not answering: ${state.refreshError}`, 'error');
     if (state.lastInput) chip(`last input ${state.lastInput.type} · ${state.lastInput.ms} ms`, /failed/.test(state.lastInput.type) ? 'error' : '');
+    while (s.children.length > chips.length) s.lastElementChild.remove();
+    chips.forEach(([text, cls], index) => {
+      let node = s.children[index];
+      if (!node) { node = document.createElement('span'); s.append(node); }
+      if (node.className !== cls) node.className = cls;
+      if (node.textContent !== text) node.textContent = text;
+    });
   }
 
   // ---------------- open / close a browser by hand
+  $('openToggleBtn')?.addEventListener('click', () => {
+    if ($('openForm').hidden) showOpenForm();
+    else { $('openForm').hidden = true; state.openFormByUser = false; }
+  });
+  $('clearProfileFilter')?.addEventListener('click', () => {
+    selectedProfile = '';
+    refresh();
+  });
   $('openCancel').addEventListener('click', () => { $('openForm').hidden = true; state.openFormByUser = false; });
   $('openForm').addEventListener('submit', async (event) => {
     event.preventDefault();
-    $('openBtn').disabled = true; $('openHint').textContent = 'Starting the browser…';
-    try {
-      await api('/api/live-browsers/open', { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ profile: $('openProfile').value, url: $('openUrl').value.trim() }) });
-      $('openForm').hidden = true; state.openFormByUser = false;
-      state.browserId = $('openProfile').value; state.targetId = ''; state.streamKey = '';
-      await refresh();
-      await setControl(true);                 // you opened it to use it
-      $('openHint').textContent = 'Uses the workers\' profile, so a Facebook login you do here is kept for them. It closes by itself after 10 minutes unused.';
-    } catch (error) {
-      $('openHint').textContent = `Could not open: ${error.message}`;
-    } finally { $('openBtn').disabled = false; }
+    const typed = $('openNewProfile')?.value.trim() || '';
+    const profileName = typed || $('openProfile').value;
+    if (!profileName) return;
+    await openProfileInBrowser(profileName, $('openUrl').value.trim());
   });
   $('closeBrowserBtn').addEventListener('click', async () => {
     if (state.control) await setControl(false);
@@ -436,39 +713,87 @@
     $('recDot').style.color = rec ? 'var(--bad)' : '';
     for (const id of ['sessionName', 'sessionSave', 'sessionSel', 'sessionRestore', 'sessionDelete']) $(id).disabled = !can;
   }
+  $('recCopyIdBtn')?.addEventListener('click', async () => {
+    const id = $('recFinishedId')?.textContent || '';
+    if (!id) return;
+    try {
+      await navigator.clipboard.writeText(id);
+      setText($('recCopyIdBtn'), 'Copied');
+      setTimeout(() => setText($('recCopyIdBtn'), 'Copy ID'), 1500);
+    } catch {}
+  });
   $('recBtn').addEventListener('click', async () => {
     const { browser } = current();
     if (!browser) return;
+    const stopping = Boolean(browser.recording);
     try {
-      await api(`/api/live-browsers/${encodeURIComponent(state.browserId)}/record?target=${encodeURIComponent(state.targetId)}`, {
+      const reply = await api(`/api/live-browsers/${encodeURIComponent(state.browserId)}/record?target=${encodeURIComponent(state.targetId)}`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(browser.recording ? { action: 'stop' } : { action: 'start', label: $('recLabel').value.trim() }),
+        body: JSON.stringify(stopping ? { action: 'stop' } : { action: 'start', label: $('recLabel').value.trim() }),
       });
-      if (browser.recording) $('recLabel').value = '';
-      $('recHint').textContent = browser.recording ? 'Recording saved: see the list below.' : 'Recording. Every page and every click/key is being kept.';
-    } catch (error) { $('recHint').textContent = `Recording: ${error.message}`; }
+      if (stopping) {
+        $('recLabel').value = '';
+        const recId = reply?.id || '';
+        if (recId && $('recFinishedBar')) {
+          $('recFinishedBar').hidden = false;
+          setText($('recFinishedId'), recId);
+          const link = $('recFinishedLink');
+          if (link) link.href = withToken(`/app/recording.html?id=${encodeURIComponent(recId)}`);
+        }
+        setText($('recHint'), recId
+          ? `Recording saved (${recId}): ${reply?.pages?.length ?? 0} pages, ${reply?.events ?? 0} events.`
+          : 'Recording saved: see the list below.');
+      } else {
+        if ($('recFinishedBar')) $('recFinishedBar').hidden = true;
+        const startedId = reply?.id ? ` (${reply.id})` : '';
+        setText($('recHint'), `Recording${startedId}. Every page and every click/key is being kept.`);
+      }
+    } catch (error) { setText($('recHint'), `Recording: ${error.message}`); }
     await refresh(); loadRecordings();
   });
   $('recSnapBtn').addEventListener('click', () => api(`/api/live-browsers/${encodeURIComponent(state.browserId)}/record?target=${encodeURIComponent(state.targetId)}`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'snapshot' }) }).then(refresh).catch(() => {}));
   setInterval(() => renderRecording(current().browser), 1000);   // keep the REC clock moving
 
+  let lastRecordingsSig = '';
   async function loadRecordings() {
-    if (!state.canControl) { $('recList').innerHTML = '<tr><td colspan="4">Recordings need the admin token.</td></tr>'; return; }
+    if (!state.canControl) {
+      if (lastRecordingsSig !== 'no-admin') {
+        lastRecordingsSig = 'no-admin';
+        $('recList').innerHTML = '<tr><td colspan="4">Recordings need the admin token.</td></tr>';
+      }
+      return;
+    }
     let data;
     try { data = await api('/api/live-recordings'); } catch { return; }
+    const rows = (data.recordings || []).slice(0, 20);
+    const sig = JSON.stringify(rows.map((r) => [r.id, r.startedAt, r.label, r.pages?.length, r.events, r.recording, r.authChanges]));
+    if (sig === lastRecordingsSig) return;
+    lastRecordingsSig = sig;
+    const panel = $('recordingsPanel');
+    const prevTop = panel?.scrollTop || 0;
     const body = $('recList'); body.textContent = '';
-    if (!data.recordings.length) { body.innerHTML = '<tr><td colspan="4">No recordings yet.</td></tr>'; return; }
-    for (const r of data.recordings.slice(0, 20)) {
+    if (!rows.length) { body.innerHTML = '<tr><td colspan="4">No recordings yet.</td></tr>'; return; }
+    for (const r of rows) {
       const tr = document.createElement('tr');
       const signIn = r.authChanges?.length ? ` · ${r.authChanges.map((a) => (a.facebookLoggedIn ? 'signed in' : 'signed out')).join(' → ')}` : '';
-      const cells = [new Date(r.startedAt).toLocaleString([], { hour12: false, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }), r.label || '(no label)', `${r.pages.length} · ${r.events} events${signIn}`];
-      for (const value of cells) { const td = document.createElement('td'); td.textContent = value; tr.append(td); }
+      const tdTime = document.createElement('td');
+      tdTime.textContent = new Date(r.startedAt).toLocaleString([], { hour12: false, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+      const tdLabel = document.createElement('td');
+      const labelText = document.createElement('span');
+      labelText.textContent = r.label || '(no label)';
+      const idSub = document.createElement('span');
+      idSub.className = 'live-rec-id-sub';
+      idSub.textContent = r.id;
+      tdLabel.append(labelText, idSub);
+      const tdStats = document.createElement('td');
+      tdStats.textContent = `${r.pages.length} · ${r.events} events${signIn}`;
       const td = document.createElement('td'); const a = document.createElement('a');
       a.href = withToken(`/app/recording.html?id=${encodeURIComponent(r.id)}`); a.textContent = r.recording ? 'recording… view' : 'View';
       if (embedded) { a.target = '_blank'; a.rel = 'noopener'; }   // keep the dashboard where it is
-      td.append(a); tr.append(td); body.append(tr);
+      td.append(a); tr.append(tdTime, tdLabel, tdStats, td); body.append(tr);
     }
+    if (panel) panel.scrollTop = prevTop;
   }
 
   // ---------------- collected this session: every listing collected at this browser in the
@@ -670,20 +995,33 @@
     li.append(line);
     return li;
   }
+  let lastEventsSig = '';
   function renderEvents(events) {
-    const list = $('eventsList'); list.textContent = '';
     const groups = groupEvents(events);
-    $('eventsCount').textContent = groups.length ? `(${groups.length})` : '';
+    setText($('eventsCount'), groups.length ? `(${groups.length})` : '');
+    const sig = JSON.stringify(groups.map((g) => g.map((e) => [e.event_id, e.event_at, e.event_type, e.listing_id, e.error])));
+    if (sig === lastEventsSig) return;
+    lastEventsSig = sig;
+    const panel = $('eventsPanel');
+    const prevTop = panel?.scrollTop || 0;
+    const list = $('eventsList'); list.textContent = '';
     if (!groups.length) { list.append(el('li', 'empty', 'No events in this session yet.')); return; }
     for (const group of groups) list.append(eventEntry(group));
+    if (panel) panel.scrollTop = prevTop;
   }
 
+  let lastCollectedSig = '';
   async function loadCollected() {
     // the browser on screen; with none running, the last one shown or the profile picked to open
-    const browserId = state.browserId || state.lastBrowserId || $('openProfile').value || '';
+    const browserId = state.browserId || (!selectedProfile && (state.lastBrowserId || $('openProfile').value)) || '';
     if (state.browserId) state.lastBrowserId = state.browserId;
     const body = $('collectedList');
-    const say = (text) => { body.textContent = ''; body.append(el('li', 'empty', text)); };
+    const say = (text) => {
+      if (lastCollectedSig === `empty:${text}`) return;
+      lastCollectedSig = `empty:${text}`;
+      body.textContent = '';
+      body.append(el('li', 'empty', text));
+    };
     if (!browserId) { say('No browser yet.'); return; }
     let data;
     try {
@@ -708,20 +1046,26 @@
       return !show || (show === 'detail' ? detailed : !detailed);
     });
     const details = (data.items || []).filter((item) => (item.event_types || []).some((t) => t !== 'listing_observed')).length;
-    $('collectedCount').textContent = data.items?.length ? `(${data.items.length})` : '';
-    $('collectedHint').textContent = data.runId
+    setText($('collectedCount'), data.items?.length ? `(${data.items.length})` : '');
+    setText($('collectedHint'), data.runId
       ? `${data.items.length} listing${data.items.length === 1 ? '' : 's'} · ${details} opened · ${data.items.length - details} seen as cards${data.runId === data.currentRunId ? '' : ' · an earlier session'}`
-      : 'Nothing collected at this browser yet. “Collect this page” (or auto-collect) adds listings here.';
+      : 'Nothing collected at this browser yet. “Collect this page” (or auto-collect) adds listings here.');
     renderEvents(data.events || []);
     if (!items.length) { say(data.items?.length ? 'Nothing of this kind in this session.' : 'Nothing collected in this session yet.'); return; }
+    const sig = JSON.stringify(items.map((i) => [i.listing_id, i.last_event_at, i.detail_price, i.card_title, i.event_types]));
+    if (sig === lastCollectedSig) return;
+    lastCollectedSig = sig;
+    const panel = $('collectedPanel');
+    const prevTop = panel?.scrollTop || 0;
     body.textContent = '';
     for (const item of items) body.append(collectedRow(item));
+    if (panel) panel.scrollTop = prevTop;
   }
   $('runSel').addEventListener('change', () => { state.collectedRun = $('runSel').value; loadCollected(); });
   $('openProfile').addEventListener('change', () => { if (!state.browserId) { state.lastBrowserId = ''; state.collectedRun = ''; loadCollected(); } });
   $('collectedShow').addEventListener('change', loadCollected);
   $('newRunBtn').addEventListener('click', async () => {
-    const browserId = state.browserId || state.lastBrowserId || $('openProfile').value;
+    const browserId = state.browserId || (!selectedProfile && (state.lastBrowserId || $('openProfile').value));
     if (!browserId) return;
     try {
       await api('/api/live-collected/new', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ browser: browserId }) });
@@ -736,25 +1080,42 @@
     if (!state.canControl) return;
     try {
       const data = await api('/api/live-sessions');
-      const keep = $('sessionSel').value;
-      $('sessionSel').textContent = '';
-      if (!data.sessions.length) { const o = document.createElement('option'); o.value = ''; o.textContent = 'no saved sessions'; $('sessionSel').append(o); }
-      for (const x of data.sessions) {
-        const o = document.createElement('option'); o.value = x.name;
-        o.textContent = `${x.name} · ${x.facebookLoggedIn ? 'signed in' : 'signed out'} · ${new Date(x.savedAt).toLocaleDateString()}`;
-        $('sessionSel').append(o);
-      }
-      if ([...$('sessionSel').options].some((o) => o.value === keep)) $('sessionSel').value = keep;
+      const entries = data.sessions.length
+        ? data.sessions.map((x) => {
+          const sites = [
+            x.facebookLoggedIn ? 'FB ✓' : null,
+            x.goofishLoggedIn ? 'Goofish ✓' : null,
+          ].filter(Boolean).join(', ') || 'signed out';
+          return {
+            value: x.name,
+            text: `${x.name} · ${sites}${x.fromBrowser ? ` · ${x.fromBrowser}` : ''} · ${new Date(x.savedAt).toLocaleDateString()}`,
+          };
+        })
+        : [{ value: '', text: 'no saved snapshots' }];
+      syncSelectOptions($('sessionSel'), entries, $('sessionSel').value);
     } catch {}
   }
   async function loadAuth() {
     const { browser } = current();
-    if (!browser || !state.canControl) { $('authChip').textContent = 'Facebook: –'; return; }
+    if (!browser || !state.canControl) {
+      setText($('authChip'), 'Facebook: –');
+      setText($('goofishAuthChip'), 'Goofish: –');
+      setText($('authDetail'), browser ? 'Needs admin token to inspect cookies.' : 'Select a running browser to inspect its cookies.');
+      return;
+    }
     try {
       const st = await api(`/api/live-browsers/${encodeURIComponent(state.browserId)}/session`);
-      $('authChip').textContent = st.facebookLoggedIn ? 'Facebook: signed in' : 'Facebook: signed out';
+      setText($('authChip'), st.facebookLoggedIn ? 'Facebook: signed in' : 'Facebook: signed out');
       $('authChip').className = `status ${st.facebookLoggedIn ? 'done' : 'pending'}`;
-    } catch { $('authChip').textContent = 'Facebook: ?'; }
+      if ($('goofishAuthChip')) {
+        setText($('goofishAuthChip'), st.goofishLoggedIn ? 'Goofish: signed in' : 'Goofish: signed out');
+        $('goofishAuthChip').className = `status ${st.goofishLoggedIn ? 'done' : 'pending'}`;
+      }
+      setText($('authDetail'), `${browser.id}: ${st.cookieCount || 0} cookies across ${(st.domains || []).length} domains`);
+    } catch {
+      setText($('authChip'), 'Facebook: ?');
+      setText($('goofishAuthChip'), 'Goofish: ?');
+    }
   }
   const sessionCall = async (action, name) => api(`/api/live-browsers/${encodeURIComponent(state.browserId)}/session`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, name }) });

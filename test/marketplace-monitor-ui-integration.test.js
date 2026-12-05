@@ -449,35 +449,49 @@ test('Tasks page queues and schedules every kind, edits and deletes schedules, a
     const row = page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'Pentax 67' });
     await row.waitFor();
     assert.match(await row.innerText(), /Every 5 min/);
-    assert.match(await row.innerText(), /Goofish search/);
+    await row.getByText('Goofish', { exact: true }).waitFor();
+    await row.getByText('Search', { exact: true }).waitFor();
     assert.match(await row.innerText(), /S-XYZ789/);
-    assert.deepEqual(submissions.map(({ kind, query, intervalSeconds }) => ({ kind, query, intervalSeconds })),
-      [{ kind: 'goofish_search', query: 'Pentax 67', intervalSeconds: 300 }]);
+    assert.equal(await row.getByRole('button', { name: 'Run now' }).isDisabled(), true);
+    assert.deepEqual(submissions.map(({ kind, marketplace, operation, query, intervalSeconds }) => ({ kind, marketplace, operation, query, intervalSeconds })),
+      [{ kind: 'goofish_search', marketplace: 'goofish', operation: 'search', query: 'Pentax 67', intervalSeconds: 300 }]);
     await row.getByRole('button', { name: 'Pause schedule' }).click();
-    await row.getByText('Paused', { exact: true }).waitFor();
+    await row.getByText(/^Paused · /).waitFor();
     await row.getByRole('button', { name: 'Resume schedule' }).waitFor();
 
     // edit it into a Facebook search every 15 minutes
     await row.getByRole('button', { name: 'Edit' }).click();
     await page.getByRole('heading', { name: 'Edit schedule S-XYZ789' }).waitFor();
     assert.equal(await page.getByLabel('Search keywords').inputValue(), 'Pentax 67');
-    await page.locator('#taskQueue form').getByLabel('Kind').selectOption('facebook_search');
+    await page.locator('#taskQueue form').getByLabel('Site').selectOption('facebook');
     await page.getByLabel('Search keywords').fill('Mamiya 7');
-    await page.getByLabel('Schedule', { exact: true }).selectOption('900');
+    await page.getByLabel('Schedule', { exact: true }).selectOption('custom');
+    await page.getByLabel('Repeat every').fill('2');
+    await page.getByLabel('Interval unit').selectOption('604800');
+    await page.getByLabel('Next run', { exact: true }).fill('2030-06-01T10:15');
+    const runAt = await page.evaluate(() => new Date('2030-06-01T10:15').toISOString());
     await page.getByRole('button', { name: 'Save changes' }).click();
     const edited = page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'Mamiya 7' });
     await edited.waitFor();
-    assert.match(await edited.innerText(), /Facebook search/);
-    assert.deepEqual(edits, [{ kind: 'facebook_search', query: 'Mamiya 7', intervalSeconds: 900 }]);
+    await edited.getByText('Facebook', { exact: true }).waitFor();
+    await edited.getByText('Search', { exact: true }).waitFor();
+    await edited.getByText('Every 2 wk').waitFor();
+    assert.equal(await edited.getByRole('button', { name: 'Run now' }).isDisabled(), true);
+    assert.deepEqual(edits, [{ kind: 'facebook_search', marketplace: 'facebook', operation: 'search', query: 'Mamiya 7', intervalSeconds: 1209600, runAt }]);
     await page.getByRole('heading', { name: 'New task' }).waitFor();
+    schedules[0].latestTask = { status: 'succeeded', endedAt: '2027-01-02T15:16:17.000Z' };
+    await page.reload();
+    await edited.getByText(/^Completed · /).waitFor();
+    assert.equal(await edited.getByRole('button', { name: 'Run now' }).isEnabled(), true);
 
     // a Facebook homepage run, queued once: no keywords needed
-    await page.locator('#taskQueue form').getByLabel('Kind').selectOption('facebook_homepage');
+    await page.locator('#taskQueue form').getByLabel('Site').selectOption('facebook');
+    await page.locator('#taskQueue form').getByLabel('Kind').selectOption('homepage');
     assert.equal(await page.getByLabel('Search keywords').isVisible(), false);
     await page.getByLabel('Max listings').fill('40');
     await page.getByRole('button', { name: 'Queue task' }).click();
     await page.getByText('Task queued.').waitFor();
-    assert.deepEqual(queued.map(({ kind, maxItems }) => ({ kind, maxItems })), [{ kind: 'facebook_homepage', maxItems: 40 }]);
+    assert.deepEqual(queued.map(({ kind, marketplace, operation, maxItems }) => ({ kind, marketplace, operation, maxItems })), [{ kind: 'facebook_homepage', marketplace: 'facebook', operation: 'homepage', maxItems: 40 }]);
 
     // delete the schedule
     page.once('dialog', (dialog) => dialog.accept());
@@ -497,11 +511,67 @@ test('Tasks page queues and schedules every kind, edits and deletes schedules, a
     const details = page.getByRole('dialog', { name: 'Task details' });
     await details.getByText('FD-ABC123 Resolve Facebook camera').waitFor();
     await details.getByText('fb-worker').waitFor();
+    await details.getByRole('columnheader', { name: 'Ended' }).waitFor();
     assert.match(await details.getByRole('link', { name: 'Facebook camera body' }).getAttribute('href'), /open=1234567890/);
     await details.getByRole('button', { name: 'Close' }).click();
 
     await facebookTask.getByRole('button', { name: 'Cancel task' }).click();
     await facebookTask.getByText('Cancelled', { exact: true }).waitFor();
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('a running task opens its assigned profile directly in Live View', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(5_000);
+  const profileId = 'b'.repeat(64);
+  const task = {
+    task: { taskId: 'active-task', strategy: 'goofish_search', payload: { query: 'Pentax 67' } },
+    sessionId: 's1', status: 'running', attempt: 1, browserProfileId: profileId,
+  };
+  const workers = [];
+  try {
+    await context.route(/\/api\/live-browsers(?:\?|$)/, (route) => route.fulfill({ json: {
+      profiles: ['other-profile', 'goofish-search-explorer'],
+      browsers: [
+        { id: 'other-profile', profileId: 'a'.repeat(64), pages: [] },
+        { id: 'goofish-search-explorer', profileId, pages: [] },
+      ],
+      canControl: false,
+      canCollect: false,
+    } }));
+    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [task], workers, canWrite: false } }));
+    await page.route(/\/api\/tasks\/active-task\?/, (route) => route.fulfill({ json: { task } }));
+    await page.goto(baseUrl + '/?token=read-token#/tasks');
+    const row = page.getByRole('row').filter({ hasText: 'Pentax 67' });
+    const link = row.getByRole('link', { name: 'Go to Live View' });
+    await link.waitFor();
+    const [live] = await Promise.all([page.waitForEvent('popup'), link.click()]);
+    await live.waitForFunction(() => document.querySelector('#browserSel')?.value === 'goofish-search-explorer', { timeout: 5_000 });
+    const liveUrl = new URL(live.url());
+    assert.equal(liveUrl.searchParams.get('token'), 'read-token');
+    assert.equal(liveUrl.searchParams.get('profile'), profileId);
+    assert.deepEqual(await live.locator('#browserSel option').allTextContents(), ['goofish-search-explorer (0 pages)']);
+    await live.locator('#browserList [data-browser-id="goofish-search-explorer"]').waitFor();
+    await page.getByRole('button', { name: 'Browsers', exact: true }).waitFor();
+    // Clicking Show all reveals all running browser instances in the management list and preserves existing DOM nodes across refreshes.
+    await live.evaluate(() => { window.__gfRow = document.querySelector('#browserList [data-browser-id="goofish-search-explorer"]'); });
+    await live.getByRole('button', { name: 'Show all' }).click();
+    await live.locator('#browserList [data-browser-id="other-profile"]').waitFor();
+    assert.equal(await live.evaluate(() => window.__gfRow === document.querySelector('#browserList [data-browser-id="goofish-search-explorer"]')), true);
+    assert.equal(await page.getByRole('dialog', { name: 'Task details' }).isVisible(), false);
+    await row.getByText('Pentax 67').click();
+    const taskDialog = page.getByRole('dialog', { name: 'Task details' });
+    await taskDialog.getByRole('link', { name: 'Go to Live View' }).waitFor();
+    // Clicking outside the modal closes it.
+    await page.mouse.click(4, 4);
+    await taskDialog.waitFor({ state: 'hidden', timeout: 3_000 });
   } finally {
     await browser.close();
     await mockServer.close();

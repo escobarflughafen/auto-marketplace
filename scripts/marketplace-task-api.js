@@ -20,33 +20,163 @@ function requestId(value) {
   return value;
 }
 
-function checkWorkflow(body) {
+function normalizeWorkflow(body) {
   if (body.workflowId != null && body.workflowId !== 'goofish-search-explore') {
     throw badRequest('This task queue supports Goofish search and Facebook homepage and search.');
   }
-  if (body.kind != null && !TASK_KINDS.has(body.kind)) throw badRequest('Unknown kind of task.');
+  if (body.marketplace == null && body.operation == null) {
+    if (body.kind != null && !TASK_KINDS.has(body.kind)) throw badRequest('Unknown kind of task.');
+    return body;
+  }
+  if (typeof body.marketplace !== 'string' || typeof body.operation !== 'string') {
+    throw badRequest('A task needs a marketplace and an operation.');
+  }
+  const kind = `${body.marketplace}_${body.operation}`;
+  if (!TASK_KINDS.has(kind) || (body.kind != null && body.kind !== kind)) {
+    throw badRequest('Unsupported marketplace and operation for this task.');
+  }
+  return { ...body, kind };
 }
 
-function intervalMs(body) {
-  const interval = body.intervalSeconds;
-  if (!Number.isSafeInteger(interval) || interval < 60 || interval > 604800) {
-    throw badRequest('Schedule interval must be between 60 seconds and one week.');
+function scheduledTime(value) {
+  if (value == null || value === '') return undefined;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(value) || !/(?:Z|[+-]\d\d:\d\d)$/.test(value)) {
+    throw badRequest('Enter a schedule time with a time zone.');
   }
-  return interval * 1000;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time) || time > Date.UTC(9999, 0, 1)) throw badRequest('Invalid schedule time.');
+  return new Date(time).toISOString();
+}
+
+function intervalMs(body, start) {
+  const duration = body.intervalSeconds * 1000;
+  const maximum = Date.UTC(9999, 0, 1) - Math.max(Date.now(), start ? Date.parse(start) : 0);
+  if (!Number.isSafeInteger(body.intervalSeconds) || body.intervalSeconds < 1 || duration > maximum) {
+    throw badRequest('Enter a positive interval in whole seconds that fits the scheduling calendar.');
+  }
+  return duration;
+}
+
+const VALID_READINESS = new Set(['ready', 'unknown', 'blocked', 'draining', 'profile_busy']);
+
+// Derive each host's capabilities from registration. Supports the per-host list and,
+// for one release, the legacy flat capability flags from older workers.
+function registeredHostsFromCapabilities(capabilities) {
+  if (!capabilities || typeof capabilities !== 'object') return [];
+  if (Array.isArray(capabilities.hosts) && capabilities.hosts.length > 0) {
+    const hosts = [];
+    for (const entry of capabilities.hosts) {
+      const site = entry?.site === 'goofish' || entry?.site === 'facebook' ? entry.site : '';
+      if (!site) continue;
+      const kinds = new Set(Array.isArray(entry.jobKinds) ? entry.jobKinds : []);
+      const canCollect = kinds.has('collect_search_results');
+      const canResolve = kinds.has('resolve_backlog_listing');
+      const siteCapabilities = site === 'goofish'
+        ? [...(canCollect ? [GOOFISH_SEARCH] : []), ...(canResolve ? [GOOFISH_RESOLVE] : [])]
+        : [...(canResolve ? [FACEBOOK_RESOLVE] : []), ...(canCollect ? [FACEBOOK_HOMEPAGE, FACEBOOK_SEARCH] : [])];
+      const publicCapabilities = site === 'goofish' && canResolve ? [FACEBOOK_RESOLVE] : [];
+      if (!siteCapabilities.length && !publicCapabilities.length) continue;
+      hosts.push({
+        profileId: String(entry.profileId || ''),
+        site,
+        capabilities: siteCapabilities,
+        publicCapabilities,
+        resolving: canResolve,
+      });
+    }
+    return hosts;
+  }
+  const hosts = [];
+  if (capabilities.leasedGoofish === true) {
+    const canResolve = capabilities.leasedGoofishResolve === true;
+    const publicFacebook = capabilities.publicFacebookResolve === true;
+    hosts.push({
+      profileId: String(capabilities.goofishProfileId || ''),
+      site: 'goofish',
+      capabilities: [GOOFISH_SEARCH, ...(canResolve ? [GOOFISH_RESOLVE] : [])],
+      publicCapabilities: publicFacebook ? [FACEBOOK_RESOLVE] : [],
+      resolving: canResolve || publicFacebook,
+    });
+  }
+  if (capabilities.leasedFacebookResolve === true) {
+    const canCollect = capabilities.leasedFacebookCollect === true;
+    hosts.push({
+      profileId: String(capabilities.facebookProfileId || ''),
+      site: 'facebook',
+      capabilities: [FACEBOOK_RESOLVE, ...(canCollect ? [FACEBOOK_HOMEPAGE, FACEBOOK_SEARCH] : [])],
+      publicCapabilities: [],
+      resolving: true,
+    });
+  }
+  return hosts;
+}
+
+function mergeReportedHosts(worker, capabilities, body = {}) {
+  const registered = registeredHostsFromCapabilities(capabilities);
+  if (!registered.length) return [];
+  const reported = Array.isArray(body?.hosts) ? body.hosts : null;
+  const fallbackReadiness = VALID_READINESS.has(body?.readiness) ? body.readiness : 'unknown';
+  return registered.map((host) => {
+    const report = reported
+      ? reported.find((entry) => entry && ((host.profileId && entry.profileId === host.profileId)
+        || (!host.profileId && entry.site === host.site)))
+      : null;
+    const readiness = report && VALID_READINESS.has(report.readiness)
+      ? report.readiness
+      : reported ? 'unknown' : fallbackReadiness;
+    const facebookBlocked = report?.siteReadiness?.facebook === 'blocked';
+    const publicCapabilities = facebookBlocked
+      ? host.publicCapabilities.filter((cap) => cap.strategy !== 'facebook_detail')
+      : host.publicCapabilities;
+    const health = report?.health && typeof report.health === 'object'
+      ? report.health
+      : report
+        ? {
+          profileId: report.profileId ?? host.profileId,
+          site: report.site ?? host.site,
+          state: report.state || '',
+          jobs: report.jobs ?? 0,
+          launchedAt: report.launchedAt ?? null,
+          lastJobAt: report.lastJobAt ?? null,
+          lastError: report.lastError ?? null,
+          egressStats: report.egressStats ?? null,
+          operatorReleasedAt: report.operatorReleasedAt ?? null,
+        }
+        : {};
+    return {
+      ...host,
+      workerId: worker.worker_id,
+      readiness,
+      publicCapabilities,
+      health,
+    };
+  });
 }
 
 function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson, writeJson, writeAuthError, buildTask, listTaskEvents = async () => [] }) {
-  return async (request, response, url, access) => {
+  async function reportWorkerHealth(sessionId, body = {}) {
+    const worker = await getWorker(sessionId);
+    const capabilities = worker && JSON.parse(worker.capabilities_json || '{}');
+    const hosts = worker && !worker.ended_at && worker.worker_id === body.workerId
+      ? mergeReportedHosts(worker, capabilities, body)
+      : [];
+    if (!hosts.length) return null;
+    const store = await getStore();
+    return store.reportHosts({ sessionId, workerId: worker.worker_id, hosts });
+  }
+
+  const handler = async (request, response, url, access) => {
     const pathname = url.pathname;
-    const workerRoute = pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/task-queue(?:\/([^/]+)\/(start|renew|sync|finish|defer))?$/);
+    const workerHealthRoute = pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/task-queue\/health$/);
+    const workerRoute = workerHealthRoute ? null : pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/task-queue(?:\/([^/]+)\/(start|renew|sync|finish|defer))?$/);
     const scheduleToggle = pathname.match(/^\/api\/task-schedules\/([^/]+)$/);
     const scheduleRun = pathname.match(/^\/api\/task-schedules\/([^/]+)\/run$/);
     const taskCancel = pathname.match(/^\/api\/tasks\/([^/]+)\/cancel$/);
     const taskRead = pathname.match(/^\/api\/tasks\/([^/]+)$/);
-    if (!workerRoute && !scheduleToggle && !scheduleRun && !taskCancel && !taskRead && !['/api/tasks', '/api/task-schedules'].includes(pathname)) return false;
+    if (!workerHealthRoute && !workerRoute && !scheduleToggle && !scheduleRun && !taskCancel && !taskRead && !['/api/tasks', '/api/task-schedules'].includes(pathname)) return false;
 
     const method = request.method;
-    if (workerRoute) {
+    if (workerHealthRoute || workerRoute) {
       const auth = workerAccess(request);
       if (!auth.ok) {
         writeJson(response, 401, { error: auth.error });
@@ -60,53 +190,51 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
     try {
       const body = ['POST', 'PATCH'].includes(method) ? await readJson(request, { maxBytes: 4 * 1024 * 1024 }) : {};
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw badRequest('Expected a JSON object.');
+      if (workerHealthRoute && method === 'POST') {
+        const sessionId = decodeURIComponent(workerHealthRoute[1]);
+        const worker = await getWorker(sessionId);
+        const capabilities = worker && JSON.parse(worker.capabilities_json || '{}');
+        const hosts = worker && !worker.ended_at && worker.worker_id === body.workerId
+          ? mergeReportedHosts(worker, capabilities, body)
+          : [];
+        if (!hosts.length) {
+          writeJson(response, 403, { error: { code: 'ineligible_task_worker', message: 'A registered marketplace lease worker is required.' } });
+          return true;
+        }
+        const store = await getStore();
+        const reported = await store.reportHosts({ sessionId, workerId: worker.worker_id, hosts });
+        writeJson(response, 200, { ok: true, hosts: reported });
+        return true;
+      }
       if (workerRoute && method === 'POST') {
         const sessionId = decodeURIComponent(workerRoute[1]);
         const worker = await getWorker(sessionId);
         const capabilities = worker && JSON.parse(worker.capabilities_json || '{}');
-        const goofish = capabilities?.leasedGoofish === true;
-        const facebook = capabilities?.leasedFacebookResolve === true;
-        const facebookCollect = facebook && capabilities.leasedFacebookCollect === true;
-        if ((!goofish && !facebook) || worker.ended_at || worker.worker_id !== body.workerId) {
+        const hosts = worker && !worker.ended_at && worker.worker_id === body.workerId
+          ? mergeReportedHosts(worker, capabilities, body)
+          : [];
+        if (!hosts.length) {
           writeJson(response, 403, { error: { code: 'ineligible_task_worker', message: 'A registered marketplace lease worker is required.' } });
           return true;
         }
         const store = await getStore();
         const action = workerRoute[3];
         if (!action) {
-          const publicFacebook = goofish && capabilities.publicFacebookResolve === true;
-          let readiness = ['ready', 'blocked', 'draining', 'profile_busy'].includes(body.readiness) ? body.readiness : 'unknown';
-          let supported = goofish
-            ? [GOOFISH_SEARCH, ...(capabilities.leasedGoofishResolve === true ? [GOOFISH_RESOLVE] : []), ...(publicFacebook ? [FACEBOOK_RESOLVE] : [])]
-            : [FACEBOOK_RESOLVE, ...(facebookCollect ? [FACEBOOK_HOMEPAGE, FACEBOOK_SEARCH] : [])];
-          // Blocked on its own site (signed out of Goofish), a worker can still open public
-          // Facebook listings, so it keeps those.
-          let marketplace = goofish ? 'goofish' : 'facebook';
-          if (readiness === 'blocked' && publicFacebook) {
-            supported = [FACEBOOK_RESOLVE];
-            readiness = 'ready';
-            marketplace = 'facebook';   // so Goofish tasks preferring it are not held for it
-          }
           const claimOnce = async () => {
             await store.materializeDue();
             return store.claim({
               sessionId,
-              capabilities: supported,
-              worker: {
-                id: worker.worker_id,
-                profileId: goofish ? capabilities.goofishProfileId : capabilities.facebookProfileId,
-                readiness,
-                marketplace,
-                resolving: supported.some((capability) => capability.workerType === 'resolver'),
-              },
+              worker: { id: worker.worker_id },
+              hosts,
             });
           };
           let attempt = await claimOnce();
           let waited = false;
-          // Long poll: an idle, ready worker waits here and is answered as soon as there is
-          // work for it (or a command, which it reads when this returns).
+          // Long poll: an idle worker with at least one ready/unknown host waits here and is
+          // answered as soon as there is work for it (or a command, which it reads when this returns).
           const waitMs = Math.min(Math.max(0, Number(body.waitMs) || 0), MAX_CLAIM_WAIT_MS);
-          if (!attempt && waitMs > 0 && ['ready', 'unknown'].includes(readiness)) {
+          const canWait = hosts.some((host) => ['ready', 'unknown'].includes(host.readiness));
+          if (!attempt && waitMs > 0 && canWait) {
             // a worker that hung up (stopping, or its request timed out) must not be handed a task
             let gone = false;
             response.once('close', () => { gone = true; });
@@ -135,7 +263,10 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
               worker,
             })
             : action === 'defer'
-              ? await store.defer(lease, { readiness: body.reason === 'draining' ? 'draining' : 'profile_busy' })
+              ? await store.defer(lease, {
+                readiness: body.reason === 'draining' ? 'draining' : 'profile_busy',
+                profileId: typeof body.profileId === 'string' ? body.profileId : '',
+              })
               : await store[action](lease);
           writeJson(response, 200, { attempt: result });
         }
@@ -146,26 +277,33 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         const store = await getStore();
         writeJson(response, 200, { ...await store.list(), canWrite: access.canWrite });
       } else if (method === 'POST' && pathname === '/api/tasks') {
-        checkWorkflow(body);
-        const task = buildTask(requestId(body.id), body);
-        writeJson(response, 201, { task: await (await getStore()).submit(task) });
+        const task = buildTask(requestId(body.id), normalizeWorkflow(body));
+        const readyAt = scheduledTime(body.runAt);
+        if (readyAt) task.payload.scheduledFor = readyAt;
+        writeJson(response, 201, { task: await (await getStore()).submit(task, { readyAt }) });
       } else if (method === 'POST' && pathname === '/api/task-schedules') {
-        checkWorkflow(body);
+        const definition = normalizeWorkflow(body);
         const id = requestId(body.id);
-        const interval = intervalMs(body);
-        const task = buildTask(id, body);
+        const firstRunAt = scheduledTime(body.runAt);
+        const interval = intervalMs(body, firstRunAt);
+        const task = buildTask(id, definition);
+        if (firstRunAt) task.payload.scheduledFor = firstRunAt;
         const store = await getStore();
-        const schedule = await store.createSchedule({ id, task, intervalMs: interval });
+        const schedule = await store.createSchedule({ id, task, intervalMs: interval, firstRunAt });
         writeJson(response, 201, { schedule });
       } else if (method === 'PATCH' && scheduleToggle) {
         const id = decodeURIComponent(scheduleToggle[1]);
         const store = await getStore();
-        const editing = body.args != null || body.intervalSeconds != null || body.kind != null;
+        const editing = ['args', 'intervalSeconds', 'kind', 'marketplace', 'operation', 'runAt'].some((field) => body[field] != null);
         if (!editing && typeof body.enabled !== 'boolean') throw badRequest('Expected an enabled flag or new schedule settings.');
         let schedule = null;
         if (editing) {
-          checkWorkflow(body);
-          schedule = await store.updateSchedule(id, { task: buildTask(id, body), intervalMs: intervalMs(body) });
+          const nextRunAt = scheduledTime(body.runAt);
+          schedule = await store.updateSchedule(id, {
+            task: buildTask(id, normalizeWorkflow(body)),
+            intervalMs: intervalMs(body, nextRunAt),
+            nextRunAt,
+          });
           if (!schedule) {
             writeJson(response, 404, { error: 'No such schedule.' });
             return true;
@@ -200,7 +338,7 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
       }
     } catch (error) {
       if (!error.statusCode) throw error;
-      if (workerRoute) {
+      if (workerHealthRoute || workerRoute) {
         writeJson(response, error.statusCode, { error: { code: error.code, message: error.message } });
       } else {
         writeJson(response, error.statusCode, { error: error.message, code: error.code });
@@ -208,6 +346,8 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
     }
     return true;
   };
+  handler.reportWorkerHealth = reportWorkerHealth;
+  return handler;
 }
 
 module.exports = { createMarketplaceTaskApi };

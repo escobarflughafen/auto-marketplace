@@ -26,6 +26,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { liveViewDir, pauseFile, pausedFile } = require('./marketplace-operator-pause');
+const { currentAttachment, offeredBrowser, offerBrowser, reserveBrowser } = require('./marketplace-browser-handoff');
+const { browserProfileId } = require('./marketplace-task-profile');
 const { foreignProfileLock } = require('./chromium-profile-availability');
 
 const DEFAULTS = { quality: 55, maxWidth: 1280, maxFps: 10 };
@@ -350,6 +352,7 @@ function createLiveViewApi(options = {}, env = process.env) {
   const controls = new Map(); // browserId -> { holder, since, expiresAt, worker, timer }
   const pauseDir = options.pauseDir || liveViewDir(env, options.rootDir || process.cwd());
   const findWorker = options.findWorker || findWorkerForProfile;
+  const spawnOperator = options.spawnOperator || spawn;
   const writePause = (pid, control) => {
     fs.mkdirSync(pauseDir, { recursive: true });
     const tmp = `${pauseFile(pauseDir, pid)}.tmp`;
@@ -437,13 +440,14 @@ function createLiveViewApi(options = {}, env = process.env) {
     }
     const logDir = path.join(rootDir, 'artifacts', 'live-view');
     fs.mkdirSync(logDir, { recursive: true });
+    reserveBrowser(pauseDir, profileDir);
     const heartbeatFile = path.join(logDir, `operator-${profileId}.heartbeat`);
     touch(heartbeatFile);
     const logFile = path.join(logDir, `operator-${profileId}.log`);
     const logStart = fs.existsSync(logFile) ? fs.statSync(logFile).size : 0;
     const out = fs.openSync(logFile, 'a');
     try { fs.rmSync(path.join(profileDir, PORT_FILE), { force: true }); } catch {}
-    const child = spawn(process.execPath, [path.join(__dirname, 'live-operator-browser.js'),
+    const child = spawnOperator(process.execPath, [path.join(__dirname, 'live-operator-browser.js'),
       '--user-data-dir', profileDir, '--url', url, '--heartbeat-file', heartbeatFile, '--idle-seconds', String(idleSeconds)], {
       cwd: rootDir, env: { ...process.env, MARKETPLACE_LIVE_VIEW: '1' }, stdio: ['ignore', out, out],
     });
@@ -451,7 +455,10 @@ function createLiveViewApi(options = {}, env = process.env) {
     const session = { child, profileDir, heartbeatFile, logFile, startedAt: Date.now(), url };
     operatorSessions.set(profileId, session);
     child.on('exit', (code) => {
-      if (operatorSessions.get(profileId) === session) operatorSessions.delete(profileId);
+      if (operatorSessions.get(profileId) === session) {
+        operatorSessions.delete(profileId);
+        reserveBrowser(pauseDir, profileDir);
+      }
       lastListed.delete(profileId);            // gone for sure: no grace listing
       releaseControl(profileId, 'operator_browser_closed');
       log(`live_view_operator_browser_exited profile=${profileId} code=${code}`);
@@ -480,6 +487,7 @@ function createLiveViewApi(options = {}, env = process.env) {
   function closeOperatorBrowser(profileId) {
     const session = operatorSessions.get(profileId);
     if (!session) return false;
+    reserveBrowser(pauseDir, session.profileDir);
     session.child.kill('SIGTERM');
     setTimeout(() => { if (session.child.exitCode === null) session.child.kill('SIGKILL'); }, 8000).unref();
     return true;
@@ -522,8 +530,19 @@ function createLiveViewApi(options = {}, env = process.env) {
     clearTimeout(control.timer);
     controls.delete(browserId);
     if (control.worker) clearPause(control.worker.workerPid);
+    if (['released', 'lease_expired'].includes(reason)) {
+      control.releasedOperator = operatorSessions.get(browserId);
+      offerReleasedBrowser(browserId, control);
+    }
     log(`live_view_control_released browser=${browserId} reason=${reason} worker_pid=${control.worker?.workerPid || ''} held_seconds=${Math.round((Date.now() - control.since) / 1000)}`);
     return true;
+  }
+
+  function offerReleasedBrowser(browserId, control) {
+    const operator = control.releasedOperator;
+    if (operator && !control.inputs && !controls.has(browserId) && operatorSessions.get(browserId) === operator) {
+      offerBrowser(pauseDir, operator.profileDir, operator.heartbeatFile);
+    }
   }
 
   function armLease(browserId) {
@@ -538,17 +557,18 @@ function createLiveViewApi(options = {}, env = process.env) {
   function controlState(browserId) {
     const control = controls.get(browserId);
     if (!control) return { held: false };
-    const waiting = control.worker ? readWaiting(control.worker.workerPid) : null;
+    const worker = control.operatorProfile && !currentAttachment(pauseDir, control.operatorProfile) ? null : control.worker;
+    const waiting = worker ? readWaiting(worker.workerPid) : null;
     return {
       held: true,
       since: new Date(control.since).toISOString(),
       expiresAt: new Date(control.expiresAt).toISOString(),
       // pause requested; workerWaiting = the worker confirmed it stopped before `waitingBefore`
-      workerPaused: Boolean(control.worker),
+      workerPaused: Boolean(worker),
       workerWaiting: Boolean(waiting),
       waitingBefore: waiting?.before || '',
-      workerPid: control.worker?.workerPid || null,
-      workerCommand: control.worker?.command || '',
+      workerPid: worker?.workerPid || null,
+      workerCommand: worker?.command || '',
     };
   }
   const settings = {
@@ -594,7 +614,11 @@ function createLiveViewApi(options = {}, env = process.env) {
             browser: version.Browser,
             control: controlState(entry.name),
             recording: recorder.status(entry.name),
-            operator: operatorSessions.has(entry.name) ? { pid: operatorSessions.get(entry.name).child.pid, startedAt: new Date(operatorSessions.get(entry.name).startedAt).toISOString() } : null,
+            operator: operatorSessions.has(entry.name) ? {
+              pid: operatorSessions.get(entry.name).child.pid,
+              startedAt: new Date(operatorSessions.get(entry.name).startedAt).toISOString(),
+              availableToWorkers: Boolean(offeredBrowser(pauseDir, profileDir)),
+            } : null,
             pages: targets.filter((t) => t.type === 'page').map((t) => ({
               targetId: t.id,
               url: t.url,
@@ -624,7 +648,7 @@ function createLiveViewApi(options = {}, env = process.env) {
   }
 
   function publicBrowser(b) {
-    return { id: b.id, port: b.port, browser: b.browser, control: b.control, operator: b.operator, recording: b.recording, pages: b.pages.map(({ webSocketDebuggerUrl, ...rest }) => rest) };
+    return { id: b.id, profileId: browserProfileId(b.profileDir), port: b.port, browser: b.browser, control: b.control, operator: b.operator, recording: b.recording, pages: b.pages.map(({ webSocketDebuggerUrl, ...rest }) => rest) };
   }
 
   async function readJsonBody(request, limit = 16 * 1024) {
@@ -764,6 +788,16 @@ function createLiveViewApi(options = {}, env = process.env) {
     if (closeMatch && request.method === 'POST') {
       if (!access.canWrite) { writeAuthError(response, access); return true; }
       const id = decodeURIComponent(closeMatch[1]);
+      const operatorProfile = operatorSessions.get(id)?.profileDir;
+      if (operatorProfile) {
+        const offered = offeredBrowser(pauseDir, operatorProfile);
+        reserveBrowser(pauseDir, operatorProfile);
+        if (currentAttachment(pauseDir, operatorProfile)) {
+          if (offered) offerBrowser(pauseDir, operatorProfile, offered.heartbeatFile, offered.offeredAt);
+          writeJson(response, 409, { error: 'A worker is using this browser. Wait for its task to finish before closing it.' });
+          return true;
+        }
+      }
       if (!closeOperatorBrowser(id)) { writeJson(response, 404, { error: 'Only browsers opened from this page can be closed here; stop workers from the Workers tab.' }); return true; }
       writeJson(response, 200, { ok: true });
       return true;
@@ -862,9 +896,11 @@ function createLiveViewApi(options = {}, env = process.env) {
           return true;
         }
         if (!current) {
-          // a hand-opened browser has no worker; its helper process must not be "paused"
-          const worker = operatorSessions.has(id) ? null : findWorker(found.browser.profileDir);
-          controls.set(id, { holder, since: Date.now(), worker });
+          const operatorProfile = operatorSessions.get(id)?.profileDir;
+          if (operatorProfile) reserveBrowser(pauseDir, operatorProfile);
+          const attached = operatorProfile && currentAttachment(pauseDir, operatorProfile);
+          const worker = operatorProfile ? (attached ? { workerPid: attached.pid } : null) : findWorker(found.browser.profileDir);
+          controls.set(id, { holder, since: Date.now(), worker, operatorProfile });
           log(`live_view_control_taken browser=${id} worker_pid=${worker?.workerPid || ''} worker=${worker ? 'pause_requested' : 'none'}`);
         }
         armLease(id);
@@ -896,9 +932,15 @@ function createLiveViewApi(options = {}, env = process.env) {
         writeJson(response, 409, { error: 'Take control before sending input' });
         return true;
       }
+      if (control.operatorProfile && !controlState(found.browser.id).workerWaiting
+          && currentAttachment(pauseDir, control.operatorProfile)) {
+        writeJson(response, 409, { error: 'The worker is finishing its current browser action. Try again once it is paused.' });
+        return true;
+      }
       const hub = hubs.get(key);
       let cdp = hub?.cdp && !hub.cdp.closed ? hub.cdp : null;
       const temporary = !cdp;
+      control.inputs = (control.inputs || 0) + 1;
       try {
         if (temporary) cdp = await new CdpConnection(found.page.webSocketDebuggerUrl).open();
         let viewport = hub?.viewport;
@@ -917,6 +959,8 @@ function createLiveViewApi(options = {}, env = process.env) {
         writeJson(response, 400, { error: error.message });
       } finally {
         if (temporary && cdp) cdp.close();
+        control.inputs--;
+        offerReleasedBrowser(found.browser.id, control);
       }
       return true;
     }

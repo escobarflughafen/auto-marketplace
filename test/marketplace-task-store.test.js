@@ -121,6 +121,8 @@ test('Resolve prefers the collecting profile while it is ready and falls back wh
   const first = await host.claim(origin);
   assert.equal(first.task.taskId, 'first');
   assert.equal(first.sessionId, 'renewed-session');
+  assert.equal((await host.get(first.task.taskId)).browserProfileId, 'original-profile');
+  assert.equal((await host.list()).tasks.find((run) => run.task.taskId === first.task.taskId).browserProfileId, 'original-profile');
 
   await submitResolve('second');
   const second = await host.claim(fallback);
@@ -227,4 +229,38 @@ test('an idle claim wait ends when work arrives, or when a schedule falls due', 
   started = Date.now();
   await store.waitForWork(5_000);
   assert.ok(Date.now() - started < 2_000, 'a schedule falling due ends the wait');
+});
+
+test('a worker with two hosts prefers the task preferred profile and falls back when that profile is busy', async (t) => {
+  const env = setup(t);
+  const store = await env.open();
+  const resolveCap = { workerType: 'resolver', strategy: 'goofish_detail' };
+  const resolveTask = (id, preferredProfile) => store.submit({
+    ...envelope(id), workerType: 'resolver', strategy: 'goofish_detail', taskType: 'resolve_backlog_listing',
+  }, { preferredProfile });
+
+  await resolveTask('prefer-two', 'gf-2');
+  const first = await store.claim({
+    sessionId: 'dual-session',
+    worker: { id: 'dual-worker' },
+    hosts: [
+      { profileId: 'gf-1', site: 'goofish', readiness: 'ready', capabilities: [resolveCap], publicCapabilities: [], resolving: true },
+      { profileId: 'gf-2', site: 'goofish', readiness: 'ready', capabilities: [resolveCap], publicCapabilities: [], resolving: true },
+    ],
+  });
+  assert.equal(first.task.taskId, 'prefer-two');
+  assert.equal(first.browserProfileId, 'gf-2', 'selects the preferred host on the same worker');
+  await store.cancel('prefer-two');
+
+  await resolveTask('fallback-to-one', 'gf-2');
+  const second = await store.claim({
+    sessionId: 'dual-session',
+    worker: { id: 'dual-worker' },
+    hosts: [
+      { profileId: 'gf-1', site: 'goofish', readiness: 'ready', capabilities: [resolveCap], publicCapabilities: [], resolving: true },
+      { profileId: 'gf-2', site: 'goofish', readiness: 'profile_busy', capabilities: [resolveCap], publicCapabilities: [], resolving: true },
+    ],
+  });
+  assert.equal(second.task.taskId, 'fallback-to-one');
+  assert.equal(second.browserProfileId, 'gf-1', 'falls back to the other available host when the preferred profile is busy');
 });

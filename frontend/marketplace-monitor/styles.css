@@ -3753,19 +3753,19 @@ a.tab {
   color: var(--ink);
 }
 
-/* Live browser tab: only the dashboard tabs stay above it (no banner, query bar or
-   stats), so the embedded live page fits the window and the page itself need not scroll */
+/* Browsers tab: only the dashboard tabs stay above it (no banner, query bar or
+   stats), spanning full viewport width with a clean margin to the edges */
 body.route-live .hero,
 body.route-live .query-row,
 body.route-live #summary { display: none; }
-body.route-live .shell { padding-bottom: 0; }
-body.route-live .workspace-surface { margin-top: 0; border-top-width: 0; border-bottom-width: 0; }
-/* Live browser tab: the embedded live page fills the rest of the screen */
+body.route-live .shell { max-width: none; padding: 12px 16px; }
+body.route-live .workspace-surface { margin-top: 0; border-radius: 8px; overflow: hidden; }
+/* Browsers tab: the embedded live page fills the rest of the screen */
 .live-frame {
   display: block;
   width: 100%;
-  height: calc(100vh - var(--sticky-tabs-height));
-  height: calc(100dvh - var(--sticky-tabs-height));
+  height: calc(100vh - var(--sticky-tabs-height) - 28px);
+  height: calc(100dvh - var(--sticky-tabs-height) - 28px);
   min-height: 520px;
   border: 0;
   background: var(--panel);
@@ -3787,12 +3787,26 @@ body.route-live .workspace-surface { margin-top: 0; border-top-width: 0; border-
   flex-wrap: wrap;
   gap: 10px;
   align-items: end;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--fill);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.task-queue-form.is-editing {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 .task-queue-form label {
   min-width: 10rem;
 }
-.task-queue-form label:first-child {
-  flex: 1 1 18rem;
+.task-queue-form input,
+.task-queue-form select {
+  min-height: 36px;
+}
+.task-queue-form button {
+  min-height: 36px;
+  padding: 6px 14px;
 }
 .task-queue-card [data-task-status]:empty {
   display: none;
@@ -3808,7 +3822,7 @@ body.route-live .workspace-surface { margin-top: 0; border-top-width: 0; border-
   flex: 1 1 16rem;
 }
 .task-queue-form label:first-child {
-  flex: 0 1 12rem;
+  flex: 0 1 11rem;
 }
 .task-queue-form input[name="maxItems"] {
   width: 9rem;
@@ -3817,10 +3831,17 @@ body.route-live .workspace-surface { margin-top: 0; border-top-width: 0; border-
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  align-items: center;
 }
-.task-actions button {
+.task-actions button,
+.task-actions .button-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 2px 8px;
   min-height: 26px;
+  font-size: 12px;
+  line-height: 1.2;
 }
 .task-actions button.danger:hover {
   background: var(--danger-hover-bg);

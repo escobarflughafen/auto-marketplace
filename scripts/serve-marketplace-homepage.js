@@ -4601,6 +4601,7 @@ function remoteWorkerUiRow(row) {
     queuedCommandCount: row.queued_command_count || 0,
     eventCount: row.event_count || 0,
     latestEventType: row.latest_event_type || '',
+    latestEventAt: row.latest_event_at || '',
     registeredAt: row.registered_at || '',
     lastSeenAt: row.last_seen_at || '',
     lastSeenAgeSeconds: remoteWorkerAgeSeconds(row),
@@ -4644,7 +4645,12 @@ async function listRemoteWorkersForUiAsync(db, options = {}) {
         WHERE e.session_id = s.session_id
         ORDER BY e.event_at DESC, e.received_at DESC
         LIMIT 1
-      ) AS latest_event_type
+      ) AS latest_event_type,
+      (
+        SELECT MAX(e.event_at)
+        FROM remote_worker_event_ingest e
+        WHERE e.session_id = s.session_id
+      ) AS latest_event_at
     FROM remote_worker_sessions s
     ORDER BY COALESCE(NULLIF(s.last_seen_at, ''), s.registered_at) DESC
     LIMIT $2
@@ -4809,7 +4815,12 @@ function listRemoteWorkersForUi(db, options = {}) {
         WHERE e.session_id = s.session_id
         ORDER BY e.event_at DESC, e.received_at DESC
         LIMIT 1
-      ) AS latest_event_type
+      ) AS latest_event_type,
+      (
+        SELECT MAX(e.event_at)
+        FROM remote_worker_event_ingest e
+        WHERE e.session_id = s.session_id
+      ) AS latest_event_at
     FROM remote_worker_sessions s
     ORDER BY COALESCE(NULLIF(s.last_seen_at, ''), s.registered_at) DESC
     LIMIT ?
@@ -5520,7 +5531,7 @@ function completeRemoteWorkerLease(db, sessionId, leaseId, body = {}) {
   };
 }
 
-async function handleRemoteWorkerApi(request, response, requestUrl, options, remoteWorkerStore) {
+async function handleRemoteWorkerApi(request, response, requestUrl, options, remoteWorkerStore, { onHeartbeat } = {}) {
   if (!requestUrl.pathname.startsWith('/api/v2/remote-workers/')) {
     return false;
   }
@@ -5539,8 +5550,13 @@ async function handleRemoteWorkerApi(request, response, requestUrl, options, rem
 
     const heartbeatMatch = requestUrl.pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/heartbeat$/);
     if (heartbeatMatch && request.method === 'POST') {
+      const sessionId = decodeURIComponent(heartbeatMatch[1]);
       const body = await readRequestJson(request);
-      writeJson(response, 200, await remoteWorkerStore.updateRemoteWorkerHeartbeat(decodeURIComponent(heartbeatMatch[1]), body));
+      const reply = await remoteWorkerStore.updateRemoteWorkerHeartbeat(sessionId, body);
+      const hosts = Array.isArray(body?.hosts) && onHeartbeat
+        ? await onHeartbeat(sessionId, body)
+        : null;
+      writeJson(response, 200, hosts ? { ...reply, hosts } : reply);
       return true;
     }
 
@@ -6088,6 +6104,20 @@ function createServer(options) {
   });
   const liveView = createLiveViewApi({ rootDir: process.cwd(), db, dbDialect: options.dbDialect || process.env.MARKETPLACE_DB_DIALECT || 'sqlite' });
 
+  async function attachTaskHosts(workers) {
+    if (!Array.isArray(workers) || !workers.length) return workers;
+    const hosts = await (await getTaskStore()).listHosts().catch(() => []);
+    if (!hosts.length) return workers;
+    const bySession = new Map();
+    for (const host of hosts) {
+      if (!bySession.has(host.sessionId)) bySession.set(host.sessionId, []);
+      bySession.get(host.sessionId).push(host);
+    }
+    return workers.map((worker) => (
+      bySession.has(worker.sessionId) ? { ...worker, hosts: bySession.get(worker.sessionId) } : worker
+    ));
+  }
+
   const handleRequest = async (request, response) => {
     const requestUrl = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
     attachRequestTiming(request, response, requestUrl);
@@ -6131,7 +6161,9 @@ function createServer(options) {
 
     if (await taskApi(request, response, requestUrl, access)) return;
 
-    if (await handleRemoteWorkerApi(request, response, requestUrl, options, remoteWorkerStore)) {
+    if (await handleRemoteWorkerApi(request, response, requestUrl, options, remoteWorkerStore, {
+      onHeartbeat: (sessionId, body) => taskApi.reportWorkerHealth(sessionId, body),
+    })) {
       return;
     }
 
@@ -7019,7 +7051,7 @@ function createServer(options) {
           : access.canWrite
             ? listManagedProcesses(db, { reconcile, includeStats })
             : publicWorkflowRunRecords(db, listWorkflowRuns(db, { limit: 50 }), { includeStats }),
-        remoteWorkers: includeRemoteWorkers ? await listRemoteWorkersForUiAsync(db) : undefined,
+        remoteWorkers: includeRemoteWorkers ? await attachTaskHosts(await listRemoteWorkersForUiAsync(db)) : undefined,
       };
       if (includeConfig) {
         payload.workflows = buildWorkflowDefinitions({ port: options.port });
@@ -7034,9 +7066,9 @@ function createServer(options) {
         return;
       }
       writeJson(response, 200, {
-        workers: await listRemoteWorkersForUiAsync(db, {
+        workers: await attachTaskHosts(await listRemoteWorkersForUiAsync(db, {
           limit: requestUrl.searchParams.get('limit'),
-        }),
+        })),
       });
       return;
     }

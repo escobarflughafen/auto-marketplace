@@ -40,7 +40,8 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
   assert.equal(schedule.status, 201);
   const listingId = 'goofish:123456789';
   let runs = 0;
-  const execute = async (args) => {
+  const execute = async ({ kind, args }) => {
+    assert.equal(kind, 'collect_search_results');
     runs += 1;
     assert.equal(args[args.indexOf('--query') + 1], 'Pentax 67');
     const { db } = openMarketplaceHomepageDatabase(args[args.indexOf('--db-path') + 1]);
@@ -57,7 +58,7 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
     }
     return { cycleSummary: { totalCollected: 1, collectionStats: { stopReason: 'max_pages' } } };
   };
-  worker.goofish = { run: execute };
+  worker.hostForSite('goofish').host = { run: execute };
   const send = worker.api.taskLease.bind(worker.api);
   worker.api.taskLease = async (...args) => {
     const reply = await send(...args);
@@ -68,7 +69,7 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
   await assert.rejects(worker.runOnce(), /Response lost/);
   worker.close();
   startWorker();
-  worker.goofish = { run: execute };
+  worker.hostForSite('goofish').host = { run: execute };
   const idle = await worker.runOnce();
   assert.equal(idle.taskResult, null);
   assert.equal(runs, 1);
@@ -112,7 +113,8 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
     }).then((reply) => reply.json());
   }
   assert.equal((await claimBackup()).attempt, null);
-  worker.goofish.resolve = async (listing) => {
+  worker.hostForSite('goofish').host.run = async ({ kind, listing }) => {
+    assert.equal(kind, 'resolve_backlog_listing');
     assert.equal(listing.href, 'https://www.goofish.com/item?id=123456789');
     return {
       title: 'Pentax 67 with lens',
@@ -197,11 +199,12 @@ test('a Goofish worker that hits a sign-in page still runs the public Facebook r
   // The resolve is queued while the search runs, so only the readiness report after the
   // search's sign-in stop can hand it over (the case that used to strand its lease).
   let queued;
-  worker.goofish.run = async () => {
-    queued = await post('/api/listings/resolve', { listingId: '2149531935914104', mode: 'listing' });
-    throw Object.assign(new Error('Goofish collect stopped: no_results_signed_out'), { collectorStopReason: 'no_results_signed_out' });
-  };
-  worker.goofish.resolve = async (listing) => {
+  worker.hostForSite('goofish').host.run = async ({ kind, listing }) => {
+    if (kind === 'collect_search_results') {
+      queued = await post('/api/listings/resolve', { listingId: '2149531935914104', mode: 'listing' });
+      throw Object.assign(new Error('Goofish collect stopped: no_results_signed_out'), { collectorStopReason: 'no_results_signed_out' });
+    }
+    assert.equal(kind, 'resolve_backlog_listing');
     assert.equal(listing.href, href);
     return { title: 'Contax 645 body', listingContent: { site: 'facebook', itemId: '2149531935914104', availabilityStatus: 'available', price: 'CA$ 1,900' } };
   };

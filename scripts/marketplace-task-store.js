@@ -50,6 +50,23 @@ const SCHEMA = [
     resolving INTEGER NOT NULL,
     seen_until TEXT NOT NULL
   )`,
+  // One row per browser host (a profile on a worker session): its site, its standing on
+  // that site, the strategies it runs signed in and those it can run on public pages.
+  `CREATE TABLE IF NOT EXISTS marketplace_task_hosts (
+    session_id TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    worker_id TEXT NOT NULL,
+    site TEXT NOT NULL,
+    readiness TEXT NOT NULL,
+    capabilities_json TEXT NOT NULL,
+    public_capabilities_json TEXT NOT NULL,
+    resolving INTEGER NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    health_json TEXT NOT NULL DEFAULT '{}',
+    reported_at TEXT NOT NULL,
+    seen_until TEXT NOT NULL,
+    PRIMARY KEY (session_id, profile_id)
+  )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_schedule
     ON marketplace_tasks(schedule_id) WHERE status IN (${ACTIVE})`,
   `CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_owner
@@ -72,6 +89,58 @@ const SCHEMA = [
 ];
 
 function iso(ms) { return new Date(ms).toISOString(); }
+
+// A host's readiness is its standing on its own site. Signed-in work needs a ready (or
+// not yet checked) host; public pages only need a host that is not paused.
+const HOST_READINESS = ['ready', 'unknown', 'blocked', 'draining', 'profile_busy'];
+const SIGNED_IN_READINESS = new Set(['ready', 'unknown']);
+const PAUSED_READINESS = new Set(['draining', 'profile_busy']);
+
+function parseList(value) {
+  try {
+    const parsed = JSON.parse(value || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function hostFromRow(row) {
+  let health = {};
+  try { health = JSON.parse(row.health_json || '{}') || {}; } catch (_) { health = {}; }
+  return {
+    profileId: row.profile_id,
+    workerId: row.worker_id,
+    site: row.site,
+    readiness: row.readiness,
+    capabilities: parseList(row.capabilities_json),
+    publicCapabilities: parseList(row.public_capabilities_json),
+    resolving: row.resolving === 1,
+    health,
+    reportedAt: row.reported_at,
+  };
+}
+
+// The strategies a host can take now, given its readiness.
+function claimableCapabilities(host) {
+  if (PAUSED_READINESS.has(host.readiness)) return [];
+  const all = [...(SIGNED_IN_READINESS.has(host.readiness) ? host.capabilities || [] : []), ...(host.publicCapabilities || [])];
+  const seen = new Set();
+  return all.filter(({ workerType, strategy }) => {
+    const key = `${workerType}:${strategy}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+// The session row summarises its hosts for views that predate per-host health.
+function bestReadiness(hosts) {
+  for (const readiness of HOST_READINESS) {
+    if (hosts.some((host) => host.readiness === readiness)) return readiness;
+  }
+  return 'unknown';
+}
 
 function positiveInteger(value, label) {
   if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${label} must be a positive integer`);
@@ -104,18 +173,23 @@ function taskLabel(task) {
 function taskFromRow(row) {
   if (!row) return null;
   const task = JSON.parse(row.envelope_json);
+  // the browser profile holding the task, while it is held
+  const browserProfileId = row.lease_owner ? (row.lease_profile || row.browser_profile_id) : row.browser_profile_id;
   return {
     ref: taskRef(task.strategy, task.taskId),
     label: taskLabel(task),
     createdAt: row.created_at,
     task,
     scheduleId: row.schedule_id,
+    startedAt: row.latest_started_at || null,
+    endedAt: row.latest_ended_at || null,
     status: row.status,
     attempt: row.attempt,
     maxAttempts: row.max_attempts,
     readyAt: row.ready_at,
     leaseId: row.lease_id,
     sessionId: row.lease_owner,
+    ...(browserProfileId && { browserProfileId }),
     ...(row.last_worker_id !== undefined && { workerId: row.last_worker_id || '' }),
     expiresAt: row.lease_expires_at,
     result: row.result_json == null ? null : JSON.parse(row.result_json),
@@ -169,7 +243,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       const columns = postgres ? [] : await query('PRAGMA table_info(marketplace_tasks)');
       for (const [name, type] of Object.entries({
         active_key: 'TEXT', preferred_profile: 'TEXT', preferred_worker: 'TEXT',
-        deferred_attempts: 'INTEGER NOT NULL DEFAULT 0',
+        deferred_attempts: 'INTEGER NOT NULL DEFAULT 0', lease_profile: 'TEXT',
       })) {
         if (postgres) await query(`ALTER TABLE marketplace_tasks ADD COLUMN IF NOT EXISTS ${name} ${type}`);
         else if (!columns.some((column) => column.name === name)) await query(`ALTER TABLE marketplace_tasks ADD COLUMN ${name} ${type}`);
@@ -218,7 +292,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     const rows = await query(`
       UPDATE marketplace_tasks SET
         status = CASE WHEN attempt - deferred_attempts < max_attempts THEN 'queued' ELSE 'failed' END,
-        ready_at = ?, lease_owner = NULL, lease_expires_at = NULL, last_error = 'Lease expired'
+        ready_at = ?, lease_owner = NULL, lease_profile = NULL, lease_expires_at = NULL, last_error = 'Lease expired'
       WHERE status IN (${LEASED}) AND lease_expires_at <= ?
       RETURNING lease_id
     `, iso(nowMs + retryMs), now);
@@ -253,73 +327,251 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     });
   }
 
-  function claim({ sessionId, capabilities, leaseMs = 180_000, worker = null }) {
+  function normalizeHostRecord(host, workerId = '') {
+    const readiness = HOST_READINESS.includes(host?.readiness) ? host.readiness : 'unknown';
+    const capabilities = Array.isArray(host?.capabilities) ? host.capabilities : [];
+    const publicCapabilities = Array.isArray(host?.publicCapabilities) ? host.publicCapabilities : [];
+    return {
+      profileId: String(host?.profileId || ''),
+      workerId: String(host?.workerId || workerId || ''),
+      site: String(host?.site || 'goofish'),
+      readiness,
+      capabilities,
+      publicCapabilities,
+      resolving: host?.resolving === true || [...capabilities, ...publicCapabilities].some((cap) => cap?.workerType === 'resolver'),
+      health: host?.health && typeof host.health === 'object' ? host.health : {},
+    };
+  }
+
+  function chooseHostForTask(candidates, row) {
+    if (candidates.length <= 1) return candidates[0] || null;
+    const rank = (host) => [
+      row.preferred_profile && host.profileId === row.preferred_profile ? 0 : 1,
+      String(row.strategy || '').startsWith(`${host.site}_`) && SIGNED_IN_READINESS.has(host.readiness) ? 0 : 1,
+      host.readiness === 'ready' ? 0 : host.readiness === 'unknown' ? 1 : 2,
+      host.position ?? 0,
+    ];
+    return [...candidates].sort((left, right) => {
+      const a = rank(left);
+      const b = rank(right);
+      for (let i = 0; i < a.length; i += 1) {
+        if (a[i] !== b[i]) return a[i] - b[i];
+      }
+      return 0;
+    })[0];
+  }
+
+  async function upsertHosts(query, { sessionId, workerId, hosts, nowMs, ttlMs = 30_000 }) {
+    const normalized = hosts.map((host, position) => ({ ...normalizeHostRecord(host, workerId), position }));
+    const now = iso(nowMs);
+    const seenUntil = iso(nowMs + ttlMs);
+    for (const host of normalized) {
+      await query(`
+        INSERT INTO marketplace_task_hosts (
+          session_id, profile_id, worker_id, site, readiness,
+          capabilities_json, public_capabilities_json, resolving, position,
+          health_json, reported_at, seen_until
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (session_id, profile_id) DO UPDATE SET
+          worker_id = excluded.worker_id,
+          site = excluded.site,
+          readiness = excluded.readiness,
+          capabilities_json = excluded.capabilities_json,
+          public_capabilities_json = excluded.public_capabilities_json,
+          resolving = excluded.resolving,
+          position = excluded.position,
+          health_json = excluded.health_json,
+          reported_at = excluded.reported_at,
+          seen_until = excluded.seen_until
+      `, sessionId, host.profileId, host.workerId, host.site, host.readiness,
+        JSON.stringify(host.capabilities), JSON.stringify(host.publicCapabilities),
+        host.resolving ? 1 : 0, host.position, JSON.stringify(host.health), now, seenUntil);
+    }
+    if (normalized.length) {
+      const keep = normalized.map(() => '?').join(', ');
+      await query(
+        `DELETE FROM marketplace_task_hosts WHERE session_id = ? AND profile_id NOT IN (${keep})`,
+        sessionId, ...normalized.map((host) => host.profileId),
+      );
+      const primary = normalized[0];
+      await query(`
+        INSERT INTO marketplace_task_workers (session_id, worker_id, profile_id, readiness, marketplace, resolving, seen_until)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (session_id) DO UPDATE SET worker_id = excluded.worker_id,
+          profile_id = excluded.profile_id, readiness = excluded.readiness,
+          marketplace = excluded.marketplace, resolving = excluded.resolving, seen_until = excluded.seen_until
+      `, sessionId, primary.workerId, primary.profileId, bestReadiness(normalized), primary.site,
+        normalized.some((host) => host.resolving) ? 1 : 0, seenUntil);
+    }
+    return normalized;
+  }
+
+  function reportHosts({ sessionId, workerId = '', hosts = [], ttlMs = 30_000 }) {
+    if (!sessionId) throw new Error('A worker session is required');
+    if (!Array.isArray(hosts) || !hosts.length) return Promise.resolve([]);
+    return transaction(async (query) => {
+      const nowMs = clock();
+      return upsertHosts(query, { sessionId, workerId, hosts, nowMs, ttlMs });
+    });
+  }
+
+  function listHosts({ activeOnly = false } = {}) {
+    return transaction(async (query) => {
+      const now = iso(clock());
+      const rows = await query(`
+        SELECT h.*,
+          CASE WHEN EXISTS (
+            SELECT 1 FROM marketplace_tasks AS task WHERE task.lease_owner = h.session_id
+              AND (task.lease_profile IS NULL OR task.lease_profile = h.profile_id)
+              AND task.status IN (${LEASED}) AND task.lease_expires_at > ?
+          ) THEN 'busy' ELSE h.readiness END AS effective_readiness
+        FROM marketplace_task_hosts AS h
+        ${activeOnly ? 'WHERE h.seen_until > ?' : ''}
+        ORDER BY h.worker_id, h.session_id, h.position, h.profile_id
+      `, ...(activeOnly ? [now, now] : [now]));
+      return rows.map((row) => ({
+        sessionId: row.session_id,
+        ...hostFromRow(row),
+        readiness: row.effective_readiness,
+      }));
+    });
+  }
+
+  function claim({ sessionId, capabilities, leaseMs = 180_000, worker = null, hosts = null }) {
     if (!sessionId) throw new Error('A worker session is required');
     positiveInteger(leaseMs, 'leaseMs');
-    if (!Array.isArray(capabilities) || !capabilities.length) return Promise.resolve(null);
+    const hostList = Array.isArray(hosts)
+      ? hosts
+      : worker
+        ? [{
+          profileId: worker.profileId || '',
+          workerId: worker.id || '',
+          site: worker.marketplace || 'goofish',
+          readiness: worker.readiness || 'unknown',
+          capabilities: Array.isArray(capabilities) ? capabilities : [],
+          publicCapabilities: [],
+          resolving: Boolean(worker.resolving),
+          health: worker.health || {},
+        }]
+        : null;
+    if (hostList && !hostList.length) return Promise.resolve(null);
+    if (!hostList && (!Array.isArray(capabilities) || !capabilities.length)) return Promise.resolve(null);
     return transaction(async (query) => {
-      if (postgres && worker?.profileId) {
-        await query("SELECT pg_advisory_xact_lock(hashtext('marketplace_task_profile:' || ?))", worker.profileId);
+      const profileLocks = hostList
+        ? [...new Set(hostList.map((host) => String(host?.profileId || '')).filter(Boolean))].sort()
+        : [];
+      if (postgres) {
+        for (const profileId of profileLocks) {
+          await query("SELECT pg_advisory_xact_lock(hashtext('marketplace_task_profile:' || ?))", profileId);
+        }
+        await query("SELECT pg_advisory_xact_lock(hashtext('marketplace_task_session:' || ?))", sessionId);
       }
-      if (postgres) await query("SELECT pg_advisory_xact_lock(hashtext('marketplace_task_session:' || ?))", sessionId);
       const nowMs = clock();
       const now = iso(nowMs);
-      if (worker) {
-        await query(`
-          INSERT INTO marketplace_task_workers (session_id, worker_id, profile_id, readiness, marketplace, resolving, seen_until)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT (session_id) DO UPDATE SET worker_id = excluded.worker_id,
-            profile_id = excluded.profile_id, readiness = excluded.readiness,
-            marketplace = excluded.marketplace, resolving = excluded.resolving, seen_until = excluded.seen_until
-        `, sessionId, worker.id, worker.profileId || '', worker.readiness, worker.marketplace || 'goofish',
-          worker.resolving ? 1 : 0, iso(nowMs + 30_000));
-        if (['blocked', 'draining', 'profile_busy'].includes(worker.readiness)) return null;
-      }
+      const workerId = worker?.id || hostList?.[0]?.workerId || '';
+      const storedHosts = hostList
+        ? await upsertHosts(query, { sessionId, workerId, hosts: hostList, nowMs })
+        : [];
       await reapExpired(query, nowMs);
       const [busy] = await query(`SELECT id FROM marketplace_tasks WHERE lease_owner = ? AND status IN (${LEASED})`, sessionId);
       if (busy) return null;
-      if (worker?.profileId) {
-        const [profileLease] = await query(`
-          SELECT task.id FROM marketplace_tasks AS task
-          JOIN marketplace_task_workers AS owner ON owner.session_id = task.lease_owner
-          WHERE owner.profile_id = ? AND task.status IN (${LEASED}) LIMIT 1
-        `, worker.profileId);
-        if (profileLease) return null;
+
+      let eligibleHosts = [];
+      let claimCapabilities = [];
+      if (hostList) {
+        for (const host of storedHosts) {
+          const claimable = claimableCapabilities(host);
+          if (!claimable.length) continue;
+          if (host.profileId) {
+            const [profileLease] = await query(`
+              SELECT task.id FROM marketplace_tasks AS task
+              LEFT JOIN marketplace_task_workers AS owner ON owner.session_id = task.lease_owner
+              WHERE task.status IN (${LEASED})
+                AND (task.lease_profile = ? OR (task.lease_profile IS NULL AND owner.profile_id = ?))
+              LIMIT 1
+            `, host.profileId, host.profileId);
+            if (profileLease) continue;
+          }
+          eligibleHosts.push({ ...host, claimable });
+        }
+        if (!eligibleHosts.length) return null;
+        const seenCap = new Set();
+        for (const host of eligibleHosts) {
+          for (const cap of host.claimable) {
+            const key = `${cap.workerType}:${cap.strategy}`;
+            if (seenCap.has(key)) continue;
+            seenCap.add(key);
+            claimCapabilities.push(cap);
+          }
+        }
+      } else {
+        claimCapabilities = capabilities;
       }
-      const terms = capabilities.map(() => '(worker_type = ? AND strategy = ?)').join(' OR ');
-      const values = capabilities.flatMap(({ workerType, strategy }) => [workerType, strategy]);
+
+      const terms = claimCapabilities.map(() => '(worker_type = ? AND strategy = ?)').join(' OR ');
+      const values = claimCapabilities.flatMap(({ workerType, strategy }) => [workerType, strategy]);
+      const eligibleProfiles = [...new Set(eligibleHosts.map((host) => host.profileId).filter(Boolean))];
+      const ownProfileClause = eligibleProfiles.length
+        ? `task.preferred_profile IN (${eligibleProfiles.map(() => '?').join(', ')})`
+        : '0 = 1';
       const lock = postgres ? 'FOR UPDATE SKIP LOCKED' : '';
       const [row] = await query(`
-        SELECT task.id FROM marketplace_tasks AS task WHERE task.status = 'queued' AND task.ready_at <= ?
+        SELECT task.id, task.worker_type, task.strategy, task.preferred_profile FROM marketplace_tasks AS task
+        WHERE task.status = 'queued' AND task.ready_at <= ?
           AND (${terms})
           AND (
-            task.preferred_profile = ?
+            ${ownProfileClause}
             OR (task.preferred_profile IS NULL AND task.preferred_worker = ?)
-            OR NOT EXISTS (
-              SELECT 1 FROM marketplace_task_workers AS preferred
-              WHERE preferred.session_id <> ? AND preferred.readiness = 'ready'
-                AND preferred.resolving = 1 AND preferred.seen_until > ?
-                AND task.strategy = (preferred.marketplace || '_detail')
-                AND ((task.preferred_profile IS NOT NULL AND preferred.profile_id = task.preferred_profile)
-                  OR (task.preferred_profile IS NULL AND preferred.worker_id = task.preferred_worker))
-                AND NOT EXISTS (
-                  SELECT 1 FROM marketplace_tasks AS busy
-                  WHERE busy.lease_owner = preferred.session_id AND busy.status IN (${LEASED})
-                )
+            OR (
+              NOT EXISTS (
+                SELECT 1 FROM marketplace_task_hosts AS preferred
+                WHERE preferred.session_id <> ? AND preferred.readiness = 'ready'
+                  AND preferred.resolving = 1 AND preferred.seen_until > ?
+                  AND task.strategy = (preferred.site || '_detail')
+                  AND ((task.preferred_profile IS NOT NULL AND preferred.profile_id = task.preferred_profile)
+                    OR (task.preferred_profile IS NULL AND preferred.worker_id = task.preferred_worker))
+                  AND NOT EXISTS (
+                    SELECT 1 FROM marketplace_tasks AS busy
+                    WHERE (busy.lease_owner = preferred.session_id OR busy.lease_profile = preferred.profile_id)
+                      AND busy.status IN (${LEASED})
+                  )
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM marketplace_task_workers AS preferred
+                WHERE preferred.session_id <> ? AND preferred.readiness = 'ready'
+                  AND preferred.resolving = 1 AND preferred.seen_until > ?
+                  AND task.strategy = (preferred.marketplace || '_detail')
+                  AND ((task.preferred_profile IS NOT NULL AND preferred.profile_id = task.preferred_profile)
+                    OR (task.preferred_profile IS NULL AND preferred.worker_id = task.preferred_worker))
+                  AND NOT EXISTS (
+                    SELECT 1 FROM marketplace_task_hosts AS modern
+                    WHERE modern.session_id = preferred.session_id
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM marketplace_tasks AS busy
+                    WHERE busy.lease_owner = preferred.session_id AND busy.status IN (${LEASED})
+                  )
+              )
             )
           )
-        ORDER BY CASE WHEN task.preferred_profile = ? OR
+        ORDER BY CASE WHEN (${ownProfileClause}) OR
           (task.preferred_profile IS NULL AND task.preferred_worker = ?) THEN 0 ELSE 1 END,
           ready_at, created_at, id LIMIT 1 ${lock}
-      `, now, ...values, worker?.profileId || '', worker?.id || '',
-        sessionId, now, worker?.profileId || '', worker?.id || '');
+      `, now, ...values, ...eligibleProfiles, workerId,
+        sessionId, now, sessionId, now, ...eligibleProfiles, workerId);
       if (!row) return null;
+      const matchingHosts = eligibleHosts.filter((host) => host.claimable.some(
+        (cap) => cap.workerType === row.worker_type && cap.strategy === row.strategy,
+      ));
+      const chosenHost = chooseHostForTask(matchingHosts, row);
+      const leaseProfile = chosenHost?.profileId || null;
       const leaseId = randomUUID();
       const [leased] = await query(`
         UPDATE marketplace_tasks SET status = 'leased', attempt = attempt + 1,
-          lease_id = ?, lease_owner = ?, lease_expires_at = ? WHERE id = ? AND status = 'queued'
+          lease_id = ?, lease_owner = ?, lease_profile = ?, lease_expires_at = ? WHERE id = ? AND status = 'queued'
         RETURNING *
-      `, leaseId, sessionId, iso(nowMs + leaseMs), row.id);
+      `, leaseId, sessionId, leaseProfile, iso(nowMs + leaseMs), row.id);
       if (!leased) return null;
       await query(`
         INSERT INTO marketplace_task_attempts (task_id, attempt, lease_id, session_id, started_at)
@@ -380,7 +632,14 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       intervalMs: Number(row.interval_ms),
       nextRunAt: row.next_run_at,
       enabled: row.enabled === 1,
-      latestTask: row.latest_id ? { id: row.latest_id, ref: taskRef(task.strategy, row.latest_id), status: row.latest_status } : null,
+      latestTask: row.latest_id ? {
+        id: row.latest_id,
+        ref: taskRef(task.strategy, row.latest_id),
+        status: row.latest_status,
+        createdAt: row.latest_created_at,
+        startedAt: row.latest_started_at || null,
+        endedAt: row.latest_ended_at || null,
+      } : null,
     };
   }
 
@@ -403,7 +662,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         startedAt: row.started_at, endedAt: row.ended_at, outcome: row.outcome, error: row.error,
       })));
     },
-    updateSchedule(id, { task, intervalMs }) {
+    updateSchedule(id, { task, intervalMs, nextRunAt }) {
       positiveInteger(intervalMs, 'intervalMs');
       const envelope = normalizeTaskEnvelope({ ...task, taskId: id });
       return transaction(async (query) => {
@@ -411,11 +670,11 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         if (!row) return null;
         // a shorter interval should not leave the next run further away than one interval
         const soonest = iso(clock() + intervalMs);
-        const nextRunAt = row.next_run_at > soonest ? soonest : row.next_run_at;
+        const next = nextRunAt == null ? (row.next_run_at > soonest ? soonest : row.next_run_at) : iso(Date.parse(nextRunAt));
         const [updated] = await query(`
           UPDATE marketplace_task_schedules SET envelope_json = ?, interval_ms = ?, next_run_at = ?
           WHERE id = ? RETURNING *
-        `, JSON.stringify(envelope), intervalMs, nextRunAt, id);
+        `, JSON.stringify(envelope), intervalMs, next, id);
         return scheduleFromRow(updated);
       });
     },
@@ -439,27 +698,40 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       }).then(announceWork);
     },
     get(taskId) {
-      return transaction(async (query) => taskFromRow((await query('SELECT * FROM marketplace_tasks WHERE id = ?', taskId))[0]));
+      return transaction(async (query) => taskFromRow((await query(`
+        SELECT task.*, owner.profile_id AS browser_profile_id,
+            latest_attempt.started_at AS latest_started_at, latest_attempt.ended_at AS latest_ended_at
+        FROM marketplace_tasks AS task
+        LEFT JOIN marketplace_task_workers AS owner ON owner.session_id = task.lease_owner
+          LEFT JOIN marketplace_task_attempts AS latest_attempt ON latest_attempt.task_id = task.id AND latest_attempt.attempt = task.attempt
+        WHERE task.id = ?
+      `, taskId))[0]));
     },
     list() {
       return transaction(async (query) => {
         const schedules = await query(`
-          SELECT schedule.*, latest.id AS latest_id, latest.status AS latest_status
+          SELECT schedule.*, latest.id AS latest_id, latest.status AS latest_status, latest.created_at AS latest_created_at,
+            latest_attempt.started_at AS latest_started_at, latest_attempt.ended_at AS latest_ended_at
           FROM marketplace_task_schedules AS schedule
           LEFT JOIN marketplace_tasks AS latest ON latest.id = (
             SELECT id FROM marketplace_tasks WHERE schedule_id = schedule.id
             ORDER BY created_at DESC, id DESC LIMIT 1
           )
+          LEFT JOIN marketplace_task_attempts AS latest_attempt ON latest_attempt.task_id = latest.id AND latest_attempt.attempt = latest.attempt
           ORDER BY next_run_at, schedule.id LIMIT 100
         `);
         // with the worker of each task's latest attempt (the lease owner is cleared when it ends)
         const tasks = await query(`
-          SELECT task.*, (
+          SELECT task.*, owner.profile_id AS browser_profile_id,
+            latest_attempt.started_at AS latest_started_at, latest_attempt.ended_at AS latest_ended_at, (
             SELECT worker.worker_id FROM marketplace_task_attempts AS attempt
             LEFT JOIN marketplace_task_workers AS worker ON worker.session_id = attempt.session_id
             WHERE attempt.task_id = task.id ORDER BY attempt.attempt DESC LIMIT 1
           ) AS last_worker_id
-          FROM marketplace_tasks AS task ORDER BY task.created_at DESC, task.id LIMIT 100
+          FROM marketplace_tasks AS task
+          LEFT JOIN marketplace_task_workers AS owner ON owner.session_id = task.lease_owner
+          LEFT JOIN marketplace_task_attempts AS latest_attempt ON latest_attempt.task_id = task.id AND latest_attempt.attempt = task.attempt
+          ORDER BY task.created_at DESC, task.id LIMIT 100
         `);
         // the last 12 hours of attempts, for the per-worker timeline
         const timelineFrom = iso(clock() - 12 * 3_600_000);
@@ -470,27 +742,65 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           LEFT JOIN marketplace_task_workers AS worker ON worker.session_id = attempt.session_id
           WHERE attempt.started_at >= ? ORDER BY attempt.started_at DESC LIMIT 500
         `, timelineFrom);
-        const workers = await query(`
-          SELECT w.session_id, w.worker_id, w.marketplace,
+        const now = iso(clock());
+        const hostRows = await query(`
+          SELECT h.*,
+            CASE WHEN EXISTS (
+              SELECT 1 FROM marketplace_tasks AS task WHERE task.lease_owner = h.session_id
+                AND (task.lease_profile IS NULL OR task.lease_profile = h.profile_id)
+                AND task.status IN (${LEASED}) AND task.lease_expires_at > ?
+            ) THEN 'busy' ELSE h.readiness END AS effective_readiness
+          FROM marketplace_task_hosts AS h WHERE h.seen_until > ?
+          ORDER BY h.worker_id, h.session_id, h.position, h.profile_id
+        `, now, now);
+        const legacyWorkers = await query(`
+          SELECT w.session_id, w.worker_id, w.profile_id, w.marketplace,
             CASE WHEN EXISTS (
               SELECT 1 FROM marketplace_tasks AS task WHERE task.lease_owner = w.session_id
               AND task.status IN (${LEASED}) AND task.lease_expires_at > ?
             ) THEN 'busy' ELSE w.readiness END AS readiness
-          FROM marketplace_task_workers AS w WHERE w.seen_until > ? ORDER BY w.worker_id, w.session_id
-        `, iso(clock()), iso(clock()));
+          FROM marketplace_task_workers AS w
+          WHERE w.seen_until > ?
+            AND NOT EXISTS (SELECT 1 FROM marketplace_task_hosts AS h WHERE h.session_id = w.session_id)
+          ORDER BY w.worker_id, w.session_id
+        `, now, now);
+        const hosts = hostRows.map((row) => ({
+          sessionId: row.session_id,
+          ...hostFromRow(row),
+          readiness: row.effective_readiness,
+        }));
         return {
-          workers: workers.map((row) => ({ sessionId: row.session_id, workerId: row.worker_id, marketplace: row.marketplace, readiness: row.readiness })),
+          workers: [
+            ...hosts.map((host) => ({
+              sessionId: host.sessionId,
+              workerId: host.workerId,
+              profileId: host.profileId,
+              marketplace: host.site,
+              readiness: host.readiness,
+              health: host.health,
+            })),
+            ...legacyWorkers.map((row) => ({
+              sessionId: row.session_id,
+              workerId: row.worker_id,
+              profileId: row.profile_id || '',
+              marketplace: row.marketplace,
+              readiness: row.readiness,
+            })),
+          ],
+          hosts,
           schedules: schedules.map(scheduleFromRow),
           tasks: tasks.map(taskFromRow),
           timeline: {
             from: timelineFrom,
-            to: iso(clock()),
+            to: now,
             attempts: attempts.map((row) => {
               const task = JSON.parse(row.envelope_json);
+              const strategySite = String(task.strategy || '').startsWith('facebook') ? 'facebook'
+                : String(task.strategy || '').startsWith('goofish') ? 'goofish' : '';
               return {
                 taskId: row.task_id, ref: taskRef(task.strategy, row.task_id), label: taskLabel(task), strategy: task.strategy,
                 scheduleId: row.schedule_id, attempt: row.attempt, sessionId: row.session_id, workerId: row.worker_id || '',
-                marketplace: row.marketplace || '', startedAt: row.started_at, endedAt: row.ended_at, outcome: row.outcome,
+                marketplace: strategySite || row.marketplace || '', startedAt: row.started_at, endedAt: row.ended_at, outcome: row.outcome,
               };
             }),
           },
@@ -525,6 +835,8 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       ))[0]));
     },
     materializeDue,
+    reportHosts,
+    listHosts,
     claim,
     start(lease) {
       return withLease(lease, (query, _now, key) => query(
@@ -543,19 +855,29 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
          WHERE ${leaseFilter} AND status IN (${LEASED}) RETURNING *`, iso(now + leaseMs), ...key,
       ));
     },
-    defer(lease, { readiness = 'profile_busy' } = {}) {
+    defer(lease, { readiness = 'profile_busy', profileId = '' } = {}) {
       return withLease(lease, async (query, now, key) => {
+        const [current] = await query(`SELECT lease_profile FROM marketplace_tasks WHERE ${leaseFilter} AND status IN ('leased', 'running')`, ...key);
+        const targetProfile = profileId || current?.lease_profile || '';
         const reason = readiness === 'draining'
           ? 'Waiting for a worker accepting new tasks' : 'Waiting for the Chrome profile to become available';
         const rows = await query(`
           UPDATE marketplace_tasks SET status = 'queued', deferred_attempts = deferred_attempts + 1,
-            lease_owner = NULL, lease_expires_at = NULL, last_error = ?
+            lease_owner = NULL, lease_profile = NULL, lease_expires_at = NULL, last_error = ?
           WHERE ${leaseFilter} AND status IN ('leased', 'running') RETURNING *
         `, reason, ...key);
         if (rows[0]) {
           await query("UPDATE marketplace_task_attempts SET ended_at = ?, outcome = 'deferred', error = ? WHERE lease_id = ?",
             iso(now), reason, lease.leaseId);
-          await query('UPDATE marketplace_task_workers SET readiness = ? WHERE session_id = ?', readiness, lease.sessionId);
+          if (readiness === 'draining' || !targetProfile) {
+            await query('UPDATE marketplace_task_hosts SET readiness = ? WHERE session_id = ?', readiness, lease.sessionId);
+            await query('UPDATE marketplace_task_workers SET readiness = ? WHERE session_id = ?', readiness, lease.sessionId);
+          } else {
+            await query('UPDATE marketplace_task_hosts SET readiness = ? WHERE session_id = ? AND profile_id = ?', readiness, lease.sessionId, targetProfile);
+            const remaining = await query('SELECT readiness FROM marketplace_task_hosts WHERE session_id = ?', lease.sessionId);
+            const summary = remaining.length ? bestReadiness(remaining) : readiness;
+            await query('UPDATE marketplace_task_workers SET readiness = ? WHERE session_id = ?', summary, lease.sessionId);
+          }
         }
         return rows;
       });
@@ -567,7 +889,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           UPDATE marketplace_tasks SET status = CASE
             WHEN ? = 1 THEN 'succeeded'
             WHEN ? = 1 AND attempt - deferred_attempts < max_attempts THEN 'queued' ELSE 'failed' END,
-            ready_at = ?, result_json = ?, last_error = ?, lease_owner = NULL, lease_expires_at = NULL
+            ready_at = ?, result_json = ?, last_error = ?, lease_owner = NULL, lease_profile = NULL, lease_expires_at = NULL
           WHERE ${leaseFilter} AND ${success ? "status = 'syncing'" : `status IN (${LEASED})`}
           RETURNING *
         `, success ? 1 : 0, retryable ? 1 : 0, iso(now + retryMs), JSON.stringify(result), error, ...key);
@@ -593,7 +915,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     cancel(taskId) {
       return transaction(async (query) => {
         const [row] = await query(`
-          UPDATE marketplace_tasks SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL
+          UPDATE marketplace_tasks SET status = 'cancelled', lease_owner = NULL, lease_profile = NULL, lease_expires_at = NULL
           WHERE id = ? AND status IN (${ACTIVE}) RETURNING *
         `, taskId);
         if (row?.lease_id) {

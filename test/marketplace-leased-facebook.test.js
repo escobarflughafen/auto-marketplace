@@ -62,7 +62,8 @@ test('Facebook detail Resolve queues for an eligible persistent profile and save
 
   let calls = 0;
   const executor = {
-    resolve: async (listing) => {
+    run: async ({ kind, listing }) => {
+      assert.equal(kind, 'resolve_backlog_listing');
       calls++;
       assert.equal(listing.href, href);
       return {
@@ -73,7 +74,7 @@ test('Facebook detail Resolve queues for an eligible persistent profile and save
       };
     },
   };
-  worker.facebook = executor;
+  worker.hostForSite('facebook').host = executor;
   const result = await worker.runOnce();
   assert.equal(result.taskResult.status, 'succeeded');
   assert.equal(calls, 1);
@@ -86,7 +87,7 @@ test('Facebook detail Resolve queues for an eligible persistent profile and save
   assert.equal(drained.taskResult, null);
   worker.close();
   worker = createRuntime();
-  worker.facebook = executor;
+  worker.hostForSite('facebook').host = executor;
   assert.equal((await worker.runOnce()).taskResult, null, 'the worker stays drained after restart');
   assert.equal((await post(control, 'admin', { commandType: 'resume' })).status, 202);
   const resumed = await worker.runOnce();
