@@ -261,3 +261,18 @@ test('a browser that misses one probe stays listed for a moment, then goes', asy
   } finally { Date.now = realNow; }
   api.close();
 });
+
+test('opening a browser on a profile locked by another machine says so before starting Chrome', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-view-lock-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profiles', 'facebook-marketplace');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.symlinkSync('gone-container-288', path.join(profile, 'SingletonLock'));   // Chrome's lock format: host-pid
+
+  const api = createLiveViewApi({ rootDir: root, log: () => {} }, { MARKETPLACE_LIVE_VIEW: '1' });
+  const opened = await call(api, 'POST', '/api/live-browsers/open', { role: 'admin', canWrite: true });
+  assert.equal(opened.status, 409);
+  assert.match(opened.body.error, /locked by Chrome on another machine or container \(gone-container, pid 288\)/);
+  assert.match(opened.body.error, /delete .*SingletonLock/);
+  assert.equal(fs.existsSync(path.join(root, 'artifacts', 'live-view', 'operator-facebook-marketplace.log')), false, 'Chrome was not started');
+});

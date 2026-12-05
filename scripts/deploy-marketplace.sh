@@ -106,9 +106,10 @@ REMOTE_HOST="${CLI_REMOTE_HOST:-${MARKETPLACE_DEPLOY_HOST:-}}"
 REMOTE_DIR="${CLI_REMOTE_DIR:-${MARKETPLACE_DEPLOY_DIR:-}}"
 CONTAINER="${CLI_CONTAINER:-${MARKETPLACE_CONTAINER:-auto-browser}}"
 PORT="${CLI_PORT:-${MARKETPLACE_PORT:-21435}}"
-# Worker containers that run the synced scripts/ through a bind mount; app and full
-# deploys restart them so they load the new code. Space-separated container names.
-WORKER_CONTAINERS="${MARKETPLACE_WORKER_CONTAINERS:-}"
+# Compose services of workers that run the synced scripts/ through a bind mount; app and
+# full deploys recreate them so they load the new code and rejoin a recreated dashboard's
+# network. Space-separated service names.
+WORKER_SERVICES="${MARKETPLACE_WORKER_SERVICES:-}"
 
 if [[ -z "$REMOTE_HOST" || -z "$REMOTE_DIR" ]]; then
   echo "Missing deploy target." >&2
@@ -187,9 +188,11 @@ deploy_full() {
 }
 
 restart_workers() {
-  [[ -n "$WORKER_CONTAINERS" ]] || return 0
-  echo "==> Restarting workers: $WORKER_CONTAINERS"
-  ssh "$REMOTE_HOST" "docker restart $WORKER_CONTAINERS >/dev/null"
+  [[ -n "$WORKER_SERVICES" ]] || return 0
+  local build=''
+  [[ "$MODE" == "full" ]] && build='--build'
+  echo "==> Recreating workers: $WORKER_SERVICES"
+  ssh "$REMOTE_HOST" "cd '$REMOTE_DIR' && docker compose up -d $build --force-recreate --no-deps $WORKER_SERVICES"
 }
 
 verify_remote() {

@@ -184,7 +184,7 @@ test('persistent Goofish executor reuses its profile browser and recovers after 
     runTask: async (context, options) => {
       calls.push([context, options.query]);
       return { cycleSummary: { collectionStats: {
-        stopReason: options.query === 'crash' ? 'browser_crashed' : 'max_pages',
+        stopReason: { crash: 'browser_crashed', signin: 'no_results_signed_out' }[options.query] || 'max_pages',
       } } };
     },
   });
@@ -198,6 +198,11 @@ test('persistent Goofish executor reuses its profile browser and recovers after 
     assert.deepEqual(closed, [contexts[0]]);
     await worker.run(['--query', 'Nikon']);
     assert.equal(contexts.length, 2);
+    // A sign-in page stays open for the operator to clear in the Live browser.
+    await assert.rejects(worker.run(['--query', 'signin']), /no_results_signed_out/);
+    assert.deepEqual(closed, [contexts[0]]);
+    await worker.run(['--query', 'Fuji']);
+    assert.equal(contexts.length, 2, 'the same browser serves the next task');
   } finally {
     await worker.close();
   }

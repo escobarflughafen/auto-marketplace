@@ -17,9 +17,9 @@ Required config:
 Optional config:
 
 - `MARKETPLACE_CONTAINER`, default `auto-browser`
-- `MARKETPLACE_WORKER_CONTAINERS`, optional: space-separated worker containers that mount the
-  deploy folder's `scripts/` (staging: `marketplace-remote-worker-staging-01`). `app` and `full`
-  deploys restart them after the health check so they load the new code.
+- `MARKETPLACE_WORKER_SERVICES`, optional: space-separated compose services of workers that
+  mount the deploy folder's `scripts/` (staging: `auto-browser-staging-worker`). `app` and `full`
+  deploys recreate them after the health check so they load the new code.
 - `MARKETPLACE_PORT`, default `21435`
 
 You can also point at another config file with `--config` or

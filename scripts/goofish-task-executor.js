@@ -11,6 +11,8 @@ const { parseArgs: parseFacebookArgs, runFacebookCollectTask } = require('./coll
 // Collect runs that end like this mean the profile cannot work (signed out, challenged):
 // the task fails and the worker waits before claiming again.
 const BLOCKED_STOP_REASONS = ['browser_crashed', 'challenge', 'access_blocked', 'auth_required', 'no_results_signed_out'];
+// Stops an operator clears in the page itself (sign in, solve a check): keep that page open.
+const OPERATOR_STOP_REASONS = ['challenge', 'access_blocked', 'auth_required', 'no_results_signed_out'];
 
 function createMarketplaceBrowserTaskExecutor({
   profile,
@@ -72,7 +74,11 @@ function createMarketplaceBrowserTaskExecutor({
       }
       return await execute(browser.context);
     } catch (error) {
-      await releaseBrowser().catch(() => { closing = Promise.resolve(); });
+      // A sign-in or challenge page stays open until the idle timeout, so the operator can
+      // clear it in the Live browser. Any other failure may have left the browser broken.
+      const forOperator = error.stopsRun
+        || String(error.collectorStopReason || '').split(',').some((part) => OPERATOR_STOP_REASONS.includes(part));
+      if (!forOperator) await releaseBrowser().catch(() => { closing = Promise.resolve(); });
       throw error;
     } finally {
       running = false;

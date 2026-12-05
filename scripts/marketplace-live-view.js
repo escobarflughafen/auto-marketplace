@@ -26,6 +26,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { liveViewDir, pauseFile, pausedFile } = require('./marketplace-operator-pause');
+const { foreignProfileLock } = require('./chromium-profile-availability');
 
 const DEFAULTS = { quality: 55, maxWidth: 1280, maxFps: 10 };
 const PORT_FILE = 'DevToolsActivePort';
@@ -427,11 +428,19 @@ function createLiveViewApi(options = {}, env = process.env) {
       throw Object.assign(new Error('A browser is already running on this profile; use Take control instead.'), { status: 409 });
     }
     const profileDir = path.join(roots[0], profileId);
+    // Chrome refuses a profile whose lock names another machine (or a container that is
+    // gone), and only says so deep in its log: say it up front, with the way out.
+    const owner = foreignProfileLock(profileDir);
+    if (owner) {
+      throw Object.assign(new Error(`This profile is locked by Chrome on another machine or container (${owner.hostname}, pid ${owner.pid ?? '?'}). `
+        + `If that is still running, use its browser instead. If it is gone, close every browser on this profile and delete ${path.join(profileDir, 'SingletonLock')} on the server.`), { status: 409 });
+    }
     const logDir = path.join(rootDir, 'artifacts', 'live-view');
     fs.mkdirSync(logDir, { recursive: true });
     const heartbeatFile = path.join(logDir, `operator-${profileId}.heartbeat`);
     touch(heartbeatFile);
     const logFile = path.join(logDir, `operator-${profileId}.log`);
+    const logStart = fs.existsSync(logFile) ? fs.statSync(logFile).size : 0;
     const out = fs.openSync(logFile, 'a');
     try { fs.rmSync(path.join(profileDir, PORT_FILE), { force: true }); } catch {}
     const child = spawn(process.execPath, [path.join(__dirname, 'live-operator-browser.js'),
@@ -451,9 +460,12 @@ function createLiveViewApi(options = {}, env = process.env) {
     for (let i = 0; i < 60; i++) {
       await new Promise((r) => setTimeout(r, 500));
       if (child.exitCode !== null) {
-        const tail = fs.readFileSync(logFile, 'utf8').trim().split('\n').slice(-3).join(' ');
-        const inUse = /ProcessSingleton|SingletonLock|already in use|profile.*(?:locked|in use)/i.test(tail);
-        throw Object.assign(new Error(inUse ? 'This profile is in use by another browser (a worker?). Use Take control on that browser instead.' : `The browser did not start: ${tail.slice(-300)}`), { status: inUse ? 409 : 500 });
+        // this attempt's output only; Chrome's reason sits above Playwright's cleanup lines
+        const output = fs.readFileSync(logFile, 'utf8').slice(logStart);
+        const inUse = /ProcessSingleton|SingletonLock|already in use|profile appears to be in use|profile.*(?:locked|in use)/i.test(output);
+        const reason = output.split('\n').map((line) => line.trim())
+          .find((line) => /\b(?:ERROR|FATAL)\b|operator_browser_failed|Error:/.test(line) && !/zygote|Broken pipe/.test(line)) || output.trim().split('\n').pop() || '';
+        throw Object.assign(new Error(inUse ? 'This profile is in use by another browser (a worker?). Use Take control on that browser instead.' : `The browser did not start: ${reason.slice(-300)}`), { status: inUse ? 409 : 500 });
       }
       if ((await listBrowsers()).some((b) => b.id === profileId)) {
         log(`live_view_operator_browser_opened profile=${profileId} pid=${child.pid}`);
