@@ -133,6 +133,12 @@ async function readListingPhotos(page, title) {
   }, title).catch(() => []);
 }
 
+// The listing could not be read from this browser (login wall, no details shown). The
+// task fails without a retry and the worker carries on with other work.
+function detailInaccessibleError(reason) {
+  return Object.assign(new Error(`Listing details are not accessible: ${reason}`), { code: 'DETAIL_INACCESSIBLE' });
+}
+
 // Resolver: open the listing and capture it. deps: { safeGoto, captureScreenshot, writeSnapshot, log }.
 async function captureDetail(context, page, listing, options = {}, deps = {}) {
   const log = deps.log || (() => {});
@@ -141,16 +147,15 @@ async function captureDetail(context, page, listing, options = {}, deps = {}) {
   // listing itself and settles once it is there.
   const activePage = await deps.safeGoto(context, page, listing.href, options.taskCapture ? { settleTimeMs: 0 } : undefined);
   if (options.taskCapture) {
-    const { describeFacebookMarketplaceSession, isFacebookAdditionalVerificationPage } = require('./marketplace-profile-auth');
+    // No sign-in needed: a listing is a public page. A verification wall on a signed-in
+    // profile blocks the whole profile; a page that is not this listing (a login page,
+    // say) only fails this task.
+    const { isFacebookAdditionalVerificationPage } = require('./marketplace-profile-auth');
     if (await isFacebookAdditionalVerificationPage(activePage)) {
       throw siteBlockedError(id, 'FACEBOOK_VERIFICATION_REQUIRED', 'Facebook needs verification on this profile.');
     }
-    const session = await describeFacebookMarketplaceSession(context, activePage);
-    if (!session.loggedIn) {
-      throw siteBlockedError(id, 'FACEBOOK_LOGIN_REQUIRED', 'Sign in to Facebook on the worker profile before resolving listings.');
-    }
     if (classifyUrl(activePage.url()).listingId !== String(listing.listing_id)) {
-      throw listingUnavailableError('Facebook did not open the requested listing');
+      throw detailInaccessibleError(`Facebook showed ${new URL(activePage.url()).pathname} instead of the listing`);
     }
   }
   await waitForListingPage(activePage);
@@ -163,6 +168,11 @@ async function captureDetail(context, page, listing, options = {}, deps = {}) {
   const fallbackTitle = listing.card_title || listing.card_text || listing.listing_id;
   const { listingContent, detailPanel, title } = await readDetailContent(activePage, fallbackTitle, log);
   if (options.taskCapture) {
+    // Signed out, Facebook may show the page frame but not the listing: give up rather
+    // than store an empty record.
+    if (listingContent.extractionSource !== 'listing_detail_panel' && !listingContent.price) {
+      throw detailInaccessibleError('Facebook did not show this listing\'s details');
+    }
     const photos = await readListingPhotos(activePage, title);
     return {
       page: activePage,

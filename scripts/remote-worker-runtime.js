@@ -537,6 +537,8 @@ class RemoteWorkerRuntime {
         resumeControl: true,
         leasedGoofish: Boolean(this.goofish),
         leasedGoofishResolve: Boolean(this.goofish),
+        // Facebook listings are public pages: any browser can resolve them signed out
+        publicFacebookResolve: Boolean(this.goofish),
         goofishProfileId: this.goofishProfileId,
         leasedFacebookResolve: Boolean(this.facebook),
         leasedFacebookCollect: Boolean(this.facebook),
@@ -553,6 +555,7 @@ class RemoteWorkerRuntime {
       resumeControl: true,
       leasedGoofish: Boolean(this.goofish),
       leasedGoofishResolve: Boolean(this.goofish),
+      publicFacebookResolve: Boolean(this.goofish),
       goofishProfileId: this.goofishProfileId,
       leasedFacebookResolve: Boolean(this.facebook),
       leasedFacebookCollect: Boolean(this.facebook),
@@ -1210,6 +1213,9 @@ class RemoteWorkerRuntime {
       if (error.body?.error?.code === 'stale_task_lease') return { status: 'lease_lost', task };
       throw error;
     }
+    // Readiness is the profile's standing on its own site: a public Facebook resolve run by
+    // a Goofish worker says nothing about its Goofish sign-in.
+    const ownSite = String(task.strategy || '').startsWith(this.goofish ? 'goofish' : 'facebook');
     let renewal;
     let leaseLost = false;
     const timer = setInterval(() => {
@@ -1222,13 +1228,13 @@ class RemoteWorkerRuntime {
       let output;
       try {
         output = await this.executeLeasedBrowserTask(task, attempt.leaseId);
-        if (output.detail || output.observations?.length) this.rememberBrowserReadiness('ready');
+        if (ownSite && (output.detail || output.observations?.length)) this.rememberBrowserReadiness('ready');
       } catch (error) {
         const blocked = error.stopsRun || ['auth_required', 'no_results_signed_out', 'challenge', 'access_blocked'].includes(error.collectorStopReason);
-        if (blocked) this.rememberBrowserReadiness('blocked');
+        if (blocked && ownSite) this.rememberBrowserReadiness('blocked');
         output = error.code === 'CHROME_PROFILE_BUSY' ? { defer: 'profile_busy' } : {
           error: error.message || String(error),
-          retryable: error.code !== 'LISTING_UNAVAILABLE',
+          retryable: !['LISTING_UNAVAILABLE', 'DETAIL_INACCESSIBLE'].includes(error.code),
         };
       }
       if (leaseLost) return { status: 'lease_lost', task };
@@ -1277,7 +1283,8 @@ class RemoteWorkerRuntime {
     const pendingTask = this.browserExecutor && getState(this.db, 'goofishTaskCompletion');
     if (pendingTask?.attempt && pendingTask.output) await this.publishTaskCompletion(pendingTask);
     if ((this.browserExecutor && !this.savedSession.resumeControl)
-      || (this.goofish && (!this.savedSession.leasedGoofishResolve || this.savedSession.goofishProfileId !== this.goofishProfileId))
+      || (this.goofish && (!this.savedSession.leasedGoofishResolve || !this.savedSession.publicFacebookResolve
+        || this.savedSession.goofishProfileId !== this.goofishProfileId))
       || (this.facebook && (!this.savedSession.leasedFacebookResolve || !this.savedSession.leasedFacebookCollect
         || this.savedSession.facebookProfileId !== this.facebookProfileId))) {
       // Finish syncing the old protocol session before registering its replacement.
@@ -1330,7 +1337,13 @@ class RemoteWorkerRuntime {
       this.skipPause = Boolean(attempt || waited);
       if (attempt) taskResult = await this.whileWorking(() => this.runLeasedBrowserTask(attempt));
       if (this.browserReadiness() === 'draining' || (attempt && ['blocked', 'profile_busy'].includes(this.browserReadiness()))) {
-        await this.taskLease();
+        // Tells the host this worker's new readiness. A blocked worker may still be handed
+        // work it can do signed out (a public Facebook listing): run it, never drop a lease.
+        const next = await this.taskLease();
+        if (next?.attempt) {
+          taskResult = await this.whileWorking(() => this.runLeasedBrowserTask(next.attempt));
+          this.skipPause = true;
+        }
       }
       await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
       return { sessionId: this.sessionId, taskResult, drainRequested: this.drainRequested };

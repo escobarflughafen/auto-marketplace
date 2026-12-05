@@ -160,3 +160,44 @@ test('Facebook feed and search tasks reach a Facebook worker at once and their l
   assert.equal((await request('/api/task-schedules/feed', 'admin', null, 'DELETE')).status, 404);
   assert.equal((await request('/api/task-schedules/missing/run', 'admin', {})).status, 404);
 });
+
+test('a signed-out Goofish worker still resolves public Facebook listings, and nothing else', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marketplace-task-api-public-fb-'));
+  const server = createServer({ dbPath: path.join(dir, 'marketplace.db'), adminToken: 'admin', workerToken: 'worker' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const request = async (route, token, body) => {
+    const response = await fetch(base + route, {
+      method: body ? 'POST' : 'GET',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: body && JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const register = async (workerId, capabilities) => {
+    const { body } = await request('/api/v2/remote-workers/sessions', 'worker', {
+      workerId, workerType: 'worker_endpoint', strategy: 'endpoint', capabilities,
+    });
+    return (readiness) => request(`/api/v2/remote-workers/sessions/${body.sessionId}/task-queue`, 'worker', { workerId, readiness });
+  };
+
+  assert.equal((await request('/api/task-schedules', 'admin', { id: 'explore', args: ['--query', 'Leica'], intervalSeconds: 600 })).status, 201);
+  const href = 'https://www.facebook.com/marketplace/item/2149531935914104/';
+  assert.equal((await request('/api/listings/manual', 'admin', { url: href, title: 'Contax 645 body' })).status, 201);
+  const queued = await request('/api/listings/resolve', 'admin', { listingId: '2149531935914104', mode: 'listing' });
+  assert.equal(queued.body.task.task.strategy, 'facebook_detail');
+
+  const older = await register('older-goofish', { leasedGoofish: true, leasedGoofishResolve: true, goofishProfileId: 'old' });
+  assert.equal((await older('blocked')).body.attempt, null, 'a blocked worker without the capability gets nothing');
+  const signedOut = await register('signed-out', {
+    leasedGoofish: true, leasedGoofishResolve: true, publicFacebookResolve: true, goofishProfileId: 'g1',
+  });
+  const first = await signedOut('blocked');
+  assert.equal(first.body.attempt.task.strategy, 'facebook_detail', 'the public Facebook resolve, not the Goofish search');
+  assert.equal(first.body.attempt.task.payload.listing.href, href);
+});

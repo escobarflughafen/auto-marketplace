@@ -74,10 +74,19 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         const store = await getStore();
         const action = workerRoute[3];
         if (!action) {
-          const supported = goofish
-            ? (capabilities.leasedGoofishResolve === true ? [GOOFISH_SEARCH, GOOFISH_RESOLVE] : [GOOFISH_SEARCH])
+          const publicFacebook = goofish && capabilities.publicFacebookResolve === true;
+          let readiness = ['ready', 'blocked', 'draining', 'profile_busy'].includes(body.readiness) ? body.readiness : 'unknown';
+          let supported = goofish
+            ? [GOOFISH_SEARCH, ...(capabilities.leasedGoofishResolve === true ? [GOOFISH_RESOLVE] : []), ...(publicFacebook ? [FACEBOOK_RESOLVE] : [])]
             : [FACEBOOK_RESOLVE, ...(facebookCollect ? [FACEBOOK_HOMEPAGE, FACEBOOK_SEARCH] : [])];
-          const readiness = ['ready', 'blocked', 'draining', 'profile_busy'].includes(body.readiness) ? body.readiness : 'unknown';
+          // Blocked on its own site (signed out of Goofish), a worker can still open public
+          // Facebook listings, so it keeps those.
+          let marketplace = goofish ? 'goofish' : 'facebook';
+          if (readiness === 'blocked' && publicFacebook) {
+            supported = [FACEBOOK_RESOLVE];
+            readiness = 'ready';
+            marketplace = 'facebook';   // so Goofish tasks preferring it are not held for it
+          }
           const claimOnce = async () => {
             await store.materializeDue();
             return store.claim({
@@ -87,7 +96,7 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
                 id: worker.worker_id,
                 profileId: goofish ? capabilities.goofishProfileId : capabilities.facebookProfileId,
                 readiness,
-                marketplace: goofish ? 'goofish' : 'facebook',
+                marketplace,
                 resolving: supported.some((capability) => capability.workerType === 'resolver'),
               },
             });

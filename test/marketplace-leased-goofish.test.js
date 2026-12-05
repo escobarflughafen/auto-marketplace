@@ -167,3 +167,52 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
     db.close();
   }
 });
+
+test('a Goofish worker that hits a sign-in page still runs the public Facebook resolve it is handed', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leased-goofish-public-fb-'));
+  const dbPath = path.join(dir, 'marketplace.db');
+  const server = createServer({ dbPath, adminToken: 'admin', workerToken: 'worker' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const worker = new RemoteWorkerRuntime({
+    hostUrl: base, workerToken: 'worker', workerId: 'goofish-worker',
+    workerType: 'worker_endpoint', strategy: 'endpoint',
+    localDbPath: path.join(dir, 'worker.db'),
+    persistentGoofishProfile: path.join(dir, 'goofish-profile'),   // not a real, possibly open, profile
+  });
+  t.after(async () => {
+    worker.close();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(path.join('artifacts', 'marketplace-homepage', 'task-screenshots', '2149531935914104'), { recursive: true, force: true });
+  });
+  const post = (route, body) => fetch(base + route, {
+    method: 'POST', headers: { authorization: 'Bearer admin', 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }).then((reply) => reply.json());
+
+  await post('/api/task-schedules', { id: 'explore', args: ['--query', 'Pentax 67'], intervalSeconds: 600 });
+  const href = 'https://www.facebook.com/marketplace/item/2149531935914104/';
+  await post('/api/listings/manual', { url: href, title: 'Contax 645 body' });
+  // The resolve is queued while the search runs, so only the readiness report after the
+  // search's sign-in stop can hand it over (the case that used to strand its lease).
+  let queued;
+  worker.goofish.run = async () => {
+    queued = await post('/api/listings/resolve', { listingId: '2149531935914104', mode: 'listing' });
+    throw Object.assign(new Error('Goofish collect stopped: no_results_signed_out'), { collectorStopReason: 'no_results_signed_out' });
+  };
+  worker.goofish.resolve = async (listing) => {
+    assert.equal(listing.href, href);
+    return { title: 'Contax 645 body', listingContent: { site: 'facebook', itemId: '2149531935914104', availabilityStatus: 'available', price: 'CA$ 1,900' } };
+  };
+  const round = await worker.runOnce();
+  assert.equal(round.taskResult.status, 'succeeded');
+  assert.equal(round.taskResult.task.taskId, queued.task.task.taskId);
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    assert.equal(db.prepare('SELECT detail_status FROM homepage_listings WHERE listing_id = ?').get('2149531935914104').detail_status, 'done');
+    assert.equal(db.prepare("SELECT count(*) AS n FROM marketplace_tasks WHERE status IN ('leased', 'running')").get().n, 0, 'no lease left behind');
+  } finally {
+    db.close();
+  }
+});

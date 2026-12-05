@@ -4,6 +4,7 @@ const {
 const { captureDetail: captureGoofish } = require('./marketplace-site-goofish');
 const { captureDetail: captureFacebook } = require('./marketplace-site-facebook');
 const { safeGoto } = require('./marketplace-utils');
+const { classifyListingUrl } = require('./marketplace-sites');
 const { launchWorkerBrowser } = require('./marketplace-browser-boot');
 const { parseArgs: parseGoofishArgs, runGoofishSearchTask } = require('./collect-goofish-search-explorer');
 const { parseArgs: parseFacebookArgs, runFacebookCollectTask } = require('./collect-marketplace-homepage');
@@ -21,7 +22,7 @@ function createMarketplaceBrowserTaskExecutor({
   launch = launchWorkerBrowser,
   runTask = site === 'facebook' ? runFacebookCollectTask : runGoofishSearchTask,
   parseArgs = site === 'facebook' ? parseFacebookArgs : parseGoofishArgs,
-  capture = site === 'facebook' ? captureFacebook : captureGoofish,
+  capture = null,   // default: the listing's own site, so any profile can resolve public pages
   profileInUse = chromiumProfileInUse,
   lockOwner = foreignProfileLock,
   warn = (message) => console.warn(message),
@@ -111,7 +112,9 @@ function createMarketplaceBrowserTaskExecutor({
         const page = context.pages().find((candidate) => !candidate.isClosed()) || await context.newPage();
         let activePage = page;
         try {
-          const result = await capture(context, page, listing, { taskCapture: true }, {
+          const captureListing = capture
+            || (classifyListingUrl(listing.href).site === 'facebook' ? captureFacebook : captureGoofish);
+          const result = await captureListing(context, page, listing, { taskCapture: true }, {
             safeGoto: async (...args) => { activePage = await safeGoto(...args); return activePage; },
           });
           activePage = result.page || activePage;

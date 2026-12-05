@@ -3964,3 +3964,9 @@ body.route-live .workspace-surface { margin-top: 0; border-top-width: 0; border-
 .snapshot-photos { display: flex; gap: 6px; overflow-x: auto; padding-top: 8px; }
 .snapshot-photos a { flex: 0 0 auto; }
 .snapshot-photo { display: block; width: 72px; height: 72px; object-fit: cover; border: 1px solid var(--line, #ccc); }
+
+.snapshot-resolve-status { flex-basis: 100%; font-size: 12px; padding: 4px 0; }
+.snapshot-resolve-status[data-tone="processing"]::before { content: "● "; color: var(--warning, #b7791f); }
+.snapshot-resolve-status[data-tone="done"] { color: var(--success, #2f855a); }
+.snapshot-resolve-status[data-tone="error"] { color: var(--danger, #c53030); }
+.snapshot-resolve-button.is-busy { opacity: 0.7; cursor: progress; }

@@ -1571,18 +1571,52 @@ export function createListingsViewer(config = {}) {
       snapshotUrl ? `<a class="button-link" href="${escapeHtml(snapshotUrl)}" target="_blank" rel="noreferrer">Snapshot</a>` : '',
       screenshotUrl ? `<a class="button-link" href="${escapeHtml(screenshotUrl)}" target="_blank" rel="noreferrer">Screenshot</a>` : '',
     ].filter(Boolean).join('');
+    applyPaneResolveStatus(row.listing_id);
+  }
+
+  // What the pane's Resolve button shows while its task runs: the click gets an answer
+  // right where it was made, not only in the table's controls above.
+  const paneResolveStatus = new Map();   // listingId -> { text, tone, busy }
+
+  function showPaneResolve(listingId, text, tone = 'processing', busy = true) {
+    if (!listingId) return;
+    paneResolveStatus.set(listingId, { text, tone, busy });
+    applyPaneResolveStatus(listingId);
+  }
+
+  function applyPaneResolveStatus(listingId) {
+    if (!listingId || state.selectedSnapshotListingId !== listingId) return;
+    const status = paneResolveStatus.get(listingId);
+    const button = els.snapshotLinks.querySelector('.snapshot-resolve-button');
+    let line = els.snapshotLinks.querySelector('.snapshot-resolve-status');
+    if (!status) { line?.remove(); return; }
+    if (button) {
+      button.disabled = status.busy;
+      button.classList.toggle('is-busy', status.busy);
+      if (status.busy) button.textContent = 'Resolving…';
+    }
+    if (!line) {
+      line = document.createElement('span');
+      line.className = 'snapshot-resolve-status';
+      line.setAttribute('role', 'status');
+      els.snapshotLinks.append(line);
+    }
+    line.dataset.tone = status.tone;
+    line.textContent = status.text;
   }
 
   // The listing's own photos, fetched only for the open pane so the table stays light.
+  let photoRender = 0;   // the pane re-renders (after a resolve, say): only the latest draws
   async function loadListingPhotos(listingId, hasScreenshot) {
     if (!listingId) return;
+    const render = ++photoRender;
     let items = [];
     try {
       items = (await fetchJson(`/api/listings/media?listingId=${encodeURIComponent(listingId)}`)).items || [];
     } catch (_) {
       return;
     }
-    if (state.selectedSnapshotListingId !== listingId || !items.length) return;
+    if (render !== photoRender || state.selectedSnapshotListingId !== listingId || !items.length) return;
     const photoUrl = (item) => (/^https:\/\//i.test(item.url) ? item.url : apiUrl(item.url));
     const image = (item, className) => `<a href="${escapeHtml(photoUrl(item))}" target="_blank" rel="noreferrer">`
       + `<img class="${className}" src="${escapeHtml(photoUrl(item))}" alt="${escapeHtml(item.alt || 'Listing photo')}" loading="lazy" referrerpolicy="no-referrer"></a>`;
@@ -1847,6 +1881,7 @@ export function createListingsViewer(config = {}) {
       });
       if (result.task) {
         renderResolveControls('Listing detail queued for the next available worker.');
+        showPaneResolve(payload.listingId, 'Queued: waiting for a worker…');
         watchResolveTask(result.task.task?.taskId, payload.listingId);
         return result;
       }
@@ -1857,6 +1892,7 @@ export function createListingsViewer(config = {}) {
       return result;
     } catch (error) {
       renderResolveControls(`Detail worker start issue: ${error.message}`);
+      showPaneResolve(payload.listingId, `Could not queue: ${error.message}`, 'error', false);
       throw error;
     } finally {
       state.resolving = false;
@@ -2011,6 +2047,25 @@ export function createListingsViewer(config = {}) {
     return `${what}: a worker is opening it - the Live tab shows the page.`;
   }
 
+  function paneResolveText(task, elapsedMs) {
+    const ref = task.ref ? `${task.ref} ` : '';
+    if (task.status === 'succeeded') return `${ref}Resolved.`;
+    if (task.status === 'failed') return `${ref}Failed${task.lastError ? `: ${task.lastError}` : '.'}`;
+    if (task.status === 'cancelled') return `${ref}Cancelled.`;
+    if (task.status === 'queued') {
+      const retry = task.attempt > 0 ? ` (try ${task.attempt + 1} of ${task.maxAttempts}${task.lastError ? `; last: ${task.lastError}` : ''})` : '';
+      const slow = elapsedMs > 15_000 && !task.attempt ? ' No worker has taken it yet; check the Workers tab.' : '';
+      return `${ref}Waiting for a worker…${retry}${slow}`;
+    }
+    return `${ref}A worker is opening the listing…`;
+  }
+
+  function paneResolveTone(task) {
+    if (task.status === 'succeeded') return 'done';
+    if (task.status === 'failed' || task.status === 'cancelled') return 'error';
+    return 'processing';
+  }
+
   function watchResolveTask(taskId, listingId) {
     if (!taskId || resolveTaskTimers.has(taskId)) return;
     if (listingId) window.marketplaceFollowListingInLive?.(listingId);
@@ -2032,9 +2087,13 @@ export function createListingsViewer(config = {}) {
         lastStatus = task.status;
         renderResolveControls(resolveTaskMessage(task, listingId));
       }
+      if (task) showPaneResolve(listingId, paneResolveText(task, Date.now() - startedAt), paneResolveTone(task), !RESOLVE_TASK_DONE.includes(task.status));
       if (task && RESOLVE_TASK_DONE.includes(task.status)) {
         resolveTaskTimers.delete(taskId);
         await state.table?.replaceData?.();
+        // show the fresh detail (screenshot, photos, price) in the open pane
+        const fresh = state.rows.find((item) => item.listing_id === listingId);
+        if (fresh && state.selectedSnapshotListingId === listingId) renderSnapshotPanel(fresh);
         return;
       }
       if (Date.now() - startedAt > 60 * 60_000) {   // still queued after an hour: stop asking
@@ -2600,6 +2659,7 @@ export function createListingsViewer(config = {}) {
       const row = state.rows.find((item) => item.listing_id === button.dataset.listingId)
         || state.backlogRows.find((item) => item.listing_id === button.dataset.listingId)
         || state.resolveQueueItems.find((item) => item.listing_id === button.dataset.listingId);
+      showPaneResolve(button.dataset.listingId, 'Sending to a worker…');
       resolveListing(row || { listing_id: button.dataset.listingId, detail_status: 'done' });
     });
     document.addEventListener('keydown', (event) => {
