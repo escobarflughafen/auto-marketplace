@@ -112,7 +112,7 @@ const { INACTIVE_STATUSES, classifyListingUrl, detailMediaItems, sharedListingCo
 const { planUrlIntake } = require('./marketplace-url-intake');
 const { createMarketplaceHomepageListingsPostgresStore } = require('./marketplace-homepage-listings-postgres-store');
 const { createMarketplaceListingMediaPostgresStore } = require('./marketplace-listing-media-postgres-store');
-const { previousLocalBrowserProfileId } = require('./marketplace-task-profile');
+const { previousLocalBrowserProfileId, profileReference } = require('./marketplace-task-profile');
 const { openMarketplaceTaskStore } = require('./marketplace-task-store');
 const { createMarketplaceTaskApi, normalizeTimeRule } = require('./marketplace-task-api');
 const { createWorkersUiApi } = require('./routes/workers-ui-api');
@@ -5048,31 +5048,12 @@ function createServer(options) {
   });
   let localWorkersRef = null;
   async function profileReferenced(name, _dir, profileId) {
-    const localMatch = localWorkersRef?.list?.().find(
-      (worker) => worker.goofishProfile === name || worker.facebookProfile === name,
-    );
-    if (localMatch) {
-      return `referenced by local worker ${localMatch.id}`;
-    }
     const store = await getTaskStore().catch(() => null);
-    if (store && profileId) {
-      const hosts = await store.listHosts().catch(() => []);
-      const hostMatch = hosts.find((host) => host.profileId === profileId);
-      if (hostMatch) {
-        return `referenced by registered worker ${hostMatch.workerId || hostMatch.sessionId}`;
-      }
-    }
-    const remoteWorkers = await listRemoteWorkersForUiAsync(db, { limit: 200 }).catch(() => []);
-    for (const worker of remoteWorkers) {
-      const caps = worker.capabilities || {};
-      const hostIds = Array.isArray(caps.hosts) ? caps.hosts.map((h) => h?.profileId) : [];
-      if (
-        (profileId && (caps.goofishProfileId === profileId || caps.facebookProfileId === profileId || hostIds.includes(profileId)))
-      ) {
-        return `referenced by registered worker ${worker.workerId || worker.sessionId}`;
-      }
-    }
-    return null;
+    const [activeHosts, remoteWorkers] = await Promise.all([
+      store && profileId ? store.listHosts({ activeOnly: true }).catch(() => []) : [],
+      listRemoteWorkersForUiAsync(db, { limit: 200 }).catch(() => []),
+    ]);
+    return profileReference({ name, profileId, localWorkers: localWorkersRef?.list?.() || [], activeHosts, remoteWorkers });
   }
   const liveView = createLiveViewApi({
     rootDir: process.cwd(),

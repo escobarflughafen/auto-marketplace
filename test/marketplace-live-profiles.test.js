@@ -112,3 +112,16 @@ test('live profiles API creates, edits, renames, lists metadata, and safely dele
   assert.equal(inferProfileSite('fb-main'), 'facebook');
   assert.equal(inferProfileSite('facebook-marketplace'), 'facebook');
 });
+
+test('a profile is referenced only by local worker records and workers still active', () => {
+  const { profileReference } = require('../scripts/marketplace-task-profile');
+  const now = Date.parse('2026-12-06T12:00:00Z');
+  const base = { name: 'fb-main', profileId: 'p1', now };
+  assert.equal(profileReference(base), null);
+  assert.match(profileReference({ ...base, localWorkers: [{ id: 'local-worker-01', facebookProfile: 'fb-main', running: false }] }), /local-worker-01 \(ended; remove it/);
+  assert.match(profileReference({ ...base, activeHosts: [{ profileId: 'p1', workerId: 'w1' }] }), /in use by worker w1/);
+  const remote = (lastSeenAt, endedAt = '') => [{ workerId: 'w2', lastSeenAt, endedAt, capabilities: { hosts: [{ profileId: 'p1' }] } }];
+  assert.match(profileReference({ ...base, remoteWorkers: remote('2026-12-06T11:58:00Z') }), /w2/, 'seen two minutes ago');
+  assert.equal(profileReference({ ...base, remoteWorkers: remote('2026-11-06T12:00:00Z') }), null, 'a worker gone for a month no longer holds it');
+  assert.equal(profileReference({ ...base, remoteWorkers: remote('2026-12-06T11:59:00Z', '2026-12-06T11:59:30Z') }), null, 'an ended session does not hold it');
+});
