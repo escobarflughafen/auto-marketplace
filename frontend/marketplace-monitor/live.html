@@ -97,9 +97,14 @@
     .live-instance-actions button { padding: 3px 7px; font-size: 11.5px; }
     .live-instance-empty { padding: 6px 2px; font: 12px/1.4 var(--mono); color: var(--muted); }
     .live-profiles { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-    .live-profile-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--panel); }
-    .live-profile-name { font: 12px/1.35 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
-    .live-profile-row button { flex: 0 0 auto; padding: 2px 7px; font-size: 11.5px; }
+    .live-profile-row { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--panel); }
+    .live-profile-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .live-profile-name { font: 12px/1.35 var(--mono); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
+    .live-profile-sub { font: 11px/1.35 var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .live-profile-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+    .live-profile-actions button { flex: 0 0 auto; padding: 2px 7px; font-size: 11.5px; min-height: 26px; }
+    .live-profile-editor { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--fill); }
+    .live-profile-editor[hidden] { display: none; }
     .live-rec-id-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--accent-soft); font: 12px/1.4 var(--mono); }
     .live-rec-id-bar code { font-weight: 700; color: var(--ink); user-select: all; }
     .live-rec-id-bar button { padding: 2px 7px; font-size: 11.5px; }
@@ -266,7 +271,32 @@
           <section class="live-card" id="profilesCard">
             <div class="live-card-head">
               <h2>Profiles <span class="live-count" id="profileCount"></span></h2>
+              <button type="button" class="secondary" id="profileNewBtn" hidden>＋ New</button>
             </div>
+            <form class="live-profile-editor" id="profileEditorForm" hidden>
+              <strong id="profileEditorTitle" style="font-size:12px">New profile</strong>
+              <label class="live-field" for="profileEditName">Name
+                <input type="text" id="profileEditName" placeholder="e.g. goofish-account-2" spellcheck="false" maxlength="120" required>
+              </label>
+              <label class="live-field" for="profileEditSite">Site
+                <select id="profileEditSite">
+                  <option value="goofish">Goofish</option>
+                  <option value="facebook">Facebook</option>
+                  <option value="any">Any site</option>
+                </select>
+              </label>
+              <label class="live-field" for="profileEditLabel">Label (optional)
+                <input type="text" id="profileEditLabel" placeholder="e.g. Main Goofish" maxlength="80">
+              </label>
+              <label class="live-field" for="profileEditNotes">Notes (optional)
+                <input type="text" id="profileEditNotes" placeholder="account or usage notes" maxlength="240">
+              </label>
+              <div class="live-row">
+                <button type="submit" class="live-primary live-strong" id="profileEditSaveBtn">Save</button>
+                <button type="button" class="secondary" id="profileEditCancelBtn" style="flex:0 0 auto">Cancel</button>
+              </div>
+              <span class="live-hint" id="profileEditHint" role="status"></span>
+            </form>
             <ul class="live-profiles" id="profileList" aria-label="Browser profiles"><li class="live-instance-empty">Loading profiles…</li></ul>
           </section>
 
@@ -406,6 +436,6 @@
       </div>
     </section>
   </div>
-  <script src="/app/live.js?v=bookmarks-feeds-only-20261205"></script>
+  <script src="/app/live.js?v=profile-editor-20261205"></script>
 </body>
 </html>

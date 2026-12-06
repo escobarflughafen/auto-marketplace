@@ -12,7 +12,9 @@ const FAKE_RUNTIME = `
 const fs = require('node:fs');
 fs.writeFileSync(process.env.FAKE_OUT, JSON.stringify({ argv: process.argv.slice(2), token: process.env.MARKETPLACE_REMOTE_WORKER_TOKEN,
   admin: process.env.MARKETPLACE_ADMIN_TOKEN || '', goofish: process.env.REMOTE_WORKER_GOOFISH_PROFILE || '',
-  facebook: process.env.REMOTE_WORKER_FACEBOOK_PROFILE || '' }));
+  facebook: process.env.REMOTE_WORKER_FACEBOOK_PROFILE || '',
+  profilesDir: process.env.REMOTE_WORKER_PROFILES_DIR || '',
+  excludeProfiles: process.env.REMOTE_WORKER_EXCLUDE_PROFILES || '' }));
 process.on('SIGTERM', () => { console.log('stopping'); process.exit(0); });
 setInterval(() => {}, 1000);
 `;
@@ -54,7 +56,6 @@ async function waitFor(check, ms = 5000) {
 test('a local worker starts with its profiles and the worker token only, and ends on request', async (t) => {
   const { out, workers, hold } = fixture(t);
   assert.deepEqual(workers.profiles(), ['facebook-a', 'goofish-a']);
-  assert.throws(() => workers.start({}), { statusCode: 400 }, 'a worker needs a browser profile');
   assert.throws(() => workers.start({ goofishProfile: '../etc' }), { statusCode: 400 });
   hold('goofish-a');
   assert.throws(() => workers.start({ goofishProfile: 'goofish-a' }), { statusCode: 409 }, 'a Live browser holds the profile');
@@ -134,4 +135,28 @@ test('the local worker and task history APIs need the right token', async (t) =>
   assert.equal(page.body.tasks.length, 1);
   assert.equal((await call('/api/task-runs?status=bogus', 'reader')).status, 400);
   assert.equal((await call('/api/task-runs?site=goofish&kind=search&status=queued', 'reader')).body.total, 3);
+});
+
+test('a local worker can start with no profile selected in dynamic shared profile pool mode', async (t) => {
+  const { root, out, workers, hold } = fixture(t);
+  hold('facebook-a');
+  const started = workers.start({ workerId: 'pool-worker-01' });
+  assert.equal(started.id, 'pool-worker-01');
+  assert.equal(started.poolMode, true);
+  assert.equal(started.goofishProfile, '');
+  assert.equal(started.facebookProfile, '');
+  const recorded = await waitFor(() => fs.existsSync(out) && JSON.parse(fs.readFileSync(out, 'utf8')));
+  assert.ok(recorded.argv.includes('--profiles-dir'));
+  assert.equal(recorded.argv[recorded.argv.indexOf('--profiles-dir') + 1], path.join(root, 'profiles'));
+  assert.equal(recorded.profilesDir, path.join(root, 'profiles'));
+  assert.equal(recorded.excludeProfiles, 'facebook-a');
+  assert.ok(recorded.argv.includes('--exclude-profiles'));
+  assert.equal(recorded.argv[recorded.argv.indexOf('--exclude-profiles') + 1], 'facebook-a');
+
+  // Only one pool worker can run at a time, and pinned workers cannot conflict with a running pool worker.
+  assert.throws(() => workers.start({ workerId: 'pool-worker-02' }), { statusCode: 409 });
+  assert.throws(() => workers.start({ workerId: 'pinned-01', goofishProfile: 'goofish-a' }), { statusCode: 409 });
+
+  workers.stop('pool-worker-01');
+  await waitFor(() => !workers.list().find((w) => w.id === 'pool-worker-01')?.running);
 });

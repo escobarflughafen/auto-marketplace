@@ -666,10 +666,10 @@ test('Workers page starts a local worker with chosen profiles and ends it', asyn
     await page.goto(`${baseUrl}/?token=test-token#/workers`);
     const card = page.locator('#localWorkers');
     await card.getByText('No local workers yet.').waitFor();
-    // profiles named for a site are picked for it
-    assert.equal(await card.getByLabel('Goofish profile').inputValue(), 'goofish-search-explorer');
-    assert.equal(await card.getByLabel('Facebook profile').inputValue(), 'facebook-marketplace');
-    await card.getByLabel('Facebook profile').selectOption('');
+    // defaults to shared dynamic profile pool unless a profile is explicitly pinned
+    assert.equal(await card.getByLabel('Goofish profile').inputValue(), '');
+    assert.equal(await card.getByLabel('Facebook profile').inputValue(), '');
+    await card.getByLabel('Goofish profile').selectOption('goofish-search-explorer');
     await card.getByRole('button', { name: 'Start worker' }).click();
     const row = card.getByRole('row').filter({ hasText: 'local-worker-01' });
     await row.getByText('Running', { exact: true }).waitFor();

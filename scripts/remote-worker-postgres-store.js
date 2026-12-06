@@ -835,7 +835,10 @@ function createRemoteWorkerPostgresStore(options = {}) {
     }
     if (remoteEvent.eventScope === 'listing') {
       const reduced = await reduceCollectorListingObservedEvent(session, remoteEvent, payload, client);
-      await appendListingEvent(session, remoteEvent, payload, client);
+      const outcome = reduced?.outcome || '';
+      const eventForLog = outcome ? { ...remoteEvent, status: outcome } : remoteEvent;
+      const payloadForLog = outcome ? { ...payload, outcome } : payload;
+      await appendListingEvent(session, eventForLog, payloadForLog, client);
       await reduceBacklogListingMetadataEvent(session, remoteEvent, payload, client);
       return reduced;
     }

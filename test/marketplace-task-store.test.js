@@ -65,10 +65,9 @@ test('a restarted host recovers expired work and fences the old attempt', async 
   await fixture.close(host);
   host = await fixture.open();
   fixture.advance(30);
-  await host.materializeDue();
+  assert.equal(await host.claim(worker('two')), null);
   assert.equal((await host.get('task-retry')).status, 'running');
   fixture.advance(70);
-  await host.materializeDue();
   assert.equal(await host.claim(worker('two')), null);
   fixture.advance(20);
   const second = await host.claim(worker('two'));
@@ -83,22 +82,24 @@ test('repeating work survives a restart and never accumulates overlapping runs',
   await host.createSchedule({ id: 'explore', task: envelope('template'), intervalMs: 1000 });
   await fixture.close(host);
   host = await fixture.open();
-  const [first] = await host.materializeDue();
+  const first = await host.claim(worker('replacement'));
   assert.equal(first.scheduleId, 'explore');
-  assert.equal(first.status, 'queued');
-  fixture.advance(5000);
-  assert.deepEqual(await host.materializeDue(), []);
-  const lease = credentials(await host.claim(worker('replacement')));
+  assert.equal(first.status, 'leased');
+  const lease = credentials(first);
   await host.start(lease);
+  await host.renew(lease, 10_000);
+  fixture.advance(5000);
+  assert.equal(await host.claim(worker('other')), null);
   await host.sync(lease);
   await host.finish(lease);
-  const [second] = await host.materializeDue();
+  fixture.advance(2000);
+  const second = await host.claim(worker('replacement'));
   assert.notEqual(first.task.taskId, second.task.taskId);
   assert.equal(second.task.payload.query, 'Pentax 67');
   assert.equal((await host.cancel(second.task.taskId)).status, 'cancelled');
   await host.setScheduleEnabled('explore', false);
   fixture.advance(5000);
-  assert.deepEqual(await host.materializeDue(), []);
+  assert.equal(await host.claim(worker('replacement')), null);
 });
 
 test('Resolve prefers the collecting profile while it is ready and falls back when it is busy or stale', async (t) => {
@@ -168,7 +169,7 @@ test('schedules can be edited, run now and deleted; tasks carry short stable ref
   const env = setup(t);
   const store = await env.open();
   await store.createSchedule({ id: 'leica', task: envelope('leica', 'Leica M3'), intervalMs: 3_600_000 });
-  const [first] = await store.materializeDue();
+  const first = await store.claim(worker('one'));
   assert.match(first.ref, /^GS-[0-9A-Z]{6}$/);
   assert.equal((await store.get(first.task.taskId)).ref, first.ref, 'the same task keeps its reference');
   assert.equal(first.label, 'Leica M3');
@@ -333,11 +334,9 @@ test('worker-level cooldown and blackout pace scheduled runs per worker while ke
   assert.equal(policyA.cooldownMaxSeconds, 120);
   assert.equal(policyA.activeCooldown, false);
 
-  // Create two scheduled blueprints with no worker pinning.
+  // Create two scheduled blueprints with no worker pinning (materialized JIT on claim).
   await store.createSchedule({ id: 'sched-1', task: envelope('sched-1', 'Leica M6'), intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
   await store.createSchedule({ id: 'sched-2', task: envelope('sched-2', 'Contax G2'), intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
-  const due = await store.materializeDue();
-  assert.equal(due.length, 2);
 
   const hostA = (readiness = 'ready') => ({
     sessionId: 'sess-a',
@@ -395,13 +394,9 @@ test('worker-level cooldown and blackout pace scheduled runs per worker while ke
   });
   // Create a third due schedule: Worker A skips it during blackout, but manual Run now still runs.
   await store.createSchedule({ id: 'sched-3', task: envelope('sched-3', 'Hasselblad'), intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
-  await store.materializeDue();
   assert.equal(await store.claim(hostA()), null, 'worker-a skips scheduled work during its blackout');
 
-  // Cancel the materialized run and trigger Run now: manual trigger bypasses worker blackout.
-  const listBefore = await store.list();
-  const autoRun = listBefore.tasks.find((task) => task.scheduleId === 'sched-3');
-  await store.cancel(autoRun.task.taskId);
+  // Trigger Run now: manual trigger bypasses worker blackout.
   await store.runScheduleNow('sched-3');
   const manualRun = await store.claim(hostA());
   assert.equal(manualRun.scheduleId, 'sched-3', 'manual Run now bypasses worker blackout');
@@ -422,7 +417,6 @@ test('worker-level cooldown and blackout pace scheduled runs per worker while ke
   };
   await store.createSchedule({ id: 'sched-gf-site', task: envelope('sched-gf-site', 'Pentax'), intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
   await store.createSchedule({ id: 'sched-fb-site', task: fbEnvelope, intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
-  await store.materializeDue();
 
   const dualHostA = {
     sessionId: 'sess-a',
@@ -470,4 +464,59 @@ test('the task history can be searched, filtered, sorted and paged', async (t) =
   const byRef = await store.queryTasks({ text: ref.toLowerCase() });
   assert.deepEqual(byRef.tasks.map((task) => task.task.taskId), ['g3'], 'the short reference finds its task');
   assert.equal((await store.queryTasks({ sort: 'nonsense; DROP TABLE x' })).total, 8, 'unknown sorts fall back');
+});
+
+test('Phase 1 JIT blueprint claiming materializes most-overdue blueprint on claim with jitter and reports explicit wait reasons', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marketplace-task-store-jit-'));
+  let now = Date.parse('2026-12-04T15:00:00Z'); // 07:00 PST
+  const store = await openMarketplaceTaskStore({
+    dbPath: path.join(dir, 'tasks.db'),
+    clock: () => now,
+    retryMs: 20,
+    rng: () => 1, // +15% jitter
+    scheduleJitterRatio: 0.15,
+  });
+  t.after(async () => {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Worker has working hours 09:00-17:00 PST (currently 07:00 PST -> outside hours).
+  await store.setWorkerPolicy('jit-worker', {
+    site: 'all', cooldownMinSeconds: 0, cooldownMaxSeconds: 0,
+    timeRule: { mode: 'working', utcOffsetMinutes: -480, windows: [{ start: '09:00', end: '17:00' }] },
+  });
+  await store.reportHosts({
+    sessionId: 'jit-sess',
+    workerId: 'jit-worker',
+    hosts: [{ profileId: 'jit-gf', site: 'goofish', readiness: 'ready', capabilities: [capability], publicCapabilities: [], resolving: false }],
+  });
+
+  // Two overdue blueprints: sched-older is older than sched-newer.
+  await store.createSchedule({ id: 'sched-newer', task: envelope('sched-newer', 'Newer'), intervalMs: 3_600_000, firstRunAt: new Date(now - 60_000).toISOString() });
+  await store.createSchedule({ id: 'sched-older', task: envelope('sched-older', 'Older'), intervalMs: 3_600_000, firstRunAt: new Date(now - 600_000).toISOString() });
+
+  const claimArgs = {
+    sessionId: 'jit-sess',
+    worker: { id: 'jit-worker' },
+    hosts: [{ profileId: 'jit-gf', site: 'goofish', readiness: 'ready', capabilities: [capability], publicCapabilities: [], resolving: false }],
+  };
+
+  // Outside working hours: claim returns null AND zero tasks are materialized into the queue.
+  assert.equal(await store.claim(claimArgs), null);
+  const blockedList = await store.list();
+  assert.equal(blockedList.tasks.length, 0, 'no stale queued tasks pile up during quiet hours');
+  assert.equal(blockedList.schedules[0].waitReason.code, 'outside_hours');
+
+  // Advance 2 hours to 09:00 PST (inside working hours): claims most-overdue blueprint (sched-older) JIT.
+  now += 2 * 3_600_000;
+  const leased = await store.claim(claimArgs);
+  assert.equal(leased.scheduleId, 'sched-older', 'picks most-overdue blueprint first');
+  assert.equal(leased.status, 'leased');
+
+  // Only sched-older was materialized; sched-newer remains an unmaterialized blueprint.
+  const activeList = await store.list();
+  assert.equal(activeList.tasks.length, 1);
+  const olderSched = activeList.schedules.find((s) => s.id === 'sched-older');
+  assert.equal(olderSched.nextRunAt, new Date(now + Math.round(3_600_000 * 1.15)).toISOString(), 'nextRunAt includes +15% jitter');
 });

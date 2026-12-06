@@ -1068,18 +1068,39 @@ async function runRound(page, db, options, state, apiCapture) {
   return { cycleSummary };
 }
 
-// The caller owns the browser and kept tab. Each invocation owns its response listener and DB connection.
+// The caller owns the browser and kept tab. Pure stateless execution: zero local DB writes.
 async function runGoofishSearchTask(context, options) {
-  const { db } = openMarketplaceHomepageDatabase(options.dbPath);
   let detach;
   try {
     const page = context.pages().find((candidate) => !candidate.isClosed()) || await context.newPage();
     const capture = createGoofishApiCapture(options);
     detach = await capture.attach(page);
-    return await runRound(page, db, options, { roundNumber: 1, seedIndex: 0 }, capture);
+    const queryPlan = chooseQueryTarget(options, { roundNumber: 1, seedIndex: 0 });
+    const { items, stats: collectionStats } = await collectGoofishSearchItems(page, queryPlan, options, capture);
+    const seenAt = new Date().toISOString();
+    const cycleSummary = {
+      capturedAt: seenAt,
+      source: GOOFISH_SOURCE,
+      sourceKeyword: queryPlan.query,
+      querySource: queryPlan.querySource,
+      roundNumber: 1,
+      totalCollected: items.length,
+      collectionStats,
+      items: items.map((item) => ({
+        listingId: item.listingId,
+        href: item.href,
+        source: GOOFISH_SOURCE,
+        sourceKeyword: queryPlan.query,
+        cardTitle: item.title || '',
+        cardText: item.text || '',
+        price: item.price || '',
+        lastSeenRank: item.rank,
+        photos: item.photos || [],
+      })),
+    };
+    return { cycleSummary };
   } finally {
     detach?.();
-    closeMarketplaceHomepageDatabase(db);
   }
 }
 

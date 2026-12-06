@@ -14,9 +14,11 @@ function createMarketplaceBrowserHost({
   locale,
   prepareJob,
   idleMs = Number(process.env.MARKETPLACE_BROWSER_HOST_IDLE_SECONDS || 600) * 1000,
+  keepWarm = false,
   maxJobs = 200,
   maxAgeMs = 120 * 60 * 1000,
   closeTimeoutMs = 15_000,
+  maxEvents = 80,
   launch = launchWorkerBrowser,
   profileInUse = chromiumProfileInUse,
   lockOwner = foreignProfileLock,
@@ -40,6 +42,13 @@ function createMarketplaceBrowserHost({
   let lastError = null;
   let waitingForOperator = false;
   let warnedLock = '';
+  let warming = null;
+  const events = [];
+
+  function recordEvent(type, details = {}) {
+    events.push({ at: new Date(now()).toISOString(), type, ...details });
+    if (events.length > maxEvents) events.splice(0, events.length - maxEvents);
+  }
 
   function releaseBrowser() {
     clearTimeout(idleTimer);
@@ -50,10 +59,12 @@ function createMarketplaceBrowserHost({
     waitingForOperator = false;
     if (current) {
       state = 'draining';
+      recordEvent('browser_draining');
       let timer;
       const timeout = new Promise((resolve) => {
         timer = setTimeout(() => {
           warn(`Browser host close timed out after ${closeTimeoutMs}ms for ${profileId}; forcing release.`);
+          recordEvent('browser_close_timeout', { closeTimeoutMs });
           try { current.context?.browser?.()?.process?.()?.kill?.('SIGKILL'); } catch {}
           resolve();
         }, closeTimeoutMs);
@@ -67,6 +78,7 @@ function createMarketplaceBrowserHost({
       ]).finally(() => {
         clearTimeout(timer);
         state = pause && !stopped ? 'paused' : 'stopped';
+        recordEvent('browser_stopped', { state });
       });
     }
     return closing;
@@ -84,7 +96,7 @@ function createMarketplaceBrowserHost({
 
   function armIdleStop() {
     clearTimeout(idleTimer);
-    if (!browser || pause || stopped) return;
+    if (keepWarm || !browser || pause || stopped) return;
     idleTimer = setTimeout(() => {
       releaseBrowser().catch((error) => {
         lastError = { code: error.code || '', message: error.message };
@@ -92,6 +104,63 @@ function createMarketplaceBrowserHost({
       });
     }, idleMs);
     idleTimer.unref();
+  }
+
+  async function launchOrAttach() {
+    state = 'starting';
+    recordEvent('browser_starting');
+    try {
+      if (profileInUse(profile)) {
+        browser = await attachBrowser(handoffDir, profile);
+        if (!browser) {
+          profileBusy(); // keep the once-per-lock diagnostic for another host
+          throw profileInUseError();
+        }
+        recordEvent('browser_attached');
+      }
+      if (!browser) {
+        browser = await launch({
+          userDataDir: profile,
+          browserMode: 'headless',
+          headless: true,
+          locale,
+          launchOptions: { handleSIGINT: false, handleSIGTERM: false, acceptDownloads: false },
+        });
+        recordEvent('browser_launched');
+      }
+    } catch (error) {
+      state = pause && !stopped ? 'paused' : 'stopped';
+      if (isProfileLaunchConflict(error)) throw profileInUseError(error);
+      throw error;
+    }
+    launchedAt = now();
+  }
+
+  async function ensureReady() {
+    if (stopped || pause || active || browser) return host.health();
+    if (warming) return warming;
+    warming = (async () => {
+      try {
+        await closing;
+        if (stopped || pause || active || browser) return host.health();
+        await launchOrAttach();
+        if (stopped) {
+          await releaseBrowser().catch(() => {});
+          return host.health();
+        }
+        if (!pause && !active && browser) {
+          state = 'idle';
+          lastError = null;
+          recordEvent('warm_ready');
+          armIdleStop();
+        }
+      } catch (error) {
+        lastError = { code: error?.code || '', message: error?.message || String(error) };
+        recordEvent('warm_failed', { code: lastError.code, message: lastError.message });
+      }
+      return host.health();
+    })().finally(() => { warming = null; });
+    return warming;
   }
 
   async function execute(executor) {
@@ -104,44 +173,28 @@ function createMarketplaceBrowserHost({
       if (browser && !waitingForOperator && (browserJobs >= maxJobs || now() - launchedAt >= maxAgeMs)) {
         await releaseBrowser();
       }
+      if (warming) await warming;
       while (pause) await pause.promise;
       if (stopped) throw new Error('Browser host is closed.');
       if (!browser) {
-        state = 'starting';
-        try {
-          if (profileInUse(profile)) {
-            browser = await attachBrowser(handoffDir, profile);
-            if (!browser) {
-              profileBusy(); // keep the once-per-lock diagnostic for another host
-              throw profileInUseError();
-            }
-          }
-          browser ||= await launch({
-            userDataDir: profile,
-            browserMode: 'headless',
-            headless: true,
-            locale,
-            launchOptions: { handleSIGINT: false, handleSIGTERM: false, acceptDownloads: false },
-          });
-        } catch (error) {
-          if (isProfileLaunchConflict(error)) throw profileInUseError(error);
-          throw error;
-        }
-        launchedAt = now();
+        await launchOrAttach();
       }
       if (!stopped) state = 'busy';
       ran = true;
       jobs += 1;
       browserJobs += 1;
+      recordEvent('job_started', { jobNumber: jobs });
       const result = await executor(browser.context);
       waitingForOperator = false;
       lastError = null;
+      recordEvent('job_succeeded', { jobNumber: jobs });
       return result;
     } catch (error) {
       lastError = { code: error.code || error.collectorStopReason || '', message: error.message };
       const reasons = String(error.collectorStopReason || '').split(',');
       const crashed = reasons.includes('browser_crashed') || error.code === 'browser_crashed' || error.code === 'BROWSER_CRASHED';
       waitingForOperator = !crashed && (error.stopsRun === true || reasons.some((reason) => OPERATOR_STOP_REASONS.has(reason)));
+      recordEvent('job_failed', { code: lastError.code, waitingForOperator, crashed });
       if (!waitingForOperator) {
         await releaseBrowser().catch(() => { closing = Promise.resolve(); });
       }
@@ -151,6 +204,9 @@ function createMarketplaceBrowserHost({
       if (ran) lastJobAt = now();
       state = stopped ? 'draining' : pause ? 'paused' : browser ? 'idle' : 'stopped';
       armIdleStop();
+      if (keepWarm && !browser && !pause && !stopped) {
+        setImmediate(() => { void ensureReady(); });
+      }
     }
   }
 
@@ -168,15 +224,22 @@ function createMarketplaceBrowserHost({
       const promise = new Promise((resolve) => { open = resolve; });
       pause = { promise, open };
       if (!active && state !== 'draining') state = 'paused';
+      recordEvent('operator_paused');
     },
     resume() {
       if (!pause) return;
       const { open } = pause;
       pause = null;
       if (state === 'paused') state = browser ? 'idle' : 'stopped';
-      if (!active) armIdleStop();
+      recordEvent('operator_resumed', { state });
+      if (!active) {
+        armIdleStop();
+        if (keepWarm && !browser && !stopped) setImmediate(() => { void ensureReady(); });
+      }
       open();
     },
+    ensureReady,
+    keepWarm: Boolean(keepWarm),
     health() {
       return {
         profileId,
@@ -188,12 +251,16 @@ function createMarketplaceBrowserHost({
         lastError,
         egressStats: browser?.describe?.()?.egressStats ?? null,
         operatorReleasedAt: offeredBrowser(handoffDir, profile)?.offeredAt ?? null,
+        ...(events.length ? { recentEvents: events.slice(-25) } : {}),
       };
     },
     profileBusy,
     async close() {
       stopped = true;
       host.resume();
+      if (warming) {
+        await warming.catch(() => {});
+      }
       if (active) {
         state = 'draining';
         await active.catch(() => {});

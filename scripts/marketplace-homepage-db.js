@@ -4919,6 +4919,7 @@ function listRunEvents(db, runId, options = {}) {
       e.event_at,
       e.event_type,
       e.status,
+      COALESCE(json_extract(e.content_json, '$.outcome'), CASE WHEN e.status IN ('new', 'existing_updated', 'existing_same') THEN e.status END) AS outcome,
       e.error,
       e.listing_id,
       e.source_url,
