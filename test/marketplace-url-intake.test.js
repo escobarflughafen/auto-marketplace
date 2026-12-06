@@ -20,7 +20,7 @@ test('pasted URLs are sorted into resolves, collects and refusals with a reason'
     https://www.facebook.com/marketplace/category/vehicles
     https://www.goofish.com/search?q=hasselblad
     https://www.goofish.com/
-    http://10.10.10.82/admin
+    http://10.0.0.1/admin
     https://example.com/
     not-a-url
   `);
