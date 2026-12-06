@@ -437,3 +437,37 @@ test('worker-level cooldown and blackout pace scheduled runs per worker while ke
   await store.cancel(claimedFb.task.taskId);
   assert.equal(await store.claim(dualHostA), null, 'goofish scheduled run remains blocked by goofish blackout');
 });
+
+test('the task history can be searched, filtered, sorted and paged', async (t) => {
+  const env = setup(t);
+  const store = await env.open();
+  const facebook = (taskId, query) => ({ taskId, taskSource: 'operator', taskType: 'collect_search_results', workerType: 'collector', strategy: 'facebook_search', payload: { query } });
+  for (let index = 0; index < 7; index += 1) {
+    await store.submit(envelope(`g${index}`, index % 2 ? 'Leica M6' : 'Pentax 67'));
+    env.advance(1000);
+  }
+  await store.submit(facebook('f1', 'Hasselblad 500C/M'));
+  await store.cancel('g0');
+
+  const first = await store.queryTasks({ size: 3 });
+  assert.equal(first.total, 8);
+  assert.equal(first.lastPage, 3);
+  assert.deepEqual(first.tasks.map((task) => task.task.taskId), ['f1', 'g6', 'g5'], 'newest first');
+  const last = await store.queryTasks({ size: 3, page: 3 });
+  assert.deepEqual(last.tasks.map((task) => task.task.taskId), ['g1', 'g0']);
+  const oldest = await store.queryTasks({ size: 2, sort: 'createdAt', dir: 'asc' });
+  assert.deepEqual(oldest.tasks.map((task) => task.task.taskId), ['g0', 'g1']);
+
+  assert.equal((await store.queryTasks({ text: 'leica' })).total, 3, 'search words, any case');
+  assert.equal((await store.queryTasks({ text: '500C/' })).total, 1);
+  assert.equal((await store.queryTasks({ text: '100%' })).total, 0, 'LIKE wildcards are literal');
+  assert.equal((await store.queryTasks({ site: 'facebook' })).total, 1);
+  assert.equal((await store.queryTasks({ site: 'goofish', kind: 'search' })).total, 7);
+  assert.equal((await store.queryTasks({ kind: 'homepage' })).total, 0);
+  assert.equal((await store.queryTasks({ status: 'cancelled' })).tasks[0].task.taskId, 'g0');
+  assert.equal((await store.queryTasks({ status: 'active' })).total, 7);
+  const { ref } = await store.get('g3');
+  const byRef = await store.queryTasks({ text: ref.toLowerCase() });
+  assert.deepEqual(byRef.tasks.map((task) => task.task.taskId), ['g3'], 'the short reference finds its task');
+  assert.equal((await store.queryTasks({ sort: 'nonsense; DROP TABLE x' })).total, 8, 'unknown sorts fall back');
+});

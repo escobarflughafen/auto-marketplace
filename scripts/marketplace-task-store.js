@@ -75,6 +75,13 @@ const SCHEMA = [
     ON marketplace_tasks(worker_type, strategy, ready_at, id) WHERE status = 'queued'`,
   `CREATE INDEX IF NOT EXISTS marketplace_tasks_expiry
     ON marketplace_tasks(lease_expires_at) WHERE status IN (${LEASED})`,
+  // the Tasks table: newest first, optionally narrowed to one status or strategy
+  `CREATE INDEX IF NOT EXISTS marketplace_tasks_created
+    ON marketplace_tasks(created_at, id)`,
+  `CREATE INDEX IF NOT EXISTS marketplace_tasks_status_created
+    ON marketplace_tasks(status, created_at)`,
+  `CREATE INDEX IF NOT EXISTS marketplace_tasks_strategy_created
+    ON marketplace_tasks(strategy, created_at)`,
   `CREATE TABLE IF NOT EXISTS marketplace_task_attempts (
     lease_id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL REFERENCES marketplace_tasks(id),
@@ -207,6 +214,16 @@ function shortRef(prefix, id) {
   return `${prefix}-${digest.readUIntBE(0, 5).toString(36).toUpperCase().padStart(6, '0').slice(-6)}`;
 }
 function taskRef(strategy, id) { return shortRef(REF_PREFIX[strategy] || 'T', id); }
+// Columns the Tasks table may sort on (never interpolate the requested name itself).
+const TASK_SORTS = {
+  createdAt: 'task.created_at',
+  status: 'task.status',
+  kind: 'task.strategy',
+  site: 'task.strategy',
+  startedAt: 'latest_attempt.started_at',
+  endedAt: 'latest_attempt.ended_at',
+};
+function likeEscape(value) { return value.replace(/[\\%_]/g, (character) => `\\${character}`); }
 function scheduleRef(id) { return shortRef('S', id); }
 
 // What a person would call the task: the search words, the listing, or the workflow.
@@ -983,6 +1000,62 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
             }),
           },
         };
+      });
+    },
+    // One page of the task history for the Tasks table: filtered by free text (search words,
+    // listing title, error, task ID, worker, or the short reference like GS-1A2B3C), status,
+    // site and kind, sorted on a known column, with the total for the pager.
+    queryTasks({ text = '', status = '', site = '', kind = '', sort = 'createdAt', dir = 'desc', page = 1, size = 25 } = {}) {
+      const pageSize = Math.min(200, Math.max(1, Number.parseInt(size, 10) || 25));
+      const pageNumber = Math.max(1, Number.parseInt(page, 10) || 1);
+      const order = TASK_SORTS[sort] || TASK_SORTS.createdAt;
+      const direction = String(dir).toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+      return transaction(async (query) => {
+        const where = [];
+        const params = [];
+        if (status === 'active') where.push(`task.status IN (${ACTIVE})`);
+        else if (status) { where.push('task.status = ?'); params.push(String(status)); }
+        if (site) { where.push("task.strategy LIKE ? ESCAPE '\\'"); params.push(`${likeEscape(String(site))}\\_%`); }
+        if (kind) { where.push("task.strategy LIKE ? ESCAPE '\\'"); params.push(`%\\_${likeEscape(String(kind))}`); }
+        const words = String(text || '').trim().toLowerCase().slice(0, 200);
+        if (words) {
+          const like = `%${likeEscape(words)}%`;
+          const either = [
+            "LOWER(task.envelope_json) LIKE ? ESCAPE '\\'",
+            "LOWER(COALESCE(task.last_error, '')) LIKE ? ESCAPE '\\'",
+            "LOWER(task.id) LIKE ? ESCAPE '\\'",
+            `EXISTS (SELECT 1 FROM marketplace_task_attempts AS a
+              JOIN marketplace_task_workers AS w ON w.session_id = a.session_id
+              WHERE a.task_id = task.id AND LOWER(w.worker_id) LIKE ? ESCAPE '\\')`,
+          ];
+          params.push(like, like, like, like);
+          // the short reference is a hash of the ID, so match it here and filter by ID
+          if (/^[a-z]{1,2}-?[0-9a-z]{0,6}$/.test(words) && words.includes('-')) {
+            const ids = (await query('SELECT id, strategy FROM marketplace_tasks'))
+              .filter((row) => taskRef(row.strategy, row.id).toLowerCase().startsWith(words))
+              .slice(0, 500).map((row) => row.id);
+            if (ids.length) { either.push(`task.id IN (${ids.map(() => '?').join(', ')})`); params.push(...ids); }
+          }
+          where.push(`(${either.join(' OR ')})`);
+        }
+        const filter = where.length ? `WHERE ${where.join(' AND ')}` : '';
+        const [{ total }] = await query(`SELECT COUNT(*) AS total FROM marketplace_tasks AS task ${filter}`, ...params);
+        const rows = await query(`
+          SELECT task.*, owner.profile_id AS browser_profile_id,
+            latest_attempt.started_at AS latest_started_at, latest_attempt.ended_at AS latest_ended_at, (
+            SELECT worker.worker_id FROM marketplace_task_attempts AS attempt
+            LEFT JOIN marketplace_task_workers AS worker ON worker.session_id = attempt.session_id
+            WHERE attempt.task_id = task.id ORDER BY attempt.attempt DESC LIMIT 1
+          ) AS last_worker_id
+          FROM marketplace_tasks AS task
+          LEFT JOIN marketplace_task_workers AS owner ON owner.session_id = task.lease_owner
+          LEFT JOIN marketplace_task_attempts AS latest_attempt ON latest_attempt.task_id = task.id AND latest_attempt.attempt = task.attempt
+          ${filter}
+          ORDER BY ${order} ${direction}${postgres ? ' NULLS LAST' : ''}, task.created_at DESC, task.id
+          LIMIT ? OFFSET ?
+        `, ...params, pageSize, (pageNumber - 1) * pageSize);
+        const count = Number(total) || 0;
+        return { total: count, page: pageNumber, size: pageSize, lastPage: Math.max(1, Math.ceil(count / pageSize)), tasks: rows.map(taskFromRow) };
       });
     },
     createSchedule({ id, task, intervalMs, maxAttempts = 3, firstRunAt = iso(clock()) }) {

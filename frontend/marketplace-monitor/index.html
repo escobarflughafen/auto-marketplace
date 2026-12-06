@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=worker-time-rules-20261205">
+  <link rel="stylesheet" href="/app/styles.css?v=task-table-20261205">
   <link rel="stylesheet" href="/app/terminal.css?v=ui-consistency-20261204">
 </head>
 <body>
@@ -432,9 +432,34 @@
           <div class="task-timeline" data-task-timeline></div>
           <h3>Schedules</h3>
           <div class="utility-table" data-task-schedules aria-label="Schedules"></div>
-          <h3>Recent tasks</h3>
-          <p class="process-meta">Click a task for its attempts and the listings it found. Resolve on a listing also queues a task here.</p>
-          <div class="utility-table" data-task-runs aria-label="Recent queued tasks"></div>
+          <h3>Tasks</h3>
+          <p class="process-meta">Every task, newest first. Search by words, listing, error, worker or ID (like GS-1A2B3C), narrow by status, site or kind, and sort by a column. Click a task for its attempts and the listings it found. Resolve on a listing also queues a task here.</p>
+          <form class="task-run-filters" data-task-run-filters role="search">
+            <label class="settings-field task-run-search">Search<input type="search" name="q" maxlength="200" placeholder="e.g. Pentax, GS-1A2B3C, timeout" autocomplete="off"></label>
+            <label class="settings-field">Status<select name="status">
+              <option value="">Any</option>
+              <option value="active">In progress (any)</option>
+              <option value="queued">Queued</option>
+              <option value="running">Running</option>
+              <option value="succeeded">Completed</option>
+              <option value="failed">Failed</option>
+              <option value="cancelled">Cancelled</option>
+            </select></label>
+            <label class="settings-field">Site<select name="site">
+              <option value="">Any</option>
+              <option value="goofish">Goofish</option>
+              <option value="facebook">Facebook</option>
+            </select></label>
+            <label class="settings-field">Kind<select name="kind">
+              <option value="">Any</option>
+              <option value="search">Search</option>
+              <option value="homepage">Homepage</option>
+              <option value="detail">Resolve</option>
+            </select></label>
+            <button type="reset" class="secondary">Clear</button>
+            <span class="process-meta task-run-count" data-task-run-count role="status"></span>
+          </form>
+          <div class="utility-table" data-task-runs aria-label="Tasks"></div>
         </section>
         <details class="task-legacy" id="legacyTaskSetup">
         <summary>Other task options and legacy runs</summary>
@@ -451,6 +476,7 @@
       </section>
 
       <section class="panel" id="workersPanel">
+        <div id="localWorkers"></div>
         <div id="workerFleet" class="process-list"></div>
       </section>
 
@@ -737,6 +763,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=worker-time-rules-20261205"></script>
+  <script type="module" src="/app/app.js?v=task-table-20261205"></script>
 </body>
 </html>

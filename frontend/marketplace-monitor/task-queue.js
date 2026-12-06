@@ -309,17 +309,18 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     { title: 'Last run', field: 'lastRun', minWidth: 150, formatter: 'textarea' },
     actionColumn,
   ];
+  // sorting happens on the server: only these columns sort, the rest show what the page holds
   const taskColumns = [
-    refColumn,
-    { title: 'Task', field: 'label', minWidth: 170, widthGrow: 2, formatter: 'textarea' },
+    { ...refColumn, headerSort: false },
+    { title: 'Task', field: 'label', minWidth: 170, widthGrow: 2, formatter: 'textarea', headerSort: false },
     { title: 'Kind', field: 'kind', minWidth: 110 },
     { title: 'Site', field: 'site', minWidth: 100 },
     { title: 'Status', field: 'status', minWidth: 110 },
     { title: 'Queued at', field: 'createdAt', minWidth: 175, formatter: (cell) => dateLabel(cell.getValue()) },
     { title: 'Started', field: 'startedAt', minWidth: 175, formatter: (cell) => dateLabel(cell.getValue()) },
     { title: 'Ended', field: 'endedAt', minWidth: 175, formatter: (cell) => dateLabel(cell.getValue()) },
-    { title: 'Worker', field: 'worker', minWidth: 150, formatter: 'textarea' },
-    { title: 'Result', field: 'result', minWidth: 140, widthGrow: 2, formatter: 'textarea' },
+    { title: 'Worker', field: 'worker', minWidth: 150, formatter: 'textarea', headerSort: false },
+    { title: 'Result', field: 'result', minWidth: 140, widthGrow: 2, formatter: 'textarea', headerSort: false },
     { ...actionColumn, widthGrow: 1, minWidth: 120 },
   ];
 
@@ -362,7 +363,114 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   }
 
   const scheduleTable = taskTable(scheduleElement, scheduleColumns, 'No schedules yet.');
-  const taskRunTable = taskTable(taskElement, taskColumns, 'No queued or recent tasks.', (row) => openDetails(row.id));
+  const taskRunTable = remoteTaskTable();
+
+  // ---------------- the Tasks table: one page at a time from /api/task-runs, like Listings
+  function remoteTaskTable() {
+    const filters = root.querySelector('[data-task-run-filters]');
+    const count = root.querySelector('[data-task-run-count]');
+    const state = { q: '', status: '', site: '', kind: '' };
+    let table;
+    let built = false;
+    let reloading = null;
+    let typing;
+
+    async function request(_url, _config, params = {}) {
+      const search = new URLSearchParams({ page: String(params.page || 1), size: String(params.size || 25) });
+      for (const [name, value] of Object.entries(state)) if (value) search.set(name, value);
+      const sorter = (Array.isArray(params.sort) ? params.sort : [])[0];
+      if (sorter) { search.set('sort', sorter.field); search.set('dir', sorter.dir === 'asc' ? 'asc' : 'desc'); }
+      const payload = await fetchJson(`/api/task-runs?${search}`);
+      const filtered = Object.values(state).some(Boolean);
+      count.textContent = payload.total
+        ? `${payload.total} ${payload.total === 1 ? 'task' : 'tasks'}${filtered ? ' match' : ''} · page ${payload.page} of ${payload.lastPage}`
+        : filtered ? 'No tasks match.' : '';
+      return { data: (payload.tasks || []).map(runRow), last_page: payload.lastPage, last_row: payload.total };
+    }
+
+    function build() {
+      if (table) return;
+      table = new Tabulator(taskElement, {
+        layout: 'fitColumns',
+        placeholder: 'No tasks match.',
+        columns: taskColumns,
+        index: 'id',
+        ajaxURL: '/api/task-runs',
+        ajaxRequestFunc: request,
+        pagination: true,
+        paginationMode: 'remote',
+        paginationSize: 25,
+        paginationSizeSelector: [25, 50, 100, 200],
+        paginationCounter: 'rows',
+        sortMode: 'remote',
+        columnHeaderSortMulti: false,
+        initialSort: [{ column: 'createdAt', dir: 'desc' }],
+      });
+      table.on('rowClick', (_event, row) => openDetails(row.getData().id));
+      table.on('tableBuilt', () => { built = true; taskElement.setAttribute('role', 'table'); });
+    }
+
+    // the page in view, again (statuses move while tasks run), keeping the scroll position
+    function reload({ first = false } = {}) {
+      if (!built) return Promise.resolve();
+      if (reloading) return reloading;
+      const winX = window.scrollX;
+      const winY = window.scrollY;
+      reloading = Promise.resolve(table.setPage(first ? 1 : table.getPage() || 1))
+        .catch(() => {})
+        .then(() => { if (window.scrollX !== winX || window.scrollY !== winY) window.scrollTo(winX, winY); })
+        .finally(() => { reloading = null; });
+      return reloading;
+    }
+
+    function readFilters() {
+      const next = {
+        q: filters.elements.namedItem('q').value.trim(),
+        status: filters.elements.namedItem('status').value,
+        site: filters.elements.namedItem('site').value,
+        kind: filters.elements.namedItem('kind').value,
+      };
+      if (JSON.stringify(next) === JSON.stringify(state)) return;
+      Object.assign(state, next);
+      void reload({ first: true });
+    }
+    filters.addEventListener('submit', (event) => { event.preventDefault(); clearTimeout(typing); readFilters(); });
+    filters.addEventListener('change', () => { clearTimeout(typing); readFilters(); });
+    filters.elements.namedItem('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(readFilters, 300); });
+    filters.addEventListener('reset', () => { clearTimeout(typing); setTimeout(readFilters, 0); });
+
+    return {
+      update() { if (!table) build(); else void reload(); },
+      redraw() { if (built) table.redraw(); },
+    };
+  }
+
+  function runRow(run) {
+    const worker = workers.find((entry) => entry.sessionId === run.sessionId);
+    const marketplace = marketplaceOf(run.task);
+    return {
+      id: run.task.taskId,
+      ref: run.ref || '',
+      label: shorten(run.label || queryLabel(run.task), 90),
+      kind: kindLabel(run.task),
+      site: marketplace,
+      createdAt: run.createdAt,
+      startedAt: run.startedAt,
+      endedAt: run.endedAt,
+      status: TASK_STATES[run.status] || run.status,
+      worker: run.status === 'queued'
+        ? (run.attempt > 0 ? `Retry after ${dateLabel(run.readyAt)}`
+          : Date.parse(run.readyAt) > Date.now() ? `Scheduled for ${dateLabel(run.readyAt)}` : `Next available ${marketplace} worker`)
+        : (worker?.workerId || run.workerId || (run.attempt ? `Attempt ${run.attempt}` : '—')),
+      result: taskResultLabel(run),
+      actions: [
+        ...(run.browserProfileId ? [{ profileId: run.browserProfileId }] : []),
+        ...(ACTIVE_STATES.has(run.status) && canWrite
+          ? [{ label: 'Cancel task', url: '/api/tasks/' + encodeURIComponent(run.task.taskId) + '/cancel' }]
+          : []),
+      ],
+    };
+  }
 
   function scheduleRow(schedule) {
     const currentStatus = schedule.latestTask?.status;
@@ -410,32 +518,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     canWrite = payload.canWrite === true;
     syncForm();
     scheduleTable.update((payload.schedules || []).map(scheduleRow));
-    taskRunTable.update((payload.tasks || []).map((run) => {
-      const worker = workers.find((entry) => entry.sessionId === run.sessionId);
-      const marketplace = marketplaceOf(run.task);
-      return {
-        id: run.task.taskId,
-        ref: run.ref || '',
-        label: shorten(run.label || queryLabel(run.task), 90),
-        kind: kindLabel(run.task),
-        site: marketplace,
-        createdAt: run.createdAt,
-        startedAt: run.startedAt,
-        endedAt: run.endedAt,
-        status: TASK_STATES[run.status] || run.status,
-        worker: run.status === 'queued'
-          ? (run.attempt > 0 ? `Retry after ${dateLabel(run.readyAt)}`
-            : Date.parse(run.readyAt) > Date.now() ? `Scheduled for ${dateLabel(run.readyAt)}` : `Next available ${marketplace} worker`)
-          : (worker?.workerId || run.workerId || (run.attempt ? `Attempt ${run.attempt}` : '—')),
-        result: taskResultLabel(run),
-        actions: [
-          ...(run.browserProfileId ? [{ profileId: run.browserProfileId }] : []),
-          ...(ACTIVE_STATES.has(run.status) && canWrite
-            ? [{ label: 'Cancel task', url: '/api/tasks/' + encodeURIComponent(run.task.taskId) + '/cancel' }]
-            : []),
-        ],
-      };
-    }));
+    taskRunTable.update();
     renderTimeline(payload);
   }
 
@@ -610,17 +693,69 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (!attempts.length) attemptBody.append(Object.assign(el('tr'), { innerHTML: '<td colspan="6">No worker has taken it yet.</td>' }));
     attemptList.append(attemptBody);
 
-    const eventList = el('ul', 'task-details-events');
-    for (const event of events) {
-      const item = el('li');
-      const title = event.detail_title || event.card_title || event.listing_id;
-      item.append(el('span', 'task-event-type', event.event_type.replace(/_/g, ' ')), ' ',
-        listingLink(event.listing_id, title), ' ', el('span', 'process-meta', `${event.detail_price || ''} · ${dateLabel(event.event_at)}`));
-      eventList.append(item);
-    }
-    if (!events.length) eventList.append(el('li', 'process-meta', 'No events yet.'));
     dialog.replaceChildren(head, meta, el('h4', '', `Attempts (${attempts.length})`), attemptList,
-      el('h4', '', `Events (${events.length})`), eventList);
+      el('h4', '', `Events (${events.length}${events.length >= 1000 ? ', the latest 1000' : ''})`), ...pagedEvents(events));
+  }
+
+  // The events of one task, a page at a time, narrowed by type or by words in the listing.
+  const EVENT_PAGE_SIZES = [25, 50, 100];
+  function pagedEvents(events) {
+    const list = el('ul', 'task-details-events');
+    if (!events.length) {
+      list.append(el('li', 'process-meta', 'No events yet.'));
+      return [list];
+    }
+    const bar = el('div', 'task-details-pager');
+    const search = Object.assign(el('input', 'task-details-search'), { type: 'search', placeholder: 'Find a listing', ariaLabel: 'Find a listing' });
+    const type = el('select');
+    type.setAttribute('aria-label', 'Event type');
+    type.append(new Option('All events', ''));
+    const counts = new Map();
+    for (const event of events) counts.set(event.event_type, (counts.get(event.event_type) || 0) + 1);
+    for (const [name, n] of [...counts].sort()) type.append(new Option(`${name.replace(/_/g, ' ')} (${n})`, name));
+    const size = el('select');
+    size.setAttribute('aria-label', 'Events per page');
+    for (const n of EVENT_PAGE_SIZES) size.append(new Option(`${n} per page`, String(n)));
+    const previous = Object.assign(el('button', 'secondary', '‹ Previous'), { type: 'button' });
+    const next = Object.assign(el('button', 'secondary', 'Next ›'), { type: 'button' });
+    const where = el('span', 'process-meta');
+    where.setAttribute('role', 'status');
+    bar.append(search, type, size, previous, where, next);
+    let page = 1;
+
+    function matching() {
+      const words = search.value.trim().toLowerCase();
+      return events.filter((event) => (!type.value || event.event_type === type.value)
+        && (!words || [event.detail_title, event.card_title, event.listing_id, event.detail_price]
+          .some((value) => String(value || '').toLowerCase().includes(words))));
+    }
+    function draw() {
+      const rows = matching();
+      const per = Number(size.value);
+      const pages = Math.max(1, Math.ceil(rows.length / per));
+      page = Math.min(Math.max(1, page), pages);
+      list.replaceChildren();
+      for (const event of rows.slice((page - 1) * per, page * per)) {
+        const item = el('li');
+        const title = event.detail_title || event.card_title || event.listing_id;
+        item.append(el('span', 'task-event-type', event.event_type.replace(/_/g, ' ')), ' ',
+          listingLink(event.listing_id, title), ' ', el('span', 'process-meta', `${event.detail_price || ''} · ${dateLabel(event.event_at)}`));
+        list.append(item);
+      }
+      if (!rows.length) list.append(el('li', 'process-meta', 'No events match.'));
+      const first = rows.length ? (page - 1) * per + 1 : 0;
+      where.textContent = `${first}–${Math.min(page * per, rows.length)} of ${rows.length} · page ${page} of ${pages}`;
+      previous.disabled = page <= 1;
+      next.disabled = page >= pages;
+      bar.hidden = events.length <= EVENT_PAGE_SIZES[0] && !search.value && !type.value;
+    }
+    previous.addEventListener('click', () => { page -= 1; draw(); list.scrollIntoView({ block: 'nearest' }); });
+    next.addEventListener('click', () => { page += 1; draw(); list.scrollIntoView({ block: 'nearest' }); });
+    search.addEventListener('input', () => { page = 1; draw(); });
+    type.addEventListener('change', () => { page = 1; draw(); });
+    size.addEventListener('change', () => { page = 1; draw(); });
+    draw();
+    return [bar, list];
   }
 
   function closeButton() {
