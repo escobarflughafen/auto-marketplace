@@ -1,0 +1,265 @@
+'use strict';
+
+// Local workers: task workers (scripts/remote-worker-runtime.js) that the dashboard starts
+// and ends on its own machine, from the Workers page. Each one is an ordinary worker that
+// registers with this server's worker API, so it shows up and takes tasks like any other.
+//
+// The workers run in their own process group (they outlive a dashboard restart) and are
+// tracked through artifacts/local-workers/<id>.json; their output goes to <id>.log next to it.
+// The worker token reaches them in the environment, never on the command line.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const STOP_GRACE_MS = 20_000;
+
+function httpError(status, message) {
+  return Object.assign(new Error(message), { statusCode: status });
+}
+
+function createLocalWorkers({
+  rootDir = process.cwd(),
+  hostUrl,
+  workerToken,
+  profileInUse = () => null,
+  log = () => {},
+  spawnImpl = spawn,
+  env = process.env,
+  nodePath = process.execPath,
+  stopGraceMs = STOP_GRACE_MS,
+}) {
+  const dir = path.join(rootDir, 'artifacts', 'local-workers');
+  const profilesDir = path.join(rootDir, 'profiles');
+  const runtime = path.join(rootDir, 'scripts', 'remote-worker-runtime.js');
+  const stateFile = (id) => path.join(dir, `${id}.json`);
+  const stopTimers = new Map();
+
+  function alive(pid) {
+    try { process.kill(pid, 0); } catch (error) { return error.code === 'EPERM'; }
+    // a reused pid is not our worker: check its command line where the OS shows it
+    try {
+      const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+      return cmdline.includes('remote-worker-runtime.js');
+    } catch {
+      return true;
+    }
+  }
+
+  function readState(id) {
+    try { return JSON.parse(fs.readFileSync(stateFile(id), 'utf8')); } catch { return null; }
+  }
+
+  function tail(file, bytes = 4000) {
+    try {
+      const size = fs.statSync(file).size;
+      const fd = fs.openSync(file, 'r');
+      try {
+        const length = Math.min(size, bytes);
+        const buffer = Buffer.alloc(length);
+        fs.readSync(fd, buffer, 0, length, size - length);
+        return buffer.toString('utf8').split('\n').slice(length < size ? 1 : 0).join('\n');
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      return '';
+    }
+  }
+
+  function profiles() {
+    try {
+      return fs.readdirSync(profilesDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && SAFE_NAME.test(entry.name))
+        .map((entry) => entry.name).sort();
+    } catch {
+      return [];
+    }
+  }
+
+  function list() {
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)); } catch {}
+    const workers = [];
+    for (const id of names.filter((name) => SAFE_NAME.test(name))) {
+      const state = readState(id);
+      if (!state) continue;
+      const running = Number.isInteger(state.pid) && alive(state.pid);
+      workers.push({
+        id,
+        pid: state.pid,
+        running,
+        stopping: running && stopTimers.has(id),
+        startedAt: state.startedAt,
+        stoppedAt: state.stoppedAt || null,
+        goofishProfile: state.goofishProfile || '',
+        facebookProfile: state.facebookProfile || '',
+      });
+    }
+    return workers.sort((a, b) => Number(b.running) - Number(a.running) || String(b.startedAt).localeCompare(String(a.startedAt)));
+  }
+
+  function nextId() {
+    const taken = new Set(list().map((worker) => worker.id));
+    for (let n = 1; n < 1000; n += 1) {
+      const id = `local-worker-${String(n).padStart(2, '0')}`;
+      if (!taken.has(id)) return id;
+    }
+    return `local-worker-${Date.now().toString(36)}`;
+  }
+
+  function checkProfile(name, running) {
+    if (!name) return '';
+    if (!SAFE_NAME.test(String(name))) throw httpError(400, 'Profile names use letters, digits, . _ - (up to 64).');
+    const dirPath = path.join(profilesDir, String(name));
+    const other = running.find((worker) => worker.goofishProfile === name || worker.facebookProfile === name);
+    if (other) throw httpError(409, `Local worker ${other.id} already uses the profile ${name}.`);
+    const holder = profileInUse(dirPath);
+    if (holder) throw httpError(409, `A browser opened from the Live browser page is using the profile ${name} (${holder.id}). Close it there first.`);
+    return dirPath;
+  }
+
+  function start({ workerId = '', goofishProfile = '', facebookProfile = '' } = {}) {
+    const token = String(workerToken() || '').trim();
+    if (!token) throw httpError(409, 'Local workers need a worker token. Start the dashboard with MARKETPLACE_REMOTE_WORKER_TOKEN set.');
+    const id = String(workerId || '').trim() || nextId();
+    if (!SAFE_NAME.test(id)) throw httpError(400, 'Worker names use letters, digits, . _ - (up to 64).');
+    if (!goofishProfile && !facebookProfile) throw httpError(400, 'Pick a Goofish or a Facebook profile (or both) for the worker.');
+    if (goofishProfile && goofishProfile === facebookProfile) throw httpError(400, 'Use a different profile for each site.');
+    const running = list().filter((worker) => worker.running);
+    if (running.some((worker) => worker.id === id)) throw httpError(409, `${id} is already running.`);
+    const goofishDir = checkProfile(goofishProfile, running);
+    const facebookDir = checkProfile(facebookProfile, running);
+
+    fs.mkdirSync(dir, { recursive: true });
+    const workDir = path.join(rootDir, 'artifacts', 'remote-workers', id);
+    fs.mkdirSync(workDir, { recursive: true });
+    const logFile = path.join(dir, `${id}.log`);
+    const out = fs.openSync(logFile, 'a');
+    fs.writeSync(out, `\n[${new Date().toISOString()}] started from the dashboard\n`);
+    const args = [
+      runtime,
+      '--host-url', hostUrl(),
+      '--local-db', path.join(workDir, 'worker.db'),
+      '--worker-id', id,
+      '--worker-type', 'worker_endpoint', '--strategy', 'endpoint', '--source-id', 'local-dashboard',
+      '--events-file', path.join(workDir, 'emissions.ndjson'),
+    ];
+    const childEnv = { ...env, MARKETPLACE_REMOTE_WORKER_TOKEN: token };
+    delete childEnv.MARKETPLACE_WORKER_TOKEN;
+    delete childEnv.MARKETPLACE_ADMIN_TOKEN;
+    delete childEnv.MARKETPLACE_READONLY_TOKEN;
+    delete childEnv.REMOTE_WORKER_GOOFISH_PROFILE;
+    delete childEnv.REMOTE_WORKER_FACEBOOK_PROFILE;
+    if (goofishDir) childEnv.REMOTE_WORKER_GOOFISH_PROFILE = goofishDir;
+    if (facebookDir) childEnv.REMOTE_WORKER_FACEBOOK_PROFILE = facebookDir;
+    let child;
+    try {
+      child = spawnImpl(nodePath, args, { cwd: rootDir, env: childEnv, detached: true, stdio: ['ignore', out, out] });
+    } finally {
+      fs.closeSync(out);
+    }
+    child.unref?.();
+    const state = { id, pid: child.pid, startedAt: new Date().toISOString(), goofishProfile, facebookProfile };
+    fs.writeFileSync(stateFile(id), JSON.stringify(state, null, 2));
+    log(`local_worker_started id=${id} pid=${child.pid} goofish=${goofishProfile || '-'} facebook=${facebookProfile || '-'}`);
+    return { ...state, running: true, stopping: false };
+  }
+
+  function signal(pid, name) {
+    try { process.kill(-pid, name); return true; } catch {}
+    try { process.kill(pid, name); return true; } catch { return false; }
+  }
+
+  // End a worker: SIGTERM lets it hand back its task and close its browsers; one that has not
+  // gone after the grace period is killed.
+  function stop(rawId) {
+    const id = String(rawId || '');
+    if (!SAFE_NAME.test(id)) throw httpError(400, 'Unknown worker.');
+    const state = readState(id);
+    if (!state) throw httpError(404, 'No local worker with that name.');
+    if (!Number.isInteger(state.pid) || !alive(state.pid)) {
+      fs.writeFileSync(stateFile(id), JSON.stringify({ ...state, stoppedAt: state.stoppedAt || new Date().toISOString() }, null, 2));
+      return { id, running: false, stopping: false };
+    }
+    if (!stopTimers.has(id)) {
+      signal(state.pid, 'SIGTERM');
+      const timer = setTimeout(() => {
+        stopTimers.delete(id);
+        if (alive(state.pid)) {
+          signal(state.pid, 'SIGKILL');
+          log(`local_worker_killed id=${id} pid=${state.pid}`);
+        }
+      }, stopGraceMs);
+      timer.unref?.();
+      stopTimers.set(id, timer);
+      fs.writeFileSync(stateFile(id), JSON.stringify({ ...state, stoppedAt: new Date().toISOString() }, null, 2));
+      log(`local_worker_stopping id=${id} pid=${state.pid}`);
+    }
+    return { id, running: true, stopping: true };
+  }
+
+  // Forget an ended worker (its log stays until the next start under the same name).
+  function remove(rawId) {
+    const id = String(rawId || '');
+    if (!SAFE_NAME.test(id)) throw httpError(400, 'Unknown worker.');
+    const state = readState(id);
+    if (!state) return false;
+    if (Number.isInteger(state.pid) && alive(state.pid)) throw httpError(409, 'End the worker before removing it.');
+    fs.rmSync(stateFile(id), { force: true });
+    return true;
+  }
+
+  function logOf(rawId) {
+    const id = String(rawId || '');
+    if (!SAFE_NAME.test(id) || !readState(id)) throw httpError(404, 'No local worker with that name.');
+    return tail(path.join(dir, `${id}.log`));
+  }
+
+  function close() {
+    for (const timer of stopTimers.values()) clearTimeout(timer);
+    stopTimers.clear();
+  }
+
+  return {
+    enabled: () => Boolean(String(workerToken() || '').trim()),
+    profiles, list, start, stop, remove, log: logOf, close,
+  };
+}
+
+// The HTTP side: /api/local-workers (GET list, POST start), /:id/stop, /:id/remove, /:id/log.
+function createLocalWorkersApi(workers, { readJson, writeJson, writeAuthError }) {
+  return async function handle(request, response, url, access) {
+    const match = url.pathname.match(/^\/api\/local-workers(?:\/([^/]+)\/(stop|remove|log))?$/);
+    if (!match) return false;
+    if (!access.role || (request.method !== 'GET' && !access.canWrite)) {
+      writeAuthError(response, access);
+      return true;
+    }
+    try {
+      const [, rawId, action] = match;
+      const id = rawId ? decodeURIComponent(rawId) : '';
+      if (!action && request.method === 'GET') {
+        writeJson(response, 200, { enabled: workers.enabled(), canWrite: access.canWrite, profiles: workers.profiles(), workers: workers.list() });
+      } else if (!action && request.method === 'POST') {
+        const body = await readJson(request, { maxBytes: 16 * 1024 });
+        writeJson(response, 201, { worker: workers.start(body || {}) });
+      } else if (action === 'stop' && request.method === 'POST') {
+        writeJson(response, 202, { worker: workers.stop(id) });
+      } else if (action === 'remove' && request.method === 'POST') {
+        writeJson(response, 200, { removed: workers.remove(id) });
+      } else if (action === 'log' && request.method === 'GET') {
+        if (!access.canWrite) { writeAuthError(response, access); return true; }
+        writeJson(response, 200, { log: workers.log(id) });
+      } else {
+        writeJson(response, 405, { error: 'Unsupported method for this endpoint.' });
+      }
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+    return true;
+  };
+}
+
+module.exports = { createLocalWorkers, createLocalWorkersApi };

@@ -1,5 +1,6 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=worker-time-rules-20261205';
+import { bindTaskQueue } from './task-queue.js?v=task-table-20261205';
+import { bindLocalWorkers } from './local-workers.js?v=task-table-20261205';
 import { createListingsViewer } from './listings-viewer.js?v=selection-filter-20261205';
 import {
   listingDisplayTitle,
@@ -365,6 +366,13 @@ const taskQueue = bindTaskQueue({
   root: document.getElementById('taskQueue'),
   fetchJson,
   Tabulator,
+});
+
+const localWorkers = bindLocalWorkers({
+  root: document.getElementById('localWorkers'),
+  fetchJson,
+  Tabulator,
+  onChange: () => { loadWorkflows({ light: true, force: true }).catch(() => {}); },
 });
 
 function parseMoney(value) {
@@ -5236,7 +5244,7 @@ function renderRemoteWorkerHealthCard() {
     store.remoteWorkerTable = null;
     return '<div class="card remote-worker-card" data-empty="1">'
       + '<div class="process-header"><div><div class="label">Remote Worker Health</div><div class="process-meta">Installable remote workers appear here after they register to the host API.</div></div></div>'
-      + '<div class="empty-state">No remote workers have registered yet. Create/delete is handled by a sysadmin on the worker host, not from this web UI.</div>'
+      + '<div class="empty-state">No workers have registered yet. Start one under Local workers above, or install one on another machine.</div>'
       + '</div>';
   }
   if (store.selectedRemoteWorkerSessionId && !workers.some((worker) => worker.sessionId === store.selectedRemoteWorkerSessionId)) {
@@ -5249,7 +5257,7 @@ function renderRemoteWorkerHealthCard() {
   const selectedTimes = selected ? tableRows(remoteWorkerSelectedRows(selected)) : '';
   return '<div class="card remote-worker-card" data-mounted="1">'
     + '<div class="process-header"><div><div class="label">Remote Worker Health</div><div class="process-meta">Registered remote workers, heartbeat health, local outbox sync, and queued host commands.</div></div></div>'
-    + '<div class="settings-note remote-worker-note">The web UI does not create or delete remote workers. Install, start, stop, and remove OS services from the worker host. Standby means the worker is online, idle, and has no pending local event backlog or active claim.</div>'
+    + '<div class="settings-note remote-worker-note">Workers on other machines are installed, started and removed on their own host; workers on this machine start and end from Local workers above. Standby means the worker is online, idle, and has no pending local event backlog or active claim.</div>'
     + '<div class="remote-worker-command-bar">'
     + `<div class="process-meta remote-worker-selected" id="remoteWorkerSelectedSummary">${html(selectedSummary)}</div>`
     + '<div class="worker-control-actions">'
@@ -6714,6 +6722,7 @@ function activateRouteView(routePath, options = {}) {
   }
   updateLocationRoute(normalized, options);
   taskQueue.setActive(route.panel === 'opsPanel' && hasApiToken());
+  localWorkers.setActive(route.panel === 'workersPanel' && hasApiToken());
   if (route.panel === 'opsPanel') {
     scheduleWorkerLiveSync(0);
   } else {

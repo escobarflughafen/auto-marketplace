@@ -195,6 +195,8 @@ function mergeReportedHosts(worker, capabilities, body = {}) {
   });
 }
 
+const TASK_STATUS_FILTERS = new Set(['active', 'queued', 'leased', 'running', 'syncing', 'succeeded', 'failed', 'cancelled']);
+
 function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson, writeJson, writeAuthError, buildTask, listTaskEvents = async () => [] }) {
   async function reportWorkerHealth(sessionId, body = {}) {
     const worker = await getWorker(sessionId);
@@ -220,7 +222,7 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
     const scheduleRun = pathname.match(/^\/api\/task-schedules\/([^/]+)\/run$/);
     const taskCancel = pathname.match(/^\/api\/tasks\/([^/]+)\/cancel$/);
     const taskRead = pathname.match(/^\/api\/tasks\/([^/]+)$/);
-    if (!workerHealthRoute && !workerRoute && !scheduleToggle && !scheduleRun && !taskCancel && !taskRead && !['/api/tasks', '/api/task-schedules'].includes(pathname)) return false;
+    if (!workerHealthRoute && !workerRoute && !scheduleToggle && !scheduleRun && !taskCancel && !taskRead && !['/api/tasks', '/api/task-schedules', '/api/task-runs'].includes(pathname)) return false;
 
     const method = request.method;
     if (workerHealthRoute || workerRoute) {
@@ -326,7 +328,22 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         return true;
       }
 
-      if (method === 'GET' && ['/api/tasks', '/api/task-schedules'].includes(pathname)) {
+      if (method === 'GET' && pathname === '/api/task-runs') {
+        // one page of the task history, for the Tasks table (search, filters, sort, pager)
+        const params = url.searchParams;
+        const status = params.get('status') || '';
+        const site = params.get('site') || '';
+        const kind = params.get('kind') || '';
+        if (status && !TASK_STATUS_FILTERS.has(status)) throw badRequest('Unknown task status.');
+        if (site && !/^[a-z]{1,20}$/.test(site)) throw badRequest('Unknown site.');
+        if (kind && !/^[a-z]{1,20}$/.test(kind)) throw badRequest('Unknown task kind.');
+        const result = await (await getStore()).queryTasks({
+          text: params.get('q') || '', status, site, kind,
+          sort: params.get('sort') || 'createdAt', dir: params.get('dir') || 'desc',
+          page: params.get('page') || 1, size: params.get('size') || 25,
+        });
+        writeJson(response, 200, { ...result, canWrite: access.canWrite });
+      } else if (method === 'GET' && ['/api/tasks', '/api/task-schedules'].includes(pathname)) {
         const store = await getStore();
         writeJson(response, 200, { ...await store.list(), canWrite: access.canWrite });
       } else if (method === 'POST' && pathname === '/api/tasks') {

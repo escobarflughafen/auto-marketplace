@@ -1,4 +1,5 @@
 const { summarizeListingPriceCounts, normalizeCountRows } = require('./marketplace-price-review');
+const { createLocalWorkers, createLocalWorkersApi } = require('./marketplace-local-workers');
 const { createLiveViewApi } = require('./marketplace-live-view');
 const fs = require('fs');
 const path = require('path');
@@ -6105,10 +6106,24 @@ function createServer(options) {
     buildTask: buildMarketplaceTask,
     // a task's events are the listing events recorded under its ID as the run ID
     listTaskEvents: (taskId) => (db.pool
-      ? db.stores.workerEvents.listRunEvents(taskId, { limit: 300 })
-      : listRunEvents(db, taskId, { limit: 300 })),
+      ? db.stores.workerEvents.listRunEvents(taskId, { limit: 1000 })
+      : listRunEvents(db, taskId, { limit: 1000 })),
   });
   const liveView = createLiveViewApi({ rootDir: process.cwd(), db, dbDialect: options.dbDialect || process.env.MARKETPLACE_DB_DIALECT || 'sqlite' });
+  // task workers started and ended from the Workers page, on this machine
+  let serverRef = null;
+  const localWorkers = createLocalWorkers({
+    rootDir: process.cwd(),
+    hostUrl: () => {
+      const address = serverRef?.address?.();
+      const host = !address?.address || ['0.0.0.0', '::'].includes(address.address) ? '127.0.0.1' : address.address;
+      return `http://${host.includes(':') ? `[${host}]` : host}:${address?.port || options.port || 21435}`;
+    },
+    workerToken: () => remoteWorkerTokenForOptions(options),
+    profileInUse: (profileDir) => liveView.operatorSessionForProfile(profileDir),
+    log: (line) => process.stdout.write(`[${new Date().toISOString()}] ${line}\n`),
+  });
+  const localWorkersApi = createLocalWorkersApi(localWorkers, { readJson: readRequestJson, writeJson, writeAuthError });
 
   async function attachTaskHosts(workers) {
     if (!Array.isArray(workers) || !workers.length) return workers;
@@ -6183,6 +6198,8 @@ function createServer(options) {
     }
 
     if (await taskApi(request, response, requestUrl, access)) return;
+
+    if (requestUrl.pathname.startsWith('/api/local-workers') && await localWorkersApi(request, response, requestUrl, access)) return;
 
     if (await handleRemoteWorkerApi(request, response, requestUrl, options, remoteWorkerStore, {
       onHeartbeat: (sessionId, body) => taskApi.reportWorkerHealth(sessionId, body),
@@ -7517,8 +7534,11 @@ function createServer(options) {
   });
 
   server.liveView = liveView;
+  server.localWorkers = localWorkers;
+  serverRef = server;
   server.on('close', () => {
     liveView.close();
+    localWorkers.close();
     stopPurchaseHistoryMatchScanner();
     Promise.resolve(remoteWorkerStore.close?.()).catch(() => {});
     Promise.resolve(listingReadStore.close?.()).catch(() => {});

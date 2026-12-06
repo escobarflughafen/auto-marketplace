@@ -421,6 +421,14 @@ test('Tasks page queues and schedules every kind, edits and deletes schedules, a
       }
       return route.fulfill({ json: { tasks, schedules, timeline, workers: [], canWrite: true } });
     });
+    const runQueries = [];
+    await page.route(/\/api\/task-runs\?/, (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      runQueries.push(Object.fromEntries(params));
+      const words = (params.get('q') || '').toLowerCase();
+      const found = tasks.filter((task) => !words || task.label.toLowerCase().includes(words));
+      return route.fulfill({ json: { tasks: found, total: found.length, page: 1, lastPage: 1, size: 25, canWrite: true } });
+    });
     await page.route(/\/api\/tasks\/facebook-task\/cancel\?/, (route) => {
       tasks[0].status = 'cancelled';
       return route.fulfill({ json: { task: tasks[0] } });
@@ -428,7 +436,10 @@ test('Tasks page queues and schedules every kind, edits and deletes schedules, a
     await page.route(/\/api\/tasks\/facebook-task\?/, (route) => route.fulfill({ json: {
       task: { ...tasks[0], createdAt: '2026-12-04T20:00:00Z' },
       attempts: [{ attempt: 1, workerId: 'fb-worker', startedAt: '2026-12-04T20:00:01Z', endedAt: '2026-12-04T20:00:03Z', outcome: 'succeeded' }],
-      events: [{ event_type: 'detail_capture_succeeded', listing_id: '1234567890', detail_title: 'Facebook camera body', detail_price: '$900', event_at: '2026-12-04T20:00:03Z' }],
+      events: [
+        { event_type: 'detail_capture_succeeded', listing_id: '1234567890', detail_title: 'Facebook camera body', detail_price: '$900', event_at: '2026-12-04T20:00:03Z' },
+        ...Array.from({ length: 30 }, (_, n) => ({ event_type: 'listing_seen', listing_id: `9${n}`, detail_title: `Seen lens ${n}`, event_at: '2026-12-04T20:00:02Z' })),
+      ],
     } }));
     await page.route(/\/api\/task-schedules(?:\/[^?]+)?\?/, (route) => {
       const method = route.request().method();
@@ -479,7 +490,7 @@ test('Tasks page queues and schedules every kind, edits and deletes schedules, a
     await row.getByRole('button', { name: 'Edit' }).click();
     await page.getByRole('heading', { name: 'Edit schedule S-XYZ789' }).waitFor();
     assert.equal(await page.getByLabel('Search keywords').inputValue(), 'Pentax 67');
-    await page.locator('#taskQueue form').getByLabel('Site').selectOption('facebook');
+    await page.locator('#taskQueue form.task-queue-form').getByLabel('Site').selectOption('facebook');
     await page.getByLabel('Search keywords').fill('Mamiya 7');
     await page.getByLabel('Schedule', { exact: true }).selectOption('custom');
     await page.getByLabel('Repeat every').fill('2');
@@ -501,8 +512,8 @@ test('Tasks page queues and schedules every kind, edits and deletes schedules, a
     assert.equal(await edited.getByRole('button', { name: 'Run now' }).isEnabled(), true);
 
     // a Facebook homepage run, queued once: no keywords needed
-    await page.locator('#taskQueue form').getByLabel('Site').selectOption('facebook');
-    await page.locator('#taskQueue form').getByLabel('Kind').selectOption('homepage');
+    await page.locator('#taskQueue form.task-queue-form').getByLabel('Site').selectOption('facebook');
+    await page.locator('#taskQueue form.task-queue-form').getByLabel('Kind').selectOption('homepage');
     assert.equal(await page.getByLabel('Search keywords').isVisible(), false);
     await page.getByLabel('Max listings').fill('40');
     await page.getByRole('button', { name: 'Queue task' }).click();
@@ -520,15 +531,44 @@ test('Tasks page queues and schedules every kind, edits and deletes schedules, a
     assert.equal(await page.locator('[data-task-timeline] .timeline-run').count(), 1);
 
     // a task opens with its attempts and the listings it touched
-    const facebookTask = page.getByRole('table', { name: 'Recent queued tasks' }).getByRole('row').filter({ hasText: 'Facebook camera' });
+    const taskTable = page.getByRole('table', { name: 'Tasks' });
+    const facebookTask = taskTable.getByRole('row').filter({ hasText: 'Facebook camera' });
     await facebookTask.getByText('Next available Facebook worker').waitFor();
     assert.match(await facebookTask.innerText(), /FD-ABC123/);
+    assert.equal(runQueries[0].page, '1');
+    assert.equal(runQueries[0].size, '25');
+
+    // the table is searched on the server
+    const filters = page.locator('[data-task-run-filters]');
+    await filters.getByLabel('Search', { exact: true }).fill('nothing like it');
+    await page.getByText('No tasks match.').first().waitFor();
+    assert.equal(await facebookTask.count(), 0);
+    const [filtered] = await Promise.all([
+      page.waitForRequest((request) => request.url().includes('/api/task-runs?') && request.url().includes('status=failed')),
+      filters.getByLabel('Status').selectOption('failed'),
+    ]);
+    assert.equal(new URL(filtered.url()).searchParams.get('q'), 'nothing like it');
+    const [cleared] = await Promise.all([
+      page.waitForRequest((request) => request.url().includes('/api/task-runs?') && !request.url().includes('status=')),
+      filters.getByRole('button', { name: 'Clear' }).click(),
+    ]);
+    assert.equal(new URL(cleared.url()).searchParams.get('q'), null);
+    await facebookTask.waitFor();
     await facebookTask.getByText('Resolve Facebook camera').click();
     const details = page.getByRole('dialog', { name: 'Task details' });
     await details.getByText('FD-ABC123 Resolve Facebook camera').waitFor();
     await details.getByText('fb-worker').waitFor();
     await details.getByRole('columnheader', { name: 'Ended' }).waitFor();
     assert.match(await details.getByRole('link', { name: 'Facebook camera body' }).getAttribute('href'), /open=1234567890/);
+    // 31 events: a page of 25, then the rest
+    await details.getByText('1–25 of 31 · page 1 of 2').waitFor();
+    assert.equal(await details.locator('.task-details-events li').count(), 25);
+    await details.getByRole('button', { name: 'Next ›' }).click();
+    await details.getByText('26–31 of 31 · page 2 of 2').waitFor();
+    assert.equal(await details.locator('.task-details-events li').count(), 6);
+    await details.getByLabel('Find a listing').fill('lens 17');
+    await details.getByText('1–1 of 1 · page 1 of 1').waitFor();
+    await details.getByLabel('Find a listing').fill('');
     await details.getByRole('button', { name: 'Close' }).click();
 
     await facebookTask.getByRole('button', { name: 'Cancel task' }).click();
@@ -563,6 +603,7 @@ test('a running task opens its assigned profile directly in Live View', async ()
       canCollect: false,
     } }));
     await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [task], workers, canWrite: false } }));
+    await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [task], total: 1, page: 1, lastPage: 1, size: 25, canWrite: false } }));
     await page.route(/\/api\/tasks\/active-task\?/, (route) => route.fulfill({ json: { task } }));
     await page.goto(baseUrl + '/?token=read-token#/tasks');
     const row = page.getByRole('row').filter({ hasText: 'Pentax 67' });
@@ -588,6 +629,60 @@ test('a running task opens its assigned profile directly in Live View', async ()
     // Clicking outside the modal closes it.
     await page.mouse.click(4, 4);
     await taskDialog.waitFor({ state: 'hidden', timeout: 3_000 });
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('Workers page starts a local worker with chosen profiles and ends it', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5_000);
+  const workers = [];
+  const starts = [];
+  const stops = [];
+  try {
+    await page.route(/\/api\/local-workers(?:\/[^?]+)?\?/, (route) => {
+      const request = route.request();
+      const parts = new URL(request.url()).pathname.split('/');
+      if (request.method() === 'GET' && parts[4] === 'log') return route.fulfill({ json: { log: 'registered session s-1\n' } });
+      if (request.method() === 'GET') {
+        return route.fulfill({ json: { enabled: true, canWrite: true, profiles: ['facebook-marketplace', 'goofish-search-explorer'], workers } });
+      }
+      if (parts[4] === 'stop') {
+        stops.push(decodeURIComponent(parts[3]));
+        workers[0].running = false;
+        return route.fulfill({ status: 202, json: { worker: workers[0] } });
+      }
+      const body = request.postDataJSON();
+      starts.push(body);
+      workers.push({ id: body.workerId || 'local-worker-01', pid: 4242, running: true, stopping: false, startedAt: new Date().toISOString(),
+        goofishProfile: body.goofishProfile, facebookProfile: body.facebookProfile });
+      return route.fulfill({ status: 201, json: { worker: workers.at(-1) } });
+    });
+    await page.goto(`${baseUrl}/?token=test-token#/workers`);
+    const card = page.locator('#localWorkers');
+    await card.getByText('No local workers yet.').waitFor();
+    // profiles named for a site are picked for it
+    assert.equal(await card.getByLabel('Goofish profile').inputValue(), 'goofish-search-explorer');
+    assert.equal(await card.getByLabel('Facebook profile').inputValue(), 'facebook-marketplace');
+    await card.getByLabel('Facebook profile').selectOption('');
+    await card.getByRole('button', { name: 'Start worker' }).click();
+    const row = card.getByRole('row').filter({ hasText: 'local-worker-01' });
+    await row.getByText('Running', { exact: true }).waitFor();
+    assert.deepEqual(starts, [{ workerId: '', goofishProfile: 'goofish-search-explorer', facebookProfile: '' }]);
+
+    await row.getByRole('button', { name: 'Output' }).click();
+    await card.getByText('registered session s-1').waitFor();
+
+    page.once('dialog', (dialog) => dialog.accept());
+    await row.getByRole('button', { name: 'End worker' }).click();
+    await row.getByText('Ended', { exact: true }).waitFor();
+    assert.deepEqual(stops, ['local-worker-01']);
+    await row.getByRole('button', { name: 'Start again' }).waitFor();
   } finally {
     await browser.close();
     await mockServer.close();
