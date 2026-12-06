@@ -562,9 +562,21 @@ function createMarketplaceHomepageListingsPostgresStore(options = {}) {
           ${parts.extraWhereSql}
         ORDER BY
           ${parts.orderSql}
-        LIMIT ${placeholder(params, limit)}
+        LIMIT ${placeholder(params, limit)} OFFSET ${placeholder(params, Math.max(0, Number.parseInt(options.offset, 10) || 0))}
       `, params);
       return rows.map(normalizeHomepageListingRow);
+    },
+
+    async countBacklogCandidates(options = {}) {
+      const parts = buildBacklogCandidateQueryParts(options);
+      const params = [...parts.params];
+      const row = await queryOne(pool, `
+        SELECT COUNT(*)::int AS total
+        FROM homepage_listings
+        WHERE ${parts.statusWhereSql}
+          ${parts.extraWhereSql}
+      `, params);
+      return Number(row?.total) || 0;
     },
 
     async claimNextPendingHomepageListing(options = {}) {

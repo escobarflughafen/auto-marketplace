@@ -56,6 +56,7 @@ const {
   resolveWorkerEventIdsForRun,
   listWorkerAuditEvents,
   getWorkerAuditEventStats,
+  countBacklogCandidates,
   listBacklogCandidates,
   clearResolveQueueItems,
   markResolveQueueDispatched,
@@ -3866,6 +3867,11 @@ async function deleteSavedQueryAsync(db, queryId) {
   return deleteSavedQuery(db, queryId);
 }
 
+async function countBacklogCandidatesAsync(db, options = {}) {
+  if (isPostgresRuntimeDb(db)) return db.stores.listings.countBacklogCandidates(options);
+  return countBacklogCandidates(db, options);
+}
+
 async function listBacklogCandidatesAsync(db, options = {}) {
   if (isPostgresRuntimeDb(db)) return db.stores.listings.listBacklogCandidates(options);
   return listBacklogCandidates(db, options);
@@ -5805,6 +5811,7 @@ function createServer(options) {
           seenAfter: requestUrl.searchParams.get('seenAfter') || '',
           seenBefore: requestUrl.searchParams.get('seenBefore') || '',
           limit,
+          offset: Math.max(0, Number.parseInt(requestUrl.searchParams.get('offset') || '0', 10) || 0),
           retryDelaySeconds,
           ...(maxAttempts !== undefined ? { maxAttempts } : {}),
         };
@@ -5812,11 +5819,15 @@ function createServer(options) {
           await refreshResolveQueueRunStatusesAsync(db);
         }
         const startedAt = process.hrtime.bigint();
-        const rows = await listBacklogCandidatesAsync(db, options);
+        const [rows, total] = await Promise.all([
+          listBacklogCandidatesAsync(db, options),
+          countBacklogCandidatesAsync(db, options),
+        ]);
         const elapsedMs = Number((process.hrtime.bigint() - startedAt) / 1000000n);
         writeJson(response, 200, {
           options,
           rows,
+          total,
           stats: {
             elapsedMs,
             returnedRows: rows.length,

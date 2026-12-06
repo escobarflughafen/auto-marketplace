@@ -203,6 +203,7 @@
               <option value="homepage">Homepage</option>
               <option value="search">Search</option>
               <option value="manual">Manual</option>
+              <option value="goofish">Goofish</option>
               <option value="ebay">eBay</option>
             </select>
           </label>
@@ -226,19 +227,10 @@
               <option value="first_seen">First seen</option>
             </select>
           </label>
-          <label class="inline-control">
-            Limit
-            <select id="backlogLimit">
-              <option value="25">25</option>
-              <option value="50" selected>50</option>
-              <option value="100">100</option>
-              <option value="200">200</option>
-            </select>
-          </label>
           <button type="button" class="secondary" id="refreshBacklogButton">Refresh</button>
-          <button type="button" class="secondary" id="manualListingAddBacklogButton">Add URL</button>
-          <button type="button" class="secondary" id="queueBacklogSelectedButton" disabled>Add Selected</button>
-          <button type="button" class="secondary" id="queueBacklogVisibleButton" disabled>Add Visible</button>
+          <button type="button" class="secondary" id="manualListingAddBacklogButton">Add URLs…</button>
+          <button type="button" class="secondary" id="queueBacklogSelectedButton" disabled>Resolve selected</button>
+          <button type="button" class="secondary" id="queueBacklogVisibleButton" disabled>Resolve this page</button>
         </div>
         <div class="backlog-advanced">
           <label class="inline-control">
@@ -258,30 +250,8 @@
             <input id="backlogRetryDelaySeconds" type="number" min="0" value="300">
           </label>
         </div>
-        <div class="results-meta" id="backlogMeta">Backlog queue not loaded yet.</div>
-        <div class="tablewrap backlog-tablewrap" tabindex="0">
-          <table class="backlog-table">
-            <thead>
-              <tr>
-                <th><input id="selectAllBacklogRows" type="checkbox" aria-label="Select all backlog rows"></th>
-                <th>#</th>
-                <th>Status</th>
-                <th>ID</th>
-                <th>Rank</th>
-                <th>Attempts</th>
-                <th>Source</th>
-                <th>Keyword</th>
-                <th>Last seen</th>
-                <th>Started</th>
-                <th>Completed</th>
-                <th>Title</th>
-              </tr>
-            </thead>
-            <tbody id="backlogTableBody">
-              <tr><td colspan="12" class="empty-state">Backlog preview appears here.</td></tr>
-            </tbody>
-          </table>
-        </div>
+        <div class="results-meta" id="backlogMeta">Listings not yet resolved. Select rows and resolve them, or resolve the whole page; each becomes a task for the workers.</div>
+        <div class="utility-table" id="backlogTable" aria-label="Backlog"></div>
       </section>
       </section>
 
@@ -797,6 +767,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=resolve-tasks-2-20261206"></script>
+  <script type="module" src="/app/app.js?v=backlog-table-20261206"></script>
 </body>
 </html>

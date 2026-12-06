@@ -797,13 +797,11 @@ export function createListingsViewer(config = {}) {
     resolveQueuePanel: document.getElementById('resolveQueuePanel'),
     resolveQueueAuditPanel: document.getElementById('resolveQueueAuditPanel'),
     backlogMeta: document.getElementById('backlogMeta'),
-    backlogTableBody: document.getElementById('backlogTableBody'),
     backlogStatusFilter: document.getElementById('backlogStatusFilter'),
     backlogSourceFilter: document.getElementById('backlogSourceFilter'),
     backlogKeywordFilter: document.getElementById('backlogKeywordFilter'),
     backlogOrder: document.getElementById('backlogOrder'),
     backlogSeenTimeField: document.getElementById('backlogSeenTimeField'),
-    backlogLimit: document.getElementById('backlogLimit'),
     backlogSeenAfter: document.getElementById('backlogSeenAfter'),
     backlogSeenBefore: document.getElementById('backlogSeenBefore'),
     backlogMaxAttempts: document.getElementById('backlogMaxAttempts'),
@@ -811,7 +809,6 @@ export function createListingsViewer(config = {}) {
     refreshBacklogButton: document.getElementById('refreshBacklogButton'),
     queueBacklogSelectedButton: document.getElementById('queueBacklogSelectedButton'),
     queueBacklogVisibleButton: document.getElementById('queueBacklogVisibleButton'),
-    selectAllBacklogRows: document.getElementById('selectAllBacklogRows'),
   };
   state.savedQueries = loadSavedQueries();
   setQueryControlValue(state.q);
@@ -1490,14 +1487,6 @@ export function createListingsViewer(config = {}) {
     }, delay);
   }
 
-  function renderSkeletonRows(rowCount, columnCount) {
-    return Array.from({ length: rowCount }, () => (
-      '<tr>'
-        + Array.from({ length: columnCount }, () => '<td><div class="skeleton-block skeleton-line"></div></td>').join('')
-      + '</tr>'
-    )).join('');
-  }
-
   function renderInitialShell() {
     if (els.resultsMeta) {
       els.resultsMeta.textContent = 'Preparing listings...';
@@ -1507,12 +1496,6 @@ export function createListingsViewer(config = {}) {
     }
     if (els.queryOperatorSelect && els.queryOperatorSelect.options.length === 0) {
       els.queryOperatorSelect.innerHTML = '<option value="contains">contains</option>';
-    }
-    if (els.backlogMeta) {
-      els.backlogMeta.textContent = 'Preparing backlog...';
-    }
-    if (els.backlogTableBody && !state.backlogRows.length) {
-      els.backlogTableBody.innerHTML = renderSkeletonRows(6, 12);
     }
     renderResolveControls('Resolve queue is ready.');
   }
@@ -1962,48 +1945,25 @@ export function createListingsViewer(config = {}) {
     return row.detail_title || row.card_title || row.listing_id || '';
   }
 
+  // ---- Backlog: listings not yet resolved, a page at a time like the other tables
+  let backlogTable = null;
+  let backlogTableBuilt = false;
+
   function syncBacklogSelectionControls() {
-    const visibleIds = state.backlogRows.map((row) => row.listing_id).filter(Boolean);
-    const selectedVisible = visibleIds.filter((id) => state.selectedBacklogQueueIds.includes(id));
-    els.queueBacklogSelectedButton.disabled = !state.resolveQueueAvailable || selectedVisible.length === 0;
-    els.queueBacklogVisibleButton.disabled = !state.resolveQueueAvailable || visibleIds.length === 0;
-    els.selectAllBacklogRows.disabled = visibleIds.length === 0;
-    els.selectAllBacklogRows.checked = visibleIds.length > 0 && selectedVisible.length === visibleIds.length;
-    els.selectAllBacklogRows.indeterminate = selectedVisible.length > 0 && selectedVisible.length < visibleIds.length;
+    const resolving = new Set(state.activeResolveIds || []);
+    const pageIds = state.backlogRows.map((row) => row.listing_id).filter((id) => id && !resolving.has(id));
+    els.queueBacklogSelectedButton.disabled = state.selectedBacklogQueueIds.length === 0;
+    els.queueBacklogSelectedButton.textContent = state.selectedBacklogQueueIds.length
+      ? `Resolve selected (${state.selectedBacklogQueueIds.length})` : 'Resolve selected';
+    els.queueBacklogVisibleButton.disabled = pageIds.length === 0;
   }
 
   function renderBacklogRows() {
-    const queuedIds = new Set(state.resolveQueueIds);
-    const rows = state.backlogRows;
-    if (!rows.length) {
-      els.backlogTableBody.innerHTML = '<tr><td colspan="12" class="empty-state">Backlog candidates matching these controls appear here.</td></tr>';
-      syncBacklogSelectionControls();
-      return;
-    }
-
-    els.backlogTableBody.innerHTML = rows.map((row, index) => {
-      const listingId = row.listing_id || '';
-      const selected = state.selectedBacklogQueueIds.includes(listingId);
-      const queued = queuedIds.has(listingId);
-      return '<tr>'
-        + `<td><input type="checkbox" class="backlog-row-checkbox" data-listing-id="${escapeHtml(listingId)}"${selected ? ' checked' : ''}${queued ? ' disabled' : ''} aria-label="Select ${escapeHtml(listingId)}"></td>`
-        + `<td>${escapeHtml(index + 1)}</td>`
-        + `<td><span class="status ${escapeHtml(row.detail_status)}">${escapeHtml(row.detail_status)}</span></td>`
-        + `<td><code>${escapeHtml(listingId)}</code></td>`
-        + `<td>${escapeHtml(row.last_seen_rank ?? '')}</td>`
-        + `<td>${escapeHtml(row.detail_attempts ?? '')}</td>`
-        + `<td>${escapeHtml(row.source || '')}</td>`
-        + `<td>${escapeHtml(row.source_keyword || '')}</td>`
-        + `<td>${escapeHtml(formatDate(row.last_seen_at))}</td>`
-        + `<td>${escapeHtml(formatDate(row.detail_started_at))}</td>`
-        + `<td>${escapeHtml(formatDate(row.detail_completed_at))}</td>`
-        + `<td class="cell-text">${escapeHtml(backlogTitle(row))}${queued ? ' · queued' : ''}</td>`
-        + '</tr>';
-    }).join('');
+    if (backlogTableBuilt) backlogTable.redraw(true);
     syncBacklogSelectionControls();
   }
 
-  function backlogUrl() {
+  function backlogParams() {
     const params = new URLSearchParams({
       statusFilter: els.backlogStatusFilter.value,
       sourceFilter: els.backlogSourceFilter.value,
@@ -2012,24 +1972,103 @@ export function createListingsViewer(config = {}) {
       seenTimeField: els.backlogSeenTimeField.value,
       seenAfter: els.backlogSeenAfter.value.trim(),
       seenBefore: els.backlogSeenBefore.value.trim(),
-      limit: els.backlogLimit.value,
       retryDelaySeconds: els.backlogRetryDelaySeconds.value || '0',
     });
-    if (els.backlogMaxAttempts.value) {
-      params.set('maxAttempts', els.backlogMaxAttempts.value);
-    }
-    return apiUrl(`/api/backlog?${params.toString()}`);
+    if (els.backlogMaxAttempts.value) params.set('maxAttempts', els.backlogMaxAttempts.value);
+    return params;
+  }
+
+  async function requestBacklog(_url, _config, params = {}) {
+    const size = Math.max(1, Number.parseInt(params.size, 10) || 50);
+    const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
+    const search = backlogParams();
+    search.set('limit', String(size));
+    search.set('offset', String((page - 1) * size));
+    const payload = await fetchJson(apiUrl(`/api/backlog?${search.toString()}`));
+    state.backlogRows = payload.rows || [];
+    const total = Number(payload.total) || 0;
+    const opts = payload.options || {};
+    els.backlogMeta.textContent = `${total} listing${total === 1 ? '' : 's'} to resolve · status: ${opts.statusFilter || ''} · order: ${opts.backlogOrder || ''} · ${payload.stats?.elapsedMs ?? 0} ms`;
+    const resolving = new Set(state.activeResolveIds || []);
+    return {
+      data: state.backlogRows.map((row) => ({ ...row, resolving: resolving.has(row.listing_id) })),
+      last_page: Math.max(1, Math.ceil(total / size)),
+      last_row: total,
+    };
+  }
+
+  function ensureBacklogTable() {
+    const element = document.getElementById('backlogTable');
+    if (backlogTable || !element) return;
+    const dateCell = (cell) => (cell.getValue() ? formatDate(cell.getValue()) : '—');
+    backlogTable = new Tabulator(element, {
+      layout: 'fitColumns',
+      responsiveLayout: 'hide',
+      placeholder: 'No listings match these controls.',
+      index: 'listing_id',
+      ajaxURL: '/api/backlog',
+      ajaxRequestFunc: requestBacklog,
+      dataLoader: false,
+      pagination: true,
+      paginationMode: 'remote',
+      paginationSize: 50,
+      paginationSizeSelector: [25, 50, 100, 200],
+      paginationCounter: 'rows',
+      selectableRows: true,
+      selectableRowsCheck: (row) => !row.getData().resolving,
+      columns: [
+        { formatter: 'rowSelection', titleFormatter: 'rowSelection', titleFormatterParams: { rowRange: 'active' }, hozAlign: 'center', headerHozAlign: 'center', headerSort: false, width: 44, responsive: 0 },
+        {
+          title: 'Status', field: 'detail_status', width: 120, headerSort: false, responsive: 0,
+          formatter: (cell) => {
+            const row = cell.getRow().getData();
+            const chip = document.createElement('span');
+            chip.className = `status ${row.resolving ? 'running' : row.detail_status || ''}`;
+            chip.textContent = row.resolving ? 'resolving' : row.detail_status || '';
+            return chip;
+          },
+        },
+        {
+          title: 'Listing', field: 'card_title', minWidth: 200, widthGrow: 3, headerSort: false, responsive: 0,
+          formatter: (cell) => {
+            const row = cell.getRow().getData();
+            const link = document.createElement('a');
+            link.href = listingHref(row.listing_id);
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.textContent = backlogTitle(row);
+            link.addEventListener('click', (event) => event.stopPropagation());
+            return link;
+          },
+        },
+        { title: 'Source', field: 'source', minWidth: 90, headerSort: false, responsive: 3 },
+        { title: 'Keyword', field: 'source_keyword', minWidth: 110, headerSort: false, responsive: 4 },
+        { title: 'Rank', field: 'last_seen_rank', width: 70, hozAlign: 'right', headerSort: false, responsive: 5 },
+        { title: 'Attempts', field: 'detail_attempts', width: 90, hozAlign: 'right', headerSort: false, responsive: 5 },
+        { title: 'Last seen', field: 'last_seen_at', minWidth: 150, formatter: dateCell, headerSort: false, responsive: 2 },
+        { title: 'Completed', field: 'detail_completed_at', minWidth: 150, formatter: dateCell, headerSort: false, responsive: 4 },
+        { title: 'ID', field: 'listing_id', minWidth: 140, headerSort: false, cssClass: 'task-ref', responsive: 6 },
+      ],
+    });
+    backlogTable.on('tableBuilt', () => {
+      backlogTableBuilt = true;
+      element.setAttribute('role', 'table');
+    });
+    backlogTable.on('rowSelectionChanged', (data) => {
+      state.selectedBacklogQueueIds = data.map((row) => row.listing_id).filter(Boolean);
+      syncBacklogSelectionControls();
+    });
+    backlogTable.on('dataProcessed', () => syncBacklogSelectionControls());
   }
 
   async function loadBacklogQueue() {
-    els.backlogMeta.textContent = 'Loading backlog...';
-    const payload = await fetchJson(backlogUrl());
-    state.backlogRows = payload.rows || [];
-    const visibleIds = new Set(state.backlogRows.map((row) => row.listing_id).filter(Boolean));
-    state.selectedBacklogQueueIds = state.selectedBacklogQueueIds.filter((id) => visibleIds.has(id));
-    const opts = payload.options || {};
-    els.backlogMeta.textContent = `${state.backlogRows.length} candidates · status: ${opts.statusFilter || ''} · order: ${opts.backlogOrder || ''} · time: ${opts.seenTimeField || ''} · query: ${payload.stats?.elapsedMs ?? 0}ms`;
-    renderBacklogRows();
+    await loadActiveResolveIds();
+    ensureBacklogTable();
+    if (!backlogTableBuilt) return;
+    state.selectedBacklogQueueIds = [];
+    await Promise.resolve(backlogTable.setPage(1)).catch((error) => {
+      els.backlogMeta.textContent = `Backlog could not be loaded: ${error.message}`;
+    });
   }
 
   async function queueBacklogIds(listingIds, label) {
@@ -2044,8 +2083,11 @@ export function createListingsViewer(config = {}) {
     state.selectedBacklogQueueIds = state.selectedBacklogQueueIds.filter((id) => !ids.includes(id));
     await loadActiveResolveIds();
     void reloadResolveTasks({ first: true });
-    renderResolveControls(`${label}: ${resolveTasksMessage(result)}`);
-    renderBacklogRows();
+    const message = `${label}: ${resolveTasksMessage(result)}`;
+    renderResolveControls(message);
+    backlogTable?.deselectRow?.();
+    if (backlogTableBuilt) await Promise.resolve(backlogTable.setPage(backlogTable.getPage() || 1)).catch(() => {});
+    els.backlogMeta.textContent = message;
     if (state.hideQueuedResolve) {
       await loadRows();
     }
@@ -2632,8 +2674,9 @@ export function createListingsViewer(config = {}) {
     tab.classList.add('active');
     view.classList.add('active');
     watchResolveTasks(nextViewId === 'resolveQueueView');
-    if (nextViewId === 'backlogQueueView' && state.backlogRows.length === 0 && options.load !== false) {
-      await loadBacklogQueue();
+    if (nextViewId === 'backlogQueueView' && options.load !== false) {
+      if (!backlogTable) await loadBacklogQueue();
+      else if (backlogTableBuilt) backlogTable.redraw(true);
     } else if ((nextViewId === 'resolveQueueView' || nextViewId === 'resolveQueueAuditView') && options.load !== false) {
       await loadResolveQueue();
     }
@@ -2830,11 +2873,10 @@ export function createListingsViewer(config = {}) {
     });
     els.resolveSelectedButton.addEventListener('click', resolveSelected);
     els.resolveCurrentButton.addEventListener('click', resolveCurrentView);
-    els.manualListingAddBacklogButton?.addEventListener('click', () => {
-      if (els.manualListingDialogUrl) els.manualListingDialogUrl.value = els.manualListingUrl?.value || '';
-      if (els.manualListingDialogFetchNow) els.manualListingDialogFetchNow.checked = Boolean(els.manualListingFetchNow?.checked);
-      if (els.manualListingDialogStatus) els.manualListingDialogStatus.textContent = '';
-      els.manualListingDialog?.showModal();
+    // pasting URLs lives on the Resolve Queue tab (Add URLs)
+    els.manualListingAddBacklogButton?.addEventListener('click', async () => {
+      await setListingView('resolveQueueView', { notify: true });
+      els.addUrlsInput?.focus();
     });
     document.getElementById('manualListingCloseButton')?.addEventListener('click', () => els.manualListingDialog?.close());
     els.manualListingForm?.addEventListener('submit', (event) => {
@@ -2854,7 +2896,6 @@ export function createListingsViewer(config = {}) {
       els.backlogSourceFilter,
       els.backlogOrder,
       els.backlogSeenTimeField,
-      els.backlogLimit,
       els.backlogMaxAttempts,
       els.backlogRetryDelaySeconds,
     ]) {
@@ -2873,25 +2914,6 @@ export function createListingsViewer(config = {}) {
         });
       });
     }
-    els.selectAllBacklogRows.addEventListener('change', () => {
-      const queuedIds = new Set(state.resolveQueueIds);
-      const visibleIds = state.backlogRows
-        .map((row) => row.listing_id)
-        .filter((listingId) => listingId && !queuedIds.has(listingId));
-      state.selectedBacklogQueueIds = els.selectAllBacklogRows.checked ? visibleIds : [];
-      renderBacklogRows();
-    });
-    els.backlogTableBody.addEventListener('change', (event) => {
-      const checkbox = event.target.closest('.backlog-row-checkbox');
-      if (!checkbox) return;
-      const listingId = checkbox.dataset.listingId;
-      if (checkbox.checked) {
-        state.selectedBacklogQueueIds = [...new Set([...state.selectedBacklogQueueIds, listingId])];
-      } else {
-        state.selectedBacklogQueueIds = state.selectedBacklogQueueIds.filter((id) => id !== listingId);
-      }
-      syncBacklogSelectionControls();
-    });
     els.queueBacklogSelectedButton.addEventListener('click', () => {
       queueBacklogIds(state.selectedBacklogQueueIds, 'Backlog selection').catch((error) => {
         renderResolveControls(`Backlog queue issue: ${error.message}`);
@@ -2899,11 +2921,12 @@ export function createListingsViewer(config = {}) {
       });
     });
     els.queueBacklogVisibleButton.addEventListener('click', () => {
-      const queuedIds = new Set(state.resolveQueueIds);
+      const resolving = new Set(state.activeResolveIds || []);
       const visibleIds = state.backlogRows
         .map((row) => row.listing_id)
-        .filter((listingId) => listingId && !queuedIds.has(listingId));
-      queueBacklogIds(visibleIds, 'Backlog visible rows').catch((error) => {
+        .filter((listingId) => listingId && !resolving.has(listingId));
+      if (!window.confirm(`Resolve the ${visibleIds.length} listings on this page? Each becomes a task for the workers.`)) return;
+      queueBacklogIds(visibleIds, 'Backlog page').catch((error) => {
         renderResolveControls(`Backlog queue issue: ${error.message}`);
         alert(error.message || 'Visible backlog rows could not be added.');
       });

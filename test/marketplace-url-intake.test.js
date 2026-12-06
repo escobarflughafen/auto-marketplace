@@ -108,4 +108,13 @@ test('Add URLs, the resolve queue and batch resolves all create tasks, never a r
   assert.equal(selected.body.tasks.length, 2);
   const fetched = await call('/api/listings/manual', 'admin', { url: 'https://www.facebook.com/marketplace/item/888/', fetchNow: true });
   assert.equal(fetched.body.manualListing.fetch.tasks[0].task.entityId, '888');
+
+  // the Backlog tab pages through the listings still to resolve
+  const first = await call('/api/backlog?statusFilter=all&limit=2&offset=0', 'admin');
+  const second = await call('/api/backlog?statusFilter=all&limit=2&offset=2', 'admin');
+  assert.equal(first.status, 200);
+  assert.ok(first.body.total >= 4, `total ${first.body.total}`);
+  assert.equal(first.body.rows.length, 2);
+  assert.equal(second.body.total, first.body.total);
+  assert.ok(second.body.rows.every((row) => !first.body.rows.some((other) => other.listing_id === row.listing_id)), 'pages do not overlap');
 });
