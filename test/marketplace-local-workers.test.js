@@ -54,7 +54,6 @@ async function waitFor(check, ms = 5000) {
 test('a local worker starts with its profiles and the worker token only, and ends on request', async (t) => {
   const { out, workers, hold } = fixture(t);
   assert.deepEqual(workers.profiles(), ['facebook-a', 'goofish-a']);
-  assert.throws(() => workers.start({}), { statusCode: 400 }, 'a worker needs a browser profile');
   assert.throws(() => workers.start({ goofishProfile: '../etc' }), { statusCode: 400 });
   hold('goofish-a');
   assert.throws(() => workers.start({ goofishProfile: 'goofish-a' }), { statusCode: 409 }, 'a Live browser holds the profile');
@@ -134,4 +133,16 @@ test('the local worker and task history APIs need the right token', async (t) =>
   assert.equal(page.body.tasks.length, 1);
   assert.equal((await call('/api/task-runs?status=bogus', 'reader')).status, 400);
   assert.equal((await call('/api/task-runs?site=goofish&kind=search&status=queued', 'reader')).body.total, 3);
+});
+
+test('a local worker can start with no profile selected in dynamic shared profile pool mode', async (t) => {
+  const { root, workers } = fixture(t);
+  const started = workers.start({ workerId: 'pool-worker-01' });
+  assert.equal(started.id, 'pool-worker-01');
+  assert.equal(started.poolMode, true);
+  assert.equal(started.goofishProfile, '');
+  assert.equal(started.facebookProfile, '');
+  await waitFor(() => workers.log('pool-worker-01').includes('"REMOTE_WORKER_PROFILES_DIR"') || workers.log('pool-worker-01').includes('started'));
+  workers.stop('pool-worker-01');
+  await waitFor(() => !workers.list().find((w) => w.id === 'pool-worker-01')?.running);
 });

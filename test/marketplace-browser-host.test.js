@@ -228,3 +228,34 @@ test('a hung browser close times out during recycle instead of wedging the host 
   assert.equal(host.health().state, 'idle');
   assert.ok(warnings.some((line) => /close timed out/i.test(line)));
 });
+
+test('keepWarm host launches proactively via ensureReady, records debug events, and stays warm across idle', async (t) => {
+  let launches = 0;
+  const host = createMarketplaceBrowserHost({
+    profile: '/tmp/test-warm-profile',
+    site: 'goofish',
+    keepWarm: true,
+    idleMs: 10,
+    prepareJob: () => async () => 'done',
+    profileInUse: () => false,
+    launch: async () => {
+      launches += 1;
+      return { context: { pages: () => [] }, async close() {} };
+    },
+  });
+  t.after(() => host.close());
+
+  const warmed = await host.ensureReady();
+  assert.equal(launches, 1);
+  assert.equal(warmed.state, 'idle');
+  assert.ok(warmed.recentEvents.some((e) => e.type === 'warm_ready'));
+
+  // Stays warm past idleMs when keepWarm is true.
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(host.health().state, 'idle');
+
+  // Running a job reuses the already-warm browser without a second launch.
+  assert.equal(await host.run({ kind: 'collect_search_results' }), 'done');
+  assert.equal(launches, 1);
+  assert.ok(host.health().recentEvents.some((e) => e.type === 'job_succeeded'));
+});

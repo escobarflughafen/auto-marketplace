@@ -1022,3 +1022,36 @@ test('one runtime can manage two browser hosts with independent per-profile read
     [gfId, 'resolve_backlog_listing'],
   ]);
 });
+
+test('dynamic --profiles-dir pool discovers new profiles and removes deleted ones live without restart', async (t) => {
+  const root = createTempDir();
+  const profilesDir = path.join(root, 'profiles');
+  fs.mkdirSync(path.join(profilesDir, 'goofish-acct-1'), { recursive: true });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const runtime = new RemoteWorkerRuntime({
+    localDbPath: path.join(root, 'worker.db'),
+    workerId: 'pool-worker',
+    workerToken: 'test-token',
+    hostUrl: 'http://127.0.0.1',
+    profilesDir,
+  });
+  t.after(() => runtime.close());
+
+  assert.equal(runtime.browserHosts.size, 1);
+  assert.equal([...runtime.browserHosts.values()][0].site, 'goofish');
+
+  // Add a second profile with .profile-meta.json (facebook) while running.
+  const fbDir = path.join(profilesDir, 'custom-acct');
+  fs.mkdirSync(fbDir, { recursive: true });
+  fs.writeFileSync(path.join(fbDir, '.profile-meta.json'), JSON.stringify({ site: 'facebook' }));
+  assert.equal(runtime.syncProfilePool(), true);
+  assert.equal(runtime.browserHosts.size, 2);
+  assert.deepEqual([...runtime.browserHosts.values()].map((h) => h.site).sort(), ['facebook', 'goofish']);
+
+  // Delete the first profile from disk: removed cleanly on next sync.
+  fs.rmSync(path.join(profilesDir, 'goofish-acct-1'), { recursive: true, force: true });
+  assert.equal(runtime.syncProfilePool(), true);
+  assert.equal(runtime.browserHosts.size, 1);
+  assert.equal([...runtime.browserHosts.values()][0].site, 'facebook');
+});

@@ -93,6 +93,7 @@ function parseArgs(argv) {
     adapterArgs: [],
     persistentGoofishProfile: process.env.REMOTE_WORKER_GOOFISH_PROFILE || '',
     persistentFacebookProfile: process.env.REMOTE_WORKER_FACEBOOK_PROFILE || '',
+    profilesDir: process.env.REMOTE_WORKER_PROFILES_DIR || '',
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -167,6 +168,10 @@ function parseArgs(argv) {
         break;
       case '--persistent-facebook-profile':
         options.persistentFacebookProfile = readArg(argv, index, arg);
+        index += 1;
+        break;
+      case '--profiles-dir':
+        options.profilesDir = readArg(argv, index, arg);
         index += 1;
         break;
       case '--once':
@@ -482,6 +487,36 @@ function blockedWaitMs(streak) {
   return Math.min(60_000 * 2 ** Math.max(0, streak - 1), BLOCKED_WAIT_MAX_MS);
 }
 
+const SAFE_PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+function inferPoolProfileSite(name, dirPath) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dirPath, '.profile-meta.json'), 'utf8'));
+    if (raw?.site === 'goofish' || raw?.site === 'facebook') return raw.site;
+  } catch {}
+  return /facebook|fb/i.test(String(name || '')) ? 'facebook' : 'goofish';
+}
+
+function discoverProfilesInDir(profilesDir) {
+  if (!profilesDir) return [];
+  let entries = [];
+  try {
+    entries = fs.readdirSync(profilesDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const found = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !SAFE_PROFILE_NAME.test(entry.name)) continue;
+    const profile = path.join(profilesDir, entry.name);
+    found.push({
+      profile,
+      profileId: browserProfileId(profile),
+      site: inferPoolProfileSite(entry.name, profile),
+    });
+  }
+  return found.sort((a, b) => a.profile.localeCompare(b.profile));
+}
+
 function taskSite(task) {
   return String(task?.strategy || '').startsWith('facebook') ? 'facebook' : 'goofish';
 }
@@ -524,17 +559,44 @@ class RemoteWorkerRuntime {
     if (options.persistentFacebookProfile) {
       this.addBrowserHost({ profile: options.persistentFacebookProfile, site: 'facebook' });
     }
+    this.profilesDir = options.profilesDir ? path.resolve(options.profilesDir) : '';
+    this.syncProfilePool();
   }
 
-  addBrowserHost({ profile = '', profileId = '', site = 'goofish', jobKinds = DEFAULT_HOST_JOB_KINDS, host = null }) {
+  addBrowserHost({ profile = '', profileId = '', site = 'goofish', jobKinds = DEFAULT_HOST_JOB_KINDS, host = null, dynamic = false }) {
     const id = String(profileId || (profile ? browserProfileId(profile) : '')).trim();
     if (!id) throw new Error('A browser host requires a profile path or profileId.');
     if (this.browserHosts.has(id)) throw new Error(`Duplicate browser profile configured: ${id}`);
     const kinds = Array.isArray(jobKinds) && jobKinds.length ? [...jobKinds] : [...DEFAULT_HOST_JOB_KINDS];
     const resolvedHost = host || createMarketplaceTaskBrowser({ profile, site });
-    const entry = { profileId: id, site, jobKinds: kinds, host: resolvedHost };
+    const entry = { profileId: id, site, jobKinds: kinds, host: resolvedHost, dynamic: Boolean(dynamic) };
     this.browserHosts.set(id, entry);
     return entry;
+  }
+
+  syncProfilePool() {
+    if (!this.profilesDir) return false;
+    const discovered = discoverProfilesInDir(this.profilesDir);
+    const activeIds = new Set(discovered.map((item) => item.profileId));
+    let changed = false;
+    for (const item of discovered) {
+      const existing = this.browserHosts.get(item.profileId);
+      if (!existing) {
+        this.addBrowserHost({ profile: item.profile, profileId: item.profileId, site: item.site, dynamic: true });
+        changed = true;
+      } else if (existing.dynamic && existing.site !== item.site && existing.host?.health?.()?.state !== 'busy') {
+        existing.site = item.site;
+        changed = true;
+      }
+    }
+    for (const [id, entry] of [...this.browserHosts.entries()]) {
+      if (!entry.dynamic || activeIds.has(id)) continue;
+      if (entry.host?.health?.()?.state === 'busy') continue;
+      this.browserHosts.delete(id);
+      void entry.host?.close?.().catch(() => null);
+      changed = true;
+    }
+    return changed;
   }
 
   get hasBrowserHosts() { return this.browserHosts.size > 0; }
@@ -1344,15 +1406,27 @@ class RemoteWorkerRuntime {
       '--once',
     ];
     const { cycleSummary } = await entry.host.run({ kind: task.taskType, site: taskSite(task), args });
-    const { listingEvents } = readCollectorRunEvents(paths.adapterDbPath, adapterRunId);
-    const observations = listingEvents.map((event) => ({
-      listingId: event.listingId,
-      query: String(event.payload.sourceKeyword || '').slice(0, 300),
-      title: String(event.payload.cardTitle || '').slice(0, 500),
-      text: String(event.payload.cardText || '').slice(0, 1200),
-      price: String(event.payload.price || '').slice(0, 100),
-      rank: event.payload.rank,
-    }));
+    let observations;
+    if (Array.isArray(cycleSummary?.items)) {
+      observations = cycleSummary.items.map((item, idx) => ({
+        listingId: item.listingId,
+        query: String(item.sourceKeyword || cycleSummary.sourceKeyword || '').slice(0, 300),
+        title: String(item.cardTitle || item.title || '').slice(0, 500),
+        text: String(item.cardText || item.text || '').slice(0, 1200),
+        price: String(item.price || '').slice(0, 100),
+        rank: item.lastSeenRank ?? item.rank ?? (idx + 1),
+      }));
+    } else {
+      const { listingEvents } = readCollectorRunEvents(paths.adapterDbPath, adapterRunId);
+      observations = listingEvents.map((event) => ({
+        listingId: event.listingId,
+        query: String(event.payload.sourceKeyword || '').slice(0, 300),
+        title: String(event.payload.cardTitle || '').slice(0, 500),
+        text: String(event.payload.cardText || '').slice(0, 1200),
+        price: String(event.payload.price || '').slice(0, 100),
+        rank: event.payload.rank,
+      }));
+    }
     if (observations.length !== cycleSummary.totalCollected) {
       throw new Error('Collected listings are missing from the worker event store.');
     }
@@ -1445,6 +1519,7 @@ class RemoteWorkerRuntime {
   }
 
   async runOnce() {
+    this.syncProfilePool();
     const registration = await this.registerSession();
     await this.sendHeartbeat(this.shutdownRequested ? 'stopping'
       : this.drainRequested ? 'draining' : registration.resumed ? 'idle' : 'starting');
@@ -1456,6 +1531,15 @@ class RemoteWorkerRuntime {
       this.cleanedOrphanedLeases = true;
       await this.sendHeartbeat(this.shutdownRequested ? 'stopping'
         : this.drainRequested ? 'draining' : 'idle', { releaseOrphaned: true }).catch(() => null);
+    }
+    if (this.hasBrowserHosts && !this.warmedPrimaryBrowser && !this.drainRequested && !this.shutdownRequested && !this.options.once) {
+      this.warmedPrimaryBrowser = true;
+      const primary = [...this.browserHosts.values()][0];
+      if (primary?.host?.ensureReady) {
+        void primary.host.ensureReady().then(() => (
+          this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle').catch(() => null)
+        )).catch(() => null);
+      }
     }
     const currentHosts = this.hostCapabilitiesList();
     if (this.hasBrowserHosts && (!this.savedSession.resumeControl

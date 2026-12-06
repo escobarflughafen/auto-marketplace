@@ -274,21 +274,19 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         const store = await getStore();
         const action = workerRoute[3];
         if (!action) {
-          const claimOnce = async () => {
-            await store.materializeDue();
-            return store.claim({
-              sessionId,
-              worker: { id: worker.worker_id },
-              hosts,
-              releaseOrphaned: body.releaseOrphaned === true,
-            });
-          };
+          const claimOnce = async () => store.claim({
+            sessionId,
+            worker: { id: worker.worker_id },
+            hosts,
+            releaseOrphaned: body.releaseOrphaned === true,
+          });
           let attempt = await claimOnce();
           let waited = false;
           // Long poll: an idle worker with at least one ready/unknown host waits here and is
           // answered as soon as there is work for it (or a command, which it reads when this returns).
           const waitMs = Math.min(Math.max(0, Number(body.waitMs) || 0), MAX_CLAIM_WAIT_MS);
-          const canWait = hosts.some((host) => ['ready', 'unknown'].includes(host.readiness));
+          const canWait = hosts.some((host) => ['ready', 'unknown'].includes(host.readiness)
+            || (host.readiness === 'blocked' && host.publicCapabilities?.length > 0 && host.siteReadiness?.facebook !== 'blocked'));
           if (!attempt && waitMs > 0 && canWait) {
             // a worker that hung up (stopping, or its request timed out) must not be handed a task
             let gone = false;

@@ -28,7 +28,7 @@ function timeLabel(value) {
 export function bindLocalWorkers({ root, fetchJson, Tabulator, onChange = () => {} }) {
   root.className = 'card local-workers-card';
   root.innerHTML = '<div class="process-header"><div><div class="label">Local workers</div>'
-    + '<div class="process-meta">Task workers on this machine. Start one with a Goofish and/or Facebook browser profile; it registers below and takes tasks for those sites. End finishes or hands back its current task and closes its browsers.</div></div></div>'
+    + '<div class="process-meta">Task workers on this machine. By default a worker dynamically uses any free profile from the shared Browsers pool (no profile selection needed); you can optionally pin a specific profile.</div></div></div>'
     + '<form class="local-worker-form" data-local-form>'
     + '<label class="settings-field">Name<input type="text" name="workerId" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\\-]{0,63}" placeholder="automatic (local-worker-01)" autocomplete="off"></label>'
     + '<label class="settings-field">Goofish profile<select name="goofishProfile"></select></label>'
@@ -112,8 +112,8 @@ export function bindLocalWorkers({ root, fetchJson, Tabulator, onChange = () => 
   const columns = [
     { title: 'Worker', field: 'id', minWidth: 140, widthGrow: 2 },
     { title: 'State', field: 'state', minWidth: 100 },
-    { title: 'Goofish profile', field: 'goofishProfile', minWidth: 140, formatter: (cell) => cell.getValue() || '—' },
-    { title: 'Facebook profile', field: 'facebookProfile', minWidth: 140, formatter: (cell) => cell.getValue() || '—' },
+    { title: 'Goofish profile', field: 'goofishProfile', minWidth: 140, formatter: (cell) => cell.getValue() || (cell.getRow().getData().poolMode ? 'Shared pool (auto)' : '—') },
+    { title: 'Facebook profile', field: 'facebookProfile', minWidth: 140, formatter: (cell) => cell.getValue() || (cell.getRow().getData().poolMode ? 'Shared pool (auto)' : '—') },
     { title: 'Started', field: 'started', minWidth: 130 },
     { title: 'Up for', field: 'uptime', minWidth: 80, headerSort: false },
     { title: 'Actions', field: 'actions', minWidth: 220, widthGrow: 2, headerSort: false, formatter: actions },
@@ -126,13 +126,12 @@ export function bindLocalWorkers({ root, fetchJson, Tabulator, onChange = () => 
     const profileSig = JSON.stringify(profiles);
     if (profileSig !== lastProfiles) {
       lastProfiles = profileSig;
-      for (const [name, guess] of [['goofishProfile', /goofish/i], ['facebookProfile', /facebook/i]]) {
+      for (const name of ['goofishProfile', 'facebookProfile']) {
         const select = form.elements.namedItem(name);
         const kept = select.value;
-        select.replaceChildren(new Option('None', ''));
+        select.replaceChildren(new Option('Auto (shared pool)', ''));
         for (const profile of profiles) select.append(new Option(profile, profile));
         select.value = profiles.includes(kept) ? kept : '';
-        if (!select.value && !kept) select.value = profiles.find((profile) => guess.test(profile)) || '';
       }
     }
     form.hidden = !canWrite;
@@ -147,7 +146,7 @@ export function bindLocalWorkers({ root, fetchJson, Tabulator, onChange = () => 
     }));
     const sig = JSON.stringify([canWrite, rows.map(({ uptime, ...rest }) => rest)]);
     if (!table) {
-      table = new Tabulator(tableElement, { layout: 'fitColumns', placeholder: 'No local workers yet.', columns, index: 'id', data: rows });
+      table = new Tabulator(tableElement, { layout: 'fitColumns', placeholder: 'No local workers yet.', columns, index: 'id', data: rows, dataLoader: false });
       table.on('tableBuilt', () => { built = true; tableElement.setAttribute('role', 'table'); });
       lastSig = sig;
     } else if (built && sig !== lastSig) {

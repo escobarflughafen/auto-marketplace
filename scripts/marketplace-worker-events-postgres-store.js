@@ -589,6 +589,7 @@ function createMarketplaceWorkerEventsPostgresStore(options = {}) {
           e.event_at,
           e.event_type,
           e.status,
+          COALESCE(c.content ->> 'outcome', CASE WHEN e.status IN ('new', 'existing_updated', 'existing_same') THEN e.status END) AS outcome,
           e.error,
           e.listing_id,
           e.source_url,

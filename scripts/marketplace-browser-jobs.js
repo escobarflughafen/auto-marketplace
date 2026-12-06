@@ -21,6 +21,7 @@ function createMarketplaceTaskBrowser({
   const adapter = siteById(site);
   if (!adapter || !runTask || !parseArgs) throw new Error('Unsupported marketplace browser adapter.');
   return createMarketplaceBrowserHost({
+    keepWarm: options.idleMs == null && process.env.MARKETPLACE_BROWSER_KEEP_WARM !== '0',
     ...options,
     site,
     locale: adapter.locale,

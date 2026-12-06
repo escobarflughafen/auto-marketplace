@@ -306,13 +306,79 @@ function policyFromRow(row, nowMs) {
   };
 }
 
+function jitteredIntervalMs(intervalMs, rng = Math.random, ratio = 0.15) {
+  const base = Number(intervalMs);
+  if (!Number.isFinite(base) || base < 60_000 || !ratio || ratio <= 0) return base;
+  const r = Math.min(1, Math.max(0, Number(rng())));
+  const factor = 1 + (r * 2 - 1) * ratio;
+  return Math.max(1000, Math.round(base * factor));
+}
+
+function computeScheduleWaitReason(schedule, { hosts = [], policiesByWorker = new Map(), nowMs = Date.now() } = {}) {
+  const activeStatuses = new Set(['queued', 'leased', 'running', 'syncing']);
+  if (!schedule?.enabled || activeStatuses.has(schedule.latestTask?.status)) return null;
+  if (Date.parse(schedule.nextRunAt) > nowMs) return null;
+  const workerType = schedule.task?.workerType || 'collector';
+  const strategy = schedule.task?.strategy || '';
+  const site = strategySite(strategy);
+  const capable = hosts.filter((host) => {
+    const allCaps = [...(host.capabilities || []), ...(host.publicCapabilities || [])];
+    return allCaps.some((cap) => cap.workerType === workerType && cap.strategy === strategy);
+  });
+  if (!capable.length) {
+    return { code: 'no_worker', text: `No online ${site || 'marketplace'} worker` };
+  }
+  const policyStatus = (host) => {
+    const map = policiesByWorker.get(host.workerId);
+    if (!map) return null;
+    for (const scope of ['all', site].filter(Boolean)) {
+      const p = map[scope];
+      if (!p) continue;
+      if (p.activeTimeBlock) {
+        return {
+          code: 'outside_hours',
+          text: p.timeRule?.mode === 'working' ? 'Outside worker working hours' : 'In worker blackout window',
+        };
+      }
+      if (p.activeCooldown) {
+        return { code: 'cooling_down', text: 'Worker cooling down', until: p.cooldownUntil };
+      }
+    }
+    return null;
+  };
+  const unblockedByPolicy = [];
+  const policyBlocks = [];
+  for (const host of capable) {
+    const block = policyStatus(host);
+    if (block) policyBlocks.push(block);
+    else unblockedByPolicy.push(host);
+  }
+  if (!unblockedByPolicy.length) {
+    const cooldown = policyBlocks.find((b) => b.code === 'cooling_down');
+    return cooldown || policyBlocks[0];
+  }
+  const runnable = unblockedByPolicy.find((host) => claimableCapabilities(host).some(
+    (cap) => cap.workerType === workerType && cap.strategy === strategy,
+  ));
+  if (runnable) return { code: 'ready', text: 'Due now' };
+  const busy = unblockedByPolicy.find((host) => host.readiness === 'busy' || host.health?.state === 'busy');
+  if (busy) return { code: 'workers_busy', text: 'Waiting for busy worker' };
+  const held = unblockedByPolicy.find((host) => host.readiness === 'profile_busy' || host.health?.state === 'paused');
+  if (held) return { code: 'operator_held', text: 'Browser held by operator', profileId: held.profileId || '' };
+  const needsSignIn = unblockedByPolicy.find((host) => host.readiness === 'blocked');
+  if (needsSignIn) return { code: 'needs_sign_in', text: 'Needs sign-in', profileId: needsSignIn.profileId || '' };
+  const draining = unblockedByPolicy.find((host) => host.readiness === 'draining' || host.health?.state === 'draining');
+  if (draining) return { code: 'draining', text: 'Worker is draining' };
+  return { code: 'ready', text: 'Due now' };
+}
+
 function conflict(message, code) {
   return Object.assign(new Error(message), { statusCode: 409, code });
 }
 
 // Use an owned SQLite connection. Serial transactions on this connection can
 // await the same SQL helpers as PostgreSQL without interleaving with app writes.
-async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryMs = 30_000, rng = Math.random, projectTaskResults }) {
+async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryMs = 30_000, rng = Math.random, scheduleJitterRatio = 0.15, projectTaskResults }) {
   const sqlite = pool ? null : new DatabaseSync(dbPath);
   const postgres = Boolean(pool);
   if (sqlite) sqlite.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
@@ -754,7 +820,58 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           ready_at, created_at, id LIMIT 1 ${lock}
       `, now, ...values, ...eligibleProfiles, workerId,
         sessionId, now, sessionId, now, ...eligibleProfiles, workerId);
-      if (!row) return null;
+      if (!row) {
+        // Phase 1 JIT blueprint materialization: only materialize a due schedule when an
+        // eligible, unblocked worker is actually ready to run it (most-overdue first).
+        if (allSitesBlocked) return null;
+        const dueSchedules = await query(`
+          SELECT * FROM marketplace_task_schedules AS schedule
+          WHERE enabled = 1 AND next_run_at <= ? AND NOT EXISTS (
+            SELECT 1 FROM marketplace_tasks WHERE schedule_id = schedule.id AND status IN (${ACTIVE})
+          )
+          ORDER BY next_run_at ASC, id ASC LIMIT 50
+          ${lock}
+        `, now);
+        const capSet = new Set(claimCapabilities.map((c) => `${c.workerType}:${c.strategy}`));
+        const blockedSiteSet = new Set(blockedSites);
+        for (const sched of dueSchedules) {
+          const parsed = JSON.parse(sched.envelope_json);
+          if (!capSet.has(`${parsed.workerType}:${parsed.strategy}`)) continue;
+          const site = strategySite(parsed.strategy);
+          if (parsed.workerType === 'collector' && site && blockedSiteSet.has(site)) continue;
+          const nextDelay = jitteredIntervalMs(Number(sched.interval_ms), rng, scheduleJitterRatio);
+          const [advanced] = await query(`
+            UPDATE marketplace_task_schedules SET next_run_at = ?
+            WHERE id = ? AND enabled = 1 AND next_run_at = ? RETURNING id
+          `, iso(nowMs + nextDelay), sched.id, sched.next_run_at);
+          if (!advanced) continue;
+          const task = { ...parsed, taskId: randomUUID(), createdAt: now };
+          const matchingHosts = eligibleHosts.filter((host) => host.claimable.some(
+            (cap) => cap.workerType === task.workerType && cap.strategy === task.strategy,
+          ));
+          const chosenHost = chooseHostForTask(matchingHosts, {
+            worker_type: task.workerType, strategy: task.strategy, preferred_profile: null,
+          });
+          const leaseProfile = chosenHost?.profileId || null;
+          const leaseId = randomUUID();
+          const [leased] = await query(`
+            INSERT INTO marketplace_tasks (
+              id, envelope_json, schedule_id, status, worker_type, strategy,
+              created_at, ready_at, max_attempts, attempt, lease_id, lease_owner, lease_profile, lease_expires_at
+            )
+            VALUES (?, ?, ?, 'leased', ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+            RETURNING *
+          `, task.taskId, JSON.stringify(task), sched.id, task.workerType, task.strategy,
+            now, now, sched.max_attempts, leaseId, sessionId, leaseProfile, iso(nowMs + leaseMs));
+          if (!leased) continue;
+          await query(`
+            INSERT INTO marketplace_task_attempts (task_id, attempt, lease_id, session_id, started_at)
+            VALUES (?, 1, ?, ?, ?)
+          `, task.taskId, leaseId, sessionId, now);
+          return taskFromRow(leased);
+        }
+        return null;
+      }
       const matchingHosts = eligibleHosts.filter((host) => host.claimable.some(
         (cap) => cap.workerType === row.worker_type && cap.strategy === row.strategy,
       ));
@@ -964,6 +1081,20 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           ...hostFromRow(row),
           readiness: row.effective_readiness,
         }));
+        const nowMs = clock();
+        const policyRows = await query('SELECT * FROM marketplace_worker_policies');
+        const policiesByWorker = new Map();
+        for (const row of policyRows) {
+          const policy = policyFromRow(row, nowMs);
+          if (!policy) continue;
+          if (!policiesByWorker.has(policy.workerId)) policiesByWorker.set(policy.workerId, {});
+          policiesByWorker.get(policy.workerId)[policy.site] = policy;
+        }
+        const scheduleList = schedules.map((row) => {
+          const sched = scheduleFromRow(row);
+          const waitReason = computeScheduleWaitReason(sched, { hosts, policiesByWorker, nowMs });
+          return waitReason ? { ...sched, waitReason } : sched;
+        });
         return {
           workers: [
             ...hosts.map((host) => ({
@@ -983,7 +1114,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
             })),
           ],
           hosts,
-          schedules: schedules.map(scheduleFromRow),
+          schedules: scheduleList,
           tasks: tasks.map(taskFromRow),
           timeline: {
             from: timelineFrom,

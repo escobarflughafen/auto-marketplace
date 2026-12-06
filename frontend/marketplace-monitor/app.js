@@ -1,6 +1,6 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=task-table-20261205';
-import { bindLocalWorkers } from './local-workers.js?v=task-table-20261205';
+import { bindTaskQueue } from './task-queue.js?v=no-poll-flash-20261206';
+import { bindLocalWorkers } from './local-workers.js?v=no-poll-flash-20261206';
 import { createListingsViewer } from './listings-viewer.js?v=selection-filter-20261205';
 import {
   listingDisplayTitle,
@@ -5003,13 +5003,51 @@ function remoteWorkerDisplayLabel(worker = {}) {
   return `${worker.workerId || worker.sessionId || 'remote worker'} (${type}${strategy})`;
 }
 
+function remoteWorkerFsmState(worker = {}) {
+  const raw = worker.displayState || worker.runtimeState || worker.livenessState || 'unknown';
+  if (worker.livenessState === 'offline' || worker.endedAt || raw === 'offline') return 'offline';
+  if (worker.runtimeState === 'draining' || raw === 'draining') return 'draining';
+  if (worker.currentTask || raw === 'working' || Number(worker.activeClaimCount || 0) > 0) return 'working';
+  const policyList = Object.values(worker.policies || (worker.policy ? { all: worker.policy } : {}));
+  if (policyList.some((p) => p?.activeTimeBlock)) return 'outside_hours';
+  if (policyList.some((p) => p?.activeCooldown)) return 'cooling_down';
+  if (raw === 'profile_in_use') return 'profile_in_use';
+  if (raw === 'syncing') return 'syncing';
+  return 'standby';
+}
+
 function remoteWorkerStateLabel(worker = {}) {
-  const state = worker.displayState || worker.runtimeState || worker.livenessState || 'unknown';
+  const state = remoteWorkerFsmState(worker);
   if (state === 'profile_in_use') return 'profile in use';
-  return state === 'standby' ? 'standby'
-    : state === 'syncing' ? 'syncing'
-      : state === 'working' ? 'working'
-        : state;
+  if (state === 'outside_hours') return 'outside hours';
+  if (state === 'cooling_down') return 'cooling down';
+  return state;
+}
+
+function logicalRemoteWorkers(workers = store.remoteWorkers) {
+  const byWorkerId = new Map();
+  for (const worker of workers || []) {
+    const key = worker.workerId || worker.sessionId;
+    if (!byWorkerId.has(key)) byWorkerId.set(key, []);
+    byWorkerId.get(key).push(worker);
+  }
+  const isOnline = (w) => !w.endedAt && w.livenessState !== 'offline' && w.displayState !== 'offline';
+  const ts = (w) => Date.parse(w.lastSeenAt || w.registeredAt || 0) || 0;
+  const logical = [];
+  for (const group of byWorkerId.values()) {
+    const sorted = [...group].sort((a, b) => {
+      const onlineDiff = (isOnline(b) ? 1 : 0) - (isOnline(a) ? 1 : 0);
+      if (onlineDiff !== 0) return onlineDiff;
+      return ts(b) - ts(a);
+    });
+    const primary = sorted[0];
+    logical.push({ ...primary, pastSessions: sorted.slice(1) });
+  }
+  return logical.sort((a, b) => {
+    const onlineDiff = (isOnline(b) ? 1 : 0) - (isOnline(a) ? 1 : 0);
+    if (onlineDiff !== 0) return onlineDiff;
+    return String(a.workerId || '').localeCompare(String(b.workerId || ''));
+  });
 }
 
 function remoteWorkerLastSeen(worker = {}) {
@@ -5077,11 +5115,33 @@ function remoteWorkerTasksLabel(worker) {
 
 function remoteWorkerHostSummary(hosts = []) {
   return hosts.map((host) => {
-    const parts = [host.site, host.readiness];
+    const siteStatus = host.readiness === 'blocked' ? 'needs sign-in' : host.readiness;
+    const parts = [host.site, siteStatus];
     if (host.health?.state) parts.push(host.health.state);
     if (Number.isFinite(host.health?.jobs)) parts.push(`${host.health.jobs} jobs`);
+    const lastEvt = host.health?.recentEvents?.at?.(-1);
+    if (lastEvt?.type) parts.push(`last: ${lastEvt.type}`);
     return `${host.profileId || host.site} (${parts.join(' · ')})`;
   }).join('; ');
+}
+
+function renderWorkerBrowserDebugLog(selected) {
+  const hosts = Array.isArray(selected?.hosts) ? selected.hosts : [];
+  const entries = [];
+  for (const host of hosts) {
+    for (const evt of host.health?.recentEvents || []) {
+      entries.push({ ...evt, site: host.site, profileId: host.profileId });
+    }
+  }
+  if (!entries.length) return '';
+  entries.sort((a, b) => Date.parse(b.at || 0) - Date.parse(a.at || 0));
+  const rows = entries.slice(0, 20).map((evt) => {
+    const extra = [evt.code, evt.state, evt.jobNumber ? `job #${evt.jobNumber}` : '', evt.message].filter(Boolean).join(' · ');
+    return `<tr><td>${html(formatDate(evt.at))}</td><td>${html(evt.site || '')}</td><td>${html(evt.type || '')}</td><td>${html(extra || '—')}</td></tr>`;
+  }).join('');
+  return `<details class="worker-session-history" id="remoteWorkerBrowserDebugLog"><summary>Browser debug log (${entries.length} events)</summary>`
+    + '<div class="tablewrap"><table class="compact-kv-table"><thead><tr><th>Time</th><th>Site</th><th>Event</th><th>Details</th></tr></thead>'
+    + `<tbody>${rows}</tbody></table></div></details>`;
 }
 
 function remoteWorkerCurrentTaskLabel(task) {
@@ -5123,7 +5183,7 @@ function remoteWorkerPolicySummary(worker) {
 }
 
 function remoteWorkerRows(workers = store.remoteWorkers) {
-  return (workers || []).map((worker) => ({
+  return logicalRemoteWorkers(workers).map((worker) => ({
     sessionId: worker.sessionId,
     workerId: worker.workerId,
     label: remoteWorkerDisplayLabel(worker),
@@ -5133,6 +5193,7 @@ function remoteWorkerRows(workers = store.remoteWorkers) {
     currentTask: remoteWorkerCurrentTaskLabel(worker.currentTask),
     pacing: remoteWorkerPolicySummary(worker),
     state: remoteWorkerStateLabel(worker),
+    fsmState: remoteWorkerFsmState(worker),
     runtimeState: worker.runtimeState || '',
     livenessState: worker.livenessState || '',
     sourceId: worker.sourceId || '',
@@ -5149,7 +5210,10 @@ function remoteWorkerRows(workers = store.remoteWorkers) {
 }
 
 function selectedRemoteWorker() {
-  return (store.remoteWorkers || []).find((worker) => worker.sessionId === store.selectedRemoteWorkerSessionId) || null;
+  const logical = logicalRemoteWorkers(store.remoteWorkers);
+  return logical.find((worker) => worker.sessionId === store.selectedRemoteWorkerSessionId)
+    || logical[0]
+    || null;
 }
 
 function replaceTabulatorDataPreservingScroll(table, tableEl, rows, sigKey) {
@@ -5182,8 +5246,11 @@ function renderRemoteWorkerHealthTable(rows) {
     {
       title: 'State',
       field: 'state',
-      width: 104,
-      formatter: (cell) => `<span class="status ${html(cell.getValue())}">${html(cell.getValue())}</span>`,
+      width: 118,
+      formatter: (cell) => {
+        const fsm = cell.getData().fsmState || cell.getValue();
+        return `<span class="status ${html(fsm)}">${html(cell.getValue())}</span>`;
+      },
     },
     { title: 'Current Task', field: 'currentTask', minWidth: 180, widthGrow: 2, formatter: 'plaintext' },
     { title: 'Pacing', field: 'pacing', minWidth: 160, formatter: 'plaintext' },
@@ -5207,6 +5274,7 @@ function renderRemoteWorkerHealthTable(rows) {
       layout: 'fitColumns',
       responsiveLayout: 'hide',
       height: false,
+      dataLoader: false,
       rowFormatter: (row) => {
         row.getElement().classList.toggle('selected-row', row.getData().selected === true);
       },
@@ -5237,8 +5305,17 @@ function remoteWorkerSelectedRows(selected) {
   ];
 }
 
+function renderWorkerPastSessions(selected) {
+  const past = selected?.pastSessions || [];
+  if (!past.length) return '';
+  const rows = past.slice(0, 10).map((s) => `<tr><td>${html(s.sessionId.slice(0, 12))}</td><td>${html(s.livenessState || 'offline')}</td><td>${html(formatDate(s.registeredAt))}</td><td>${html(formatDate(s.lastSeenAt))}</td><td>${html(formatDate(s.endedAt))}</td></tr>`).join('');
+  return `<details class="worker-session-history" id="remoteWorkerPastSessions"><summary>Previous sessions (${past.length})</summary>`
+    + '<div class="tablewrap"><table class="compact-kv-table"><thead><tr><th>Session</th><th>State</th><th>Registered</th><th>Last seen</th><th>Ended</th></tr></thead>'
+    + `<tbody>${rows}</tbody></table></div></details>`;
+}
+
 function renderRemoteWorkerHealthCard() {
-  const workers = store.remoteWorkers || [];
+  const workers = logicalRemoteWorkers(store.remoteWorkers || []);
   if (!workers.length) {
     store.remoteWorkerTable?.destroy?.();
     store.remoteWorkerTable = null;
@@ -5247,27 +5324,35 @@ function renderRemoteWorkerHealthCard() {
       + '<div class="empty-state">No workers have registered yet. Start one under Local workers above, or install one on another machine.</div>'
       + '</div>';
   }
-  if (store.selectedRemoteWorkerSessionId && !workers.some((worker) => worker.sessionId === store.selectedRemoteWorkerSessionId)) {
-    store.selectedRemoteWorkerSessionId = '';
+  if (!store.selectedRemoteWorkerSessionId || !workers.some((worker) => worker.sessionId === store.selectedRemoteWorkerSessionId)) {
+    store.selectedRemoteWorkerSessionId = workers[0].sessionId;
   }
   const selected = selectedRemoteWorker();
+  const selectedOnline = selected && remoteWorkerFsmState(selected) !== 'offline';
   const selectedSummary = selected
     ? `${remoteWorkerDisplayLabel(selected)} · ${remoteWorkerStateLabel(selected)} · last seen ${remoteWorkerLastSeen(selected)}`
     : 'Select a remote worker row to target control commands.';
   const selectedTimes = selected ? tableRows(remoteWorkerSelectedRows(selected)) : '';
   return '<div class="card remote-worker-card" data-mounted="1">'
-    + '<div class="process-header"><div><div class="label">Remote Worker Health</div><div class="process-meta">Registered remote workers, heartbeat health, local outbox sync, and queued host commands.</div></div></div>'
-    + '<div class="settings-note remote-worker-note">Workers on other machines are installed, started and removed on their own host; workers on this machine start and end from Local workers above. Standby means the worker is online, idle, and has no pending local event backlog or active claim.</div>'
+    + '<div class="process-header"><div><div class="label">Remote Worker Health</div><div class="process-meta">One logical row per worker agent. Select a worker on the left to inspect details, controls, and pacing policy on the right.</div></div></div>'
+    + '<div class="settings-note remote-worker-note">Workers on other machines are installed, started and removed on their own host; workers on this machine start and end from Local workers above. Standby means the worker is online, idle, and ready for work.</div>'
+    + '<div class="remote-worker-split">'
+    + '<div class="remote-worker-list-pane">'
+    + '<div class="tablewrap worker-table-wrap remote-worker-table-wrap" tabindex="0"><div id="remoteWorkerHealthTable" class="utility-table remote-worker-tabulator"></div></div>'
+    + '</div>'
+    + '<div class="remote-worker-detail-pane">'
     + '<div class="remote-worker-command-bar">'
     + `<div class="process-meta remote-worker-selected" id="remoteWorkerSelectedSummary">${html(selectedSummary)}</div>`
     + '<div class="worker-control-actions">'
-    + `<button type="button" class="secondary remote-worker-command-button" data-command="drain"${selected ? '' : ' disabled'}>Drain</button>`
-    + `<button type="button" class="secondary remote-worker-command-button" data-command="resume" title="Accept new work again, and retry now if the worker is waiting after a sign-in or challenge block"${selected?.capabilities?.resumeControl ? '' : ' disabled'}>Resume</button>`
-    + `<button type="button" class="danger remote-worker-command-button" data-command="shutdown"${selected ? '' : ' disabled'}>Shutdown</button>`
+    + `<button type="button" class="secondary remote-worker-command-button" data-command="drain"${selectedOnline ? '' : ' disabled'}>Drain</button>`
+    + `<button type="button" class="secondary remote-worker-command-button" data-command="resume" title="Accept new work again, and retry now if the worker is waiting after a sign-in or challenge block"${selectedOnline && selected?.capabilities?.resumeControl ? '' : ' disabled'}>Resume</button>`
+    + `<button type="button" class="danger remote-worker-command-button" data-command="shutdown"${selectedOnline ? '' : ' disabled'}>Shutdown</button>`
     + '<button type="button" class="secondary" id="remoteWorkerRefreshButton">Refresh</button>'
     + '</div>'
     + '</div>'
     + `<table class="compact-kv-table" id="remoteWorkerSelectedTimes"${selectedTimes ? '' : ' hidden'}><tbody>${selectedTimes}</tbody></table>`
+    + `<div id="remoteWorkerPastSessionsHost">${renderWorkerPastSessions(selected)}</div>`
+    + `<div id="remoteWorkerBrowserLogHost">${renderWorkerBrowserDebugLog(selected)}</div>`
     + `<form class="worker-policy-form" id="remoteWorkerPolicyForm"${selected ? '' : ' hidden'}>`
     + '<div class="worker-policy-heading">Worker pacing &amp; schedule windows <span class="process-meta">(applies to scheduled runs; manual Resolve &amp; Run now still run immediately)</span></div>'
     + '<div class="worker-policy-fields">'
@@ -5284,7 +5369,8 @@ function renderRemoteWorkerHealthCard() {
     + '</div>'
     + '<div class="process-meta" id="remoteWorkerPolicyStatus" role="status"></div>'
     + '</form>'
-    + '<div class="tablewrap worker-table-wrap remote-worker-table-wrap" tabindex="0"><div id="remoteWorkerHealthTable" class="utility-table remote-worker-tabulator"></div></div>'
+    + '</div>'
+    + '</div>'
     + '</div>';
 }
 
@@ -5577,10 +5663,12 @@ function renderWorkerFleet() {
   const mounted = Boolean(fleet?.querySelector('.remote-worker-card[data-mounted="1"]'));
   if (mounted && workers.length && store.remoteWorkerTable) {
     // Patch the selected worker summary, detail rows, button states and table data in place.
-    if (store.selectedRemoteWorkerSessionId && !workers.some((worker) => worker.sessionId === store.selectedRemoteWorkerSessionId)) {
-      store.selectedRemoteWorkerSessionId = '';
+    const logical = logicalRemoteWorkers(workers);
+    if (!store.selectedRemoteWorkerSessionId || !logical.some((worker) => worker.sessionId === store.selectedRemoteWorkerSessionId)) {
+      store.selectedRemoteWorkerSessionId = logical[0]?.sessionId || '';
     }
     const selected = selectedRemoteWorker();
+    const selectedOnline = selected && remoteWorkerFsmState(selected) !== 'offline';
     const summaryEl = document.getElementById('remoteWorkerSelectedSummary');
     const summaryText = selected
       ? `${remoteWorkerDisplayLabel(selected)} · ${remoteWorkerStateLabel(selected)} · last seen ${remoteWorkerLastSeen(selected)}`
@@ -5599,9 +5687,29 @@ function renderWorkerFleet() {
         }
       }
     }
+    const pastHost = document.getElementById('remoteWorkerPastSessionsHost');
+    if (pastHost) {
+      const nextPast = renderWorkerPastSessions(selected);
+      if (pastHost.dataset.pastSig !== nextPast) {
+        const wasOpen = Boolean(pastHost.querySelector('details[open]'));
+        pastHost.dataset.pastSig = nextPast;
+        pastHost.innerHTML = nextPast;
+        if (wasOpen) pastHost.querySelector('details')?.setAttribute('open', '');
+      }
+    }
+    const logHost = document.getElementById('remoteWorkerBrowserLogHost');
+    if (logHost) {
+      const nextLog = renderWorkerBrowserDebugLog(selected);
+      if (logHost.dataset.logSig !== nextLog) {
+        const wasOpen = Boolean(logHost.querySelector('details[open]'));
+        logHost.dataset.logSig = nextLog;
+        logHost.innerHTML = nextLog;
+        if (wasOpen) logHost.querySelector('details')?.setAttribute('open', '');
+      }
+    }
     for (const button of fleet.querySelectorAll('.remote-worker-command-button')) {
       const command = button.dataset.command || '';
-      button.disabled = command === 'resume' ? !(selected?.capabilities?.resumeControl) : !selected;
+      button.disabled = command === 'resume' ? !(selectedOnline && selected?.capabilities?.resumeControl) : !selectedOnline;
     }
     syncRemoteWorkerPolicyForm(selected);
     renderRemoteWorkerHealthTable(remoteWorkerRows());

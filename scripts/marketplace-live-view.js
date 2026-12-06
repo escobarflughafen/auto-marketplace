@@ -28,11 +28,47 @@ const { spawn } = require('node:child_process');
 const { liveViewDir, pauseFile, pausedFile } = require('./marketplace-operator-pause');
 const { currentAttachment, offeredBrowser, offerBrowser, reserveBrowser } = require('./marketplace-browser-handoff');
 const { browserProfileId } = require('./marketplace-task-profile');
-const { foreignProfileLock } = require('./chromium-profile-availability');
+const { chromiumProfileInUse, foreignProfileLock } = require('./chromium-profile-availability');
 
 const DEFAULTS = { quality: 55, maxWidth: 1280, maxFps: 10 };
 const PORT_FILE = 'DevToolsActivePort';
+const PROFILE_META_FILE = '.profile-meta.json';
+const PROFILE_SITES = new Set(['goofish', 'facebook', 'any']);
 const SAFE_ID = /^[A-Za-z0-9._-]{1,120}$/;
+
+function inferProfileSite(name) {
+  if (/goofish/i.test(String(name || ''))) return 'goofish';
+  if (/facebook|fb/i.test(String(name || ''))) return 'facebook';
+  return 'any';
+}
+
+function readProfileMeta(profileDir, name) {
+  const fallback = { site: inferProfileSite(name), label: '', notes: '', updatedAt: null };
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(profileDir, PROFILE_META_FILE), 'utf8'));
+    const site = PROFILE_SITES.has(raw?.site) ? raw.site : fallback.site;
+    return {
+      site,
+      label: typeof raw?.label === 'string' ? raw.label.slice(0, 80) : '',
+      notes: typeof raw?.notes === 'string' ? raw.notes.slice(0, 240) : '',
+      updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : null,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function writeProfileMeta(profileDir, meta) {
+  const payload = {
+    site: PROFILE_SITES.has(meta?.site) ? meta.site : 'any',
+    label: String(meta?.label || '').trim().slice(0, 80),
+    notes: String(meta?.notes || '').trim().slice(0, 240),
+    updatedAt: new Date().toISOString(),
+  };
+  fs.mkdirSync(profileDir, { recursive: true });
+  fs.writeFileSync(path.join(profileDir, PROFILE_META_FILE), JSON.stringify(payload, null, 2), 'utf8');
+  return payload;
+}
 
 function liveViewEnabled(env = process.env) {
   return /^(1|true|yes|on)$/i.test(String(env.MARKETPLACE_LIVE_VIEW || ''));
@@ -664,7 +700,7 @@ function createLiveViewApi(options = {}, env = process.env) {
   // returns true when it handled the request
   async function handle(request, response, requestUrl, access, helpers) {
     const { pathname } = requestUrl;
-    if (!/^\/api\/live-(browsers|recordings|sessions|collected|bookmarks)(\/|$)/.test(pathname)) return false;
+    if (!/^\/api\/live-(browsers|profiles|recordings|sessions|collected|bookmarks)(\/|$)/.test(pathname)) return false;
     const { writeJson, writeAuthError } = helpers;
     if (!access.role) { writeAuthError(response, access); return true; }
     if (!enabled) {
@@ -674,10 +710,97 @@ function createLiveViewApi(options = {}, env = process.env) {
 
     if (pathname === '/api/live-browsers' && request.method === 'GET') {
       const browsers = (await listBrowsers()).map(publicBrowser);
+      const runningIds = new Set(browsers.map((b) => b.id));
       let profiles = [];
-      try { profiles = fs.readdirSync(roots[0], { withFileTypes: true }).filter((e) => e.isDirectory() && SAFE_ID.test(e.name)).map((e) => e.name); } catch {}
+      try { profiles = fs.readdirSync(roots[0], { withFileTypes: true }).filter((e) => e.isDirectory() && SAFE_ID.test(e.name) && e.name !== '.' && e.name !== '..').map((e) => e.name); } catch {}
       if (!profiles.includes('facebook-marketplace')) profiles.unshift('facebook-marketplace');
-      writeJson(response, 200, { enabled, settings, canControl: Boolean(access.canWrite), canCollect: Boolean(options.db) && (!options.dbDialect || options.dbDialect === 'sqlite'), profiles, browsers });
+      const profileDetails = profiles.map((name) => {
+        const dir = path.join(roots[0], name);
+        const exists = fs.existsSync(dir);
+        const meta = exists ? readProfileMeta(dir, name) : { site: inferProfileSite(name), label: '', notes: '', updatedAt: null };
+        const running = runningIds.has(name);
+        const inUse = running || (exists && chromiumProfileInUse(dir));
+        return { name, ...meta, exists, running, inUse };
+      });
+      writeJson(response, 200, { enabled, settings, canControl: Boolean(access.canWrite), canCollect: Boolean(options.db) && (!options.dbDialect || options.dbDialect === 'sqlite'), profiles, profileDetails, browsers });
+      return true;
+    }
+
+    if (pathname === '/api/live-profiles' && request.method === 'POST') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      let body;
+      try { body = await readJsonBody(request); } catch (error) { writeJson(response, 400, { error: error.message }); return true; }
+      const name = String(body.name || '').trim();
+      if (!SAFE_ID.test(name) || name === '.' || name === '..') {
+        writeJson(response, 400, { error: 'Profile name must be 1–120 letters, digits, dots, dashes, or underscores.' });
+        return true;
+      }
+      const site = body.site == null || body.site === '' ? inferProfileSite(name) : String(body.site).trim().toLowerCase();
+      if (!PROFILE_SITES.has(site)) { writeJson(response, 400, { error: 'Site must be goofish, facebook, or any.' }); return true; }
+      const dir = path.join(roots[0], name);
+      if (fs.existsSync(dir)) { writeJson(response, 409, { error: `Profile "${name}" already exists.` }); return true; }
+      const meta = writeProfileMeta(dir, { site, label: body.label, notes: body.notes });
+      writeJson(response, 201, { profile: { name, ...meta, exists: true, running: false, inUse: false } });
+      return true;
+    }
+
+    const profileMatch = pathname.match(/^\/api\/live-profiles\/([^/]+)$/);
+    if (profileMatch && request.method === 'PATCH') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      const name = decodeURIComponent(profileMatch[1]).trim();
+      if (!SAFE_ID.test(name) || name === '.' || name === '..') { writeJson(response, 400, { error: 'Invalid profile name.' }); return true; }
+      let body;
+      try { body = await readJsonBody(request); } catch (error) { writeJson(response, 400, { error: error.message }); return true; }
+      let targetName = name;
+      let dir = path.join(roots[0], name);
+      if (!fs.existsSync(dir)) { writeJson(response, 404, { error: `Profile "${name}" not found.` }); return true; }
+      const browsers = await listBrowsers();
+      const running = browsers.some((b) => b.id === name);
+      const inUse = running || chromiumProfileInUse(dir);
+      const requestedNewName = typeof body.newName === 'string' ? body.newName.trim() : '';
+      if (requestedNewName && requestedNewName !== name) {
+        if (!SAFE_ID.test(requestedNewName) || requestedNewName === '.' || requestedNewName === '..') {
+          writeJson(response, 400, { error: 'New profile name must be 1–120 letters, digits, dots, dashes, or underscores.' });
+          return true;
+        }
+        if (inUse) {
+          writeJson(response, 409, { error: `Cannot rename "${name}" while a browser is using it.` });
+          return true;
+        }
+        const nextDir = path.join(roots[0], requestedNewName);
+        if (fs.existsSync(nextDir)) {
+          writeJson(response, 409, { error: `Profile "${requestedNewName}" already exists.` });
+          return true;
+        }
+        fs.renameSync(dir, nextDir);
+        targetName = requestedNewName;
+        dir = nextDir;
+      }
+      const existingMeta = readProfileMeta(dir, targetName);
+      const site = body.site == null || body.site === '' ? existingMeta.site : String(body.site).trim().toLowerCase();
+      if (!PROFILE_SITES.has(site)) { writeJson(response, 400, { error: 'Site must be goofish, facebook, or any.' }); return true; }
+      const meta = writeProfileMeta(dir, {
+        site,
+        label: body.label !== undefined ? body.label : existingMeta.label,
+        notes: body.notes !== undefined ? body.notes : existingMeta.notes,
+      });
+      writeJson(response, 200, { profile: { name: targetName, ...meta, exists: true, running, inUse } });
+      return true;
+    }
+
+    if (profileMatch && request.method === 'DELETE') {
+      if (!access.canWrite) { writeAuthError(response, access); return true; }
+      const name = decodeURIComponent(profileMatch[1]).trim();
+      if (!SAFE_ID.test(name) || name === '.' || name === '..') { writeJson(response, 400, { error: 'Invalid profile name.' }); return true; }
+      const dir = path.join(roots[0], name);
+      if (!fs.existsSync(dir)) { writeJson(response, 404, { error: `Profile "${name}" not found.` }); return true; }
+      const browsers = await listBrowsers();
+      if (browsers.some((b) => b.id === name) || chromiumProfileInUse(dir)) {
+        writeJson(response, 409, { error: `Cannot delete "${name}" while a browser is using it. Close the browser first.` });
+        return true;
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+      writeJson(response, 200, { deleted: true, name });
       return true;
     }
 

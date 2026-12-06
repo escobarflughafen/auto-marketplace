@@ -471,3 +471,58 @@ test('the task history can be searched, filtered, sorted and paged', async (t) =
   assert.deepEqual(byRef.tasks.map((task) => task.task.taskId), ['g3'], 'the short reference finds its task');
   assert.equal((await store.queryTasks({ sort: 'nonsense; DROP TABLE x' })).total, 8, 'unknown sorts fall back');
 });
+
+test('Phase 1 JIT blueprint claiming materializes most-overdue blueprint on claim with jitter and reports explicit wait reasons', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marketplace-task-store-jit-'));
+  let now = Date.parse('2026-12-04T15:00:00Z'); // 07:00 PST
+  const store = await openMarketplaceTaskStore({
+    dbPath: path.join(dir, 'tasks.db'),
+    clock: () => now,
+    retryMs: 20,
+    rng: () => 1, // +15% jitter
+    scheduleJitterRatio: 0.15,
+  });
+  t.after(async () => {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Worker has working hours 09:00-17:00 PST (currently 07:00 PST -> outside hours).
+  await store.setWorkerPolicy('jit-worker', {
+    site: 'all', cooldownMinSeconds: 0, cooldownMaxSeconds: 0,
+    timeRule: { mode: 'working', utcOffsetMinutes: -480, windows: [{ start: '09:00', end: '17:00' }] },
+  });
+  await store.reportHosts({
+    sessionId: 'jit-sess',
+    workerId: 'jit-worker',
+    hosts: [{ profileId: 'jit-gf', site: 'goofish', readiness: 'ready', capabilities: [capability], publicCapabilities: [], resolving: false }],
+  });
+
+  // Two overdue blueprints: sched-older is older than sched-newer.
+  await store.createSchedule({ id: 'sched-newer', task: envelope('sched-newer', 'Newer'), intervalMs: 3_600_000, firstRunAt: new Date(now - 60_000).toISOString() });
+  await store.createSchedule({ id: 'sched-older', task: envelope('sched-older', 'Older'), intervalMs: 3_600_000, firstRunAt: new Date(now - 600_000).toISOString() });
+
+  const claimArgs = {
+    sessionId: 'jit-sess',
+    worker: { id: 'jit-worker' },
+    hosts: [{ profileId: 'jit-gf', site: 'goofish', readiness: 'ready', capabilities: [capability], publicCapabilities: [], resolving: false }],
+  };
+
+  // Outside working hours: claim returns null AND zero tasks are materialized into the queue.
+  assert.equal(await store.claim(claimArgs), null);
+  const blockedList = await store.list();
+  assert.equal(blockedList.tasks.length, 0, 'no stale queued tasks pile up during quiet hours');
+  assert.equal(blockedList.schedules[0].waitReason.code, 'outside_hours');
+
+  // Advance 2 hours to 09:00 PST (inside working hours): claims most-overdue blueprint (sched-older) JIT.
+  now += 2 * 3_600_000;
+  const leased = await store.claim(claimArgs);
+  assert.equal(leased.scheduleId, 'sched-older', 'picks most-overdue blueprint first');
+  assert.equal(leased.status, 'leased');
+
+  // Only sched-older was materialized; sched-newer remains an unmaterialized blueprint.
+  const activeList = await store.list();
+  assert.equal(activeList.tasks.length, 1);
+  const olderSched = activeList.schedules.find((s) => s.id === 'sched-older');
+  assert.equal(olderSched.nextRunAt, new Date(now + Math.round(3_600_000 * 1.15)).toISOString(), 'nextRunAt includes +15% jitter');
+});

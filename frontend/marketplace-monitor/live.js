@@ -259,9 +259,76 @@
     }
   }
 
-  function renderProfileList(profiles, runningBrowsers) {
+  let editingProfileName = null;
+  function openProfileEditor(detail = null) {
+    const form = $('profileEditorForm');
+    if (!form || !state.canControl) return;
+    editingProfileName = detail ? detail.name : null;
+    setText($('profileEditorTitle'), detail ? `Edit profile: ${detail.name}` : 'New profile');
+    const nameEl = $('profileEditName');
+    const siteEl = $('profileEditSite');
+    const labelEl = $('profileEditLabel');
+    const notesEl = $('profileEditNotes');
+    nameEl.value = detail ? detail.name : '';
+    nameEl.disabled = Boolean(detail?.inUse);
+    nameEl.title = detail?.inUse ? 'Close the browser using this profile before renaming' : '';
+    siteEl.value = detail?.site || 'goofish';
+    labelEl.value = detail?.label || '';
+    notesEl.value = detail?.notes || '';
+    setText($('profileEditHint'), '');
+    form.hidden = false;
+    (nameEl.disabled ? labelEl : nameEl).focus({ preventScroll: true });
+  }
+  function closeProfileEditor() {
+    editingProfileName = null;
+    const form = $('profileEditorForm');
+    if (form) form.hidden = true;
+    setText($('profileEditHint'), '');
+  }
+  $('profileNewBtn')?.addEventListener('click', () => openProfileEditor(null));
+  $('profileEditCancelBtn')?.addEventListener('click', closeProfileEditor);
+  $('profileEditorForm')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!state.canControl) return;
+    const name = $('profileEditName').value.trim();
+    const site = $('profileEditSite').value;
+    const label = $('profileEditLabel').value.trim();
+    const notes = $('profileEditNotes').value.trim();
+    if (!name) { setText($('profileEditHint'), 'Profile name is required.'); return; }
+    const saveBtn = $('profileEditSaveBtn');
+    saveBtn.disabled = true;
+    setText($('profileEditHint'), 'Saving…');
+    try {
+      if (editingProfileName) {
+        const body = { site, label, notes };
+        if (name !== editingProfileName) body.newName = name;
+        await api(`/api/live-profiles/${encodeURIComponent(editingProfileName)}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      } else {
+        await api('/api/live-profiles', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name, site, label, notes }),
+        });
+      }
+      closeProfileEditor();
+      await refresh();
+    } catch (error) {
+      setText($('profileEditHint'), error.message || 'Could not save profile.');
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  function renderProfileList(profiles, runningBrowsers, profileDetails = []) {
     const list = $('profileList');
     if (!list) return;
+    const newBtn = $('profileNewBtn');
+    if (newBtn) newBtn.hidden = !state.canControl;
+    const detailsByName = new Map((profileDetails || []).map((d) => [d.name, d]));
     const all = Array.isArray(profiles) ? profiles : [];
     setText($('profileCount'), all.length ? `(${all.length})` : '');
     if (!all.length) {
@@ -290,15 +357,34 @@
         li = document.createElement('li');
         li.className = 'live-profile-row';
         li.dataset.profileName = profileName;
+        const top = document.createElement('div');
+        top.className = 'live-profile-top';
         const nameEl = document.createElement('span');
         nameEl.className = 'live-profile-name';
         const statusEl = document.createElement('span');
         statusEl.className = 'status';
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'secondary';
-        li.append(nameEl, statusEl, btn);
-        btn.addEventListener('click', async () => {
+        top.append(nameEl, statusEl);
+        const subEl = document.createElement('div');
+        subEl.className = 'live-profile-sub';
+        const actions = document.createElement('div');
+        actions.className = 'live-profile-actions';
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'secondary';
+        openBtn.dataset.profileAction = 'open';
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'secondary';
+        editBtn.dataset.profileAction = 'edit';
+        editBtn.textContent = 'Edit';
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'secondary danger';
+        delBtn.dataset.profileAction = 'delete';
+        delBtn.textContent = 'Delete';
+        actions.append(openBtn, editBtn, delBtn);
+        li.append(top, subEl, actions);
+        openBtn.addEventListener('click', async () => {
           const running = state.allBrowsers?.find((b) => b.id === profileName);
           if (running) {
             selectedProfile = '';
@@ -311,31 +397,66 @@
             return;
           }
           if (!state.canControl) return;
-          const defaultUrl = /goofish/i.test(profileName) ? 'https://www.goofish.com/' : 'https://www.facebook.com/marketplace/';
-          btn.disabled = true;
+          const detail = state.profileDetails?.get(profileName);
+          const defaultUrl = (detail?.site === 'goofish' || (!detail?.site && /goofish/i.test(profileName)))
+            ? 'https://www.goofish.com/'
+            : 'https://www.facebook.com/marketplace/';
+          openBtn.disabled = true;
           try { await openProfileInBrowser(profileName, defaultUrl); }
-          finally { btn.disabled = false; }
+          finally { openBtn.disabled = false; }
+        });
+        editBtn.addEventListener('click', () => {
+          const detail = state.profileDetails?.get(profileName) || { name: profileName, site: /goofish/i.test(profileName) ? 'goofish' : 'facebook', label: '', notes: '', inUse: false };
+          openProfileEditor(detail);
+        });
+        delBtn.addEventListener('click', async () => {
+          if (!state.canControl) return;
+          if (!window.confirm(`Delete profile "${profileName}" and its saved browser cookies/data?`)) return;
+          delBtn.disabled = true;
+          try {
+            await api(`/api/live-profiles/${encodeURIComponent(profileName)}`, { method: 'DELETE' });
+            if (editingProfileName === profileName) closeProfileEditor();
+            await refresh();
+          } catch (error) {
+            window.alert(error.message || `Could not delete profile "${profileName}".`);
+          } finally {
+            delBtn.disabled = false;
+          }
         });
       }
       if (list.children[index] !== li) list.insertBefore(li, list.children[index] || null);
       const running = runningById.get(profileName);
+      const detail = detailsByName.get(profileName);
+      const inUse = Boolean(running || detail?.inUse);
       const nameEl = li.querySelector('.live-profile-name');
+      const subEl = li.querySelector('.live-profile-sub');
       const statusEl = li.querySelector('.status');
-      const btn = li.querySelector('button');
-      setText(nameEl, profileName);
-      if (nameEl.title !== profileName) nameEl.title = profileName;
+      const openBtn = li.querySelector('button[data-profile-action="open"]');
+      const editBtn = li.querySelector('button[data-profile-action="edit"]');
+      const delBtn = li.querySelector('button[data-profile-action="delete"]');
+      const displayName = detail?.label ? `${detail.label} (${profileName})` : profileName;
+      setText(nameEl, displayName);
+      if (nameEl.title !== displayName) nameEl.title = displayName;
+      const subParts = [detail?.site && detail.site !== 'any' ? detail.site : 'any site', detail?.notes || ''].filter(Boolean);
+      const subText = subParts.join(' · ');
+      setText(subEl, subText);
+      subEl.hidden = !subText;
       const stClass = running ? 'status live' : 'status';
       if (statusEl.className !== stClass) statusEl.className = stClass;
       setText(statusEl, running ? 'running' : 'idle');
       if (running) {
-        btn.hidden = false;
-        btn.disabled = false;
-        setText(btn, state.browserId === profileName ? 'Viewing' : 'View');
+        openBtn.hidden = false;
+        openBtn.disabled = false;
+        setText(openBtn, state.browserId === profileName ? 'Viewing' : 'View');
       } else {
-        btn.hidden = !state.canControl;
-        btn.disabled = !state.canControl;
-        setText(btn, 'Open');
+        openBtn.hidden = !state.canControl;
+        openBtn.disabled = !state.canControl;
+        setText(openBtn, 'Open');
       }
+      editBtn.hidden = !state.canControl || detail?.exists === false;
+      delBtn.hidden = !state.canControl || detail?.exists === false;
+      delBtn.disabled = inUse;
+      delBtn.title = inUse ? 'Close the running browser before deleting this profile' : 'Delete this profile';
     });
   }
 
@@ -350,6 +471,7 @@
       return;
     }
     state.allBrowsers = data.browsers || [];
+    state.profileDetails = new Map((data.profileDetails || []).map((d) => [d.name, d]));
     const browsers = selectedProfile
       ? data.browsers.filter((browser) => browser.profileId === selectedProfile || browser.id === selectedProfile)
       : data.browsers;
@@ -358,7 +480,7 @@
     state.canCollect = data.canCollect;
     fillSelect($('openProfile'), (data.profiles || []).map((p) => ({ value: p })), $('openProfile').value || 'facebook-marketplace', (i) => i.value);
     $('openProfile').disabled = false;
-    renderProfileList(data.profiles || [], data.browsers || []);
+    renderProfileList(data.profiles || [], data.browsers || [], data.profileDetails || []);
     $('controlBtn').disabled = !data.canControl;
     $('controlBtn').title = data.canControl ? 'Send your clicks, scrolling and typing to this browser' : 'Needs the admin token';
     if (!browsers.length) {
