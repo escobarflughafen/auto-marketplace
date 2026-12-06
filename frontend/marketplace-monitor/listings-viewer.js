@@ -1908,7 +1908,7 @@ export function createListingsViewer(config = {}) {
     resolveTaskTimer = null;
     if (!active) return;
     ensureResolveTaskTable();
-    resolveTaskTable?.redraw?.();
+    if (resolveTaskTableBuilt) resolveTaskTable.redraw();
     resolveTaskTimer = setInterval(() => {
       if (!document.hidden && activeListingView() === 'resolveQueueView') void reloadResolveTasks();
     }, 5000);
