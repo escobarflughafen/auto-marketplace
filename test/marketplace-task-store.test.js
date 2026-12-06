@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { openMarketplaceTaskStore } = require('../scripts/marketplace-task-store');
+const { isBlockedByTimeRule, openMarketplaceTaskStore } = require('../scripts/marketplace-task-store');
 
 const capability = { workerType: 'collector', strategy: 'goofish_search' };
 function envelope(taskId, query = 'Pentax 67') {
@@ -121,6 +121,8 @@ test('Resolve prefers the collecting profile while it is ready and falls back wh
   const first = await host.claim(origin);
   assert.equal(first.task.taskId, 'first');
   assert.equal(first.sessionId, 'renewed-session');
+  assert.equal((await host.get(first.task.taskId)).browserProfileId, 'original-profile');
+  assert.equal((await host.list()).tasks.find((run) => run.task.taskId === first.task.taskId).browserProfileId, 'original-profile');
 
   await submitResolve('second');
   const second = await host.claim(fallback);
@@ -227,4 +229,211 @@ test('an idle claim wait ends when work arrives, or when a schedule falls due', 
   started = Date.now();
   await store.waitForWork(5_000);
   assert.ok(Date.now() - started < 2_000, 'a schedule falling due ends the wait');
+});
+
+test('a worker with two hosts prefers the task preferred profile and falls back when that profile is busy', async (t) => {
+  const env = setup(t);
+  const store = await env.open();
+  const resolveCap = { workerType: 'resolver', strategy: 'goofish_detail' };
+  const resolveTask = (id, preferredProfile) => store.submit({
+    ...envelope(id), workerType: 'resolver', strategy: 'goofish_detail', taskType: 'resolve_backlog_listing',
+  }, { preferredProfile });
+
+  await resolveTask('prefer-two', 'gf-2');
+  const first = await store.claim({
+    sessionId: 'dual-session',
+    worker: { id: 'dual-worker' },
+    hosts: [
+      { profileId: 'gf-1', site: 'goofish', readiness: 'ready', capabilities: [resolveCap], publicCapabilities: [], resolving: true },
+      { profileId: 'gf-2', site: 'goofish', readiness: 'ready', capabilities: [resolveCap], publicCapabilities: [], resolving: true },
+    ],
+  });
+  assert.equal(first.task.taskId, 'prefer-two');
+  assert.equal(first.browserProfileId, 'gf-2', 'selects the preferred host on the same worker');
+  await store.cancel('prefer-two');
+
+  await resolveTask('fallback-to-one', 'gf-2');
+  const second = await store.claim({
+    sessionId: 'dual-session',
+    worker: { id: 'dual-worker' },
+    hosts: [
+      { profileId: 'gf-1', site: 'goofish', readiness: 'ready', capabilities: [resolveCap], publicCapabilities: [], resolving: true },
+      { profileId: 'gf-2', site: 'goofish', readiness: 'profile_busy', capabilities: [resolveCap], publicCapabilities: [], resolving: true },
+    ],
+  });
+  assert.equal(second.task.taskId, 'fallback-to-one');
+  assert.equal(second.browserProfileId, 'gf-1', 'falls back to the other available host when the preferred profile is busy');
+});
+
+test('a restarted worker session immediately releases orphaned running leases without burning retries', async (t) => {
+  const env = setup(t);
+  const store = await env.open();
+  await store.submit(envelope('interrupted'), { maxAttempts: 1 });
+  const first = await store.claim(worker('restarted-session'));
+  await store.start(credentials(first));
+  // Without releaseOrphaned, the session is still blocked by its own dead lease.
+  assert.equal(await store.claim(worker('restarted-session')), null);
+  // On fresh startup, the worker releases orphaned leases and claims immediately.
+  const released = await store.releaseSessionLeases('restarted-session');
+  assert.equal(released, 1);
+  const view = await store.get('interrupted');
+  assert.equal(view.status, 'queued');
+  const next = await store.claim(worker('restarted-session'));
+  assert.equal(next.task.taskId, 'interrupted');
+  await store.start(credentials(next));
+  await store.sync(credentials(next));
+  // A task already in syncing is NOT requeued by releaseSessionLeases so its finish can still commit.
+  assert.equal(await store.releaseSessionLeases('restarted-session'), 0);
+  assert.equal((await store.finish(credentials(next), { result: { count: 1 } })).status, 'succeeded');
+});
+
+test('worker time rules support both multiple blackout windows and working-hours-only windows', () => {
+  // Multiple blackout windows (e.g. overnight 23:00-07:00 + midday 12:00-13:30 in PST, UTC-8).
+  const multiBlackout = {
+    mode: 'blackout',
+    utcOffsetMinutes: -480,
+    windows: [{ start: '23:00', end: '07:00' }, { start: '12:00', end: '13:30' }],
+  };
+  assert.equal(isBlockedByTimeRule(Date.parse('2026-12-06T07:30:00Z'), multiBlackout), true);  // 23:30 PST
+  assert.equal(isBlockedByTimeRule(Date.parse('2026-12-06T10:00:00Z'), multiBlackout), true);  // 02:00 PST
+  assert.equal(isBlockedByTimeRule(Date.parse('2026-12-06T16:00:00Z'), multiBlackout), false); // 08:00 PST
+  assert.equal(isBlockedByTimeRule(Date.parse('2026-12-06T20:30:00Z'), multiBlackout), true);  // 12:30 PST
+  assert.equal(isBlockedByTimeRule(Date.parse('2026-12-06T22:00:00Z'), multiBlackout), false); // 14:00 PST
+
+  // Working hours mode (only run during 09:00-12:00 and 14:00-18:00 PST; paused outside).
+  const workingHours = {
+    mode: 'working',
+    utcOffsetMinutes: -480,
+    windows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }],
+  };
+  assert.equal(isBlockedByTimeRule(Date.parse('2026-12-06T16:30:00Z'), workingHours), true);  // 08:30 PST (outside)
+  assert.equal(isBlockedByTimeRule(Date.parse('2026-12-06T18:00:00Z'), workingHours), false); // 10:00 PST (inside)
+  assert.equal(isBlockedByTimeRule(Date.parse('2026-12-06T21:00:00Z'), workingHours), true);  // 13:00 PST (lunch gap)
+  assert.equal(isBlockedByTimeRule(Date.parse('2026-12-06T23:00:00Z'), workingHours), false); // 15:00 PST (inside)
+  assert.equal(isBlockedByTimeRule(Date.parse('2026-12-07T03:00:00Z'), workingHours), true);  // 19:00 PST (outside)
+});
+
+test('worker-level cooldown and blackout pace scheduled runs per worker while keeping tasks reusable across workers and manual work immediate', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marketplace-task-store-policy-'));
+  let now = Date.parse('2026-12-04T18:00:00Z'); // 10:00 PST
+  const store = await openMarketplaceTaskStore({
+    dbPath: path.join(dir, 'tasks.db'),
+    clock: () => now,
+    retryMs: 20,
+    rng: () => 0.5, // midpoint of [60s, 120s] -> 90s
+  });
+  t.after(async () => {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Configure worker-a with a 60-120s cooldown.
+  const policyA = await store.setWorkerPolicy('worker-a', { cooldownMinSeconds: 60, cooldownMaxSeconds: 120, blackout: null });
+  assert.equal(policyA.cooldownMinSeconds, 60);
+  assert.equal(policyA.cooldownMaxSeconds, 120);
+  assert.equal(policyA.activeCooldown, false);
+
+  // Create two scheduled blueprints with no worker pinning.
+  await store.createSchedule({ id: 'sched-1', task: envelope('sched-1', 'Leica M6'), intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
+  await store.createSchedule({ id: 'sched-2', task: envelope('sched-2', 'Contax G2'), intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
+  const due = await store.materializeDue();
+  assert.equal(due.length, 2);
+
+  const hostA = (readiness = 'ready') => ({
+    sessionId: 'sess-a',
+    worker: { id: 'worker-a' },
+    hosts: [{
+      profileId: 'prof-a', site: 'goofish', readiness,
+      capabilities: [capability, { workerType: 'resolver', strategy: 'goofish_detail' }],
+      publicCapabilities: [], resolving: true,
+    }],
+  });
+  const hostB = () => ({
+    sessionId: 'sess-b',
+    worker: { id: 'worker-b' },
+    hosts: [{
+      profileId: 'prof-b', site: 'goofish', readiness: 'ready',
+      capabilities: [capability], publicCapabilities: [], resolving: false,
+    }],
+  });
+
+  // Worker A claims and finishes one of the two blueprints -> enters 90s cooldown.
+  const first = await store.claim(hostA());
+  assert.ok(['sched-1', 'sched-2'].includes(first.scheduleId));
+  const otherScheduleId = first.scheduleId === 'sched-1' ? 'sched-2' : 'sched-1';
+  await store.start(credentials(first));
+  await store.sync(credentials(first));
+  await store.finish(credentials(first), { result: { count: 5 }, worker: { worker_id: 'worker-a' } });
+
+  const afterFinish = await store.getWorkerPolicy('worker-a');
+  assert.equal(afterFinish.activeCooldown, true);
+  assert.equal(afterFinish.cooldownUntil, new Date(now + 90_000).toISOString());
+
+  // During cooldown, Worker A skips sched-2, but manual Resolve is still claimed immediately by Worker A.
+  assert.equal(await store.claim(hostA()), null, 'worker-a is in cooldown for scheduled collector work');
+  await store.submit({
+    taskId: 'manual-resolve', taskSource: 'operator', taskType: 'resolve_backlog_listing',
+    workerType: 'resolver', strategy: 'goofish_detail', payload: { listingId: '123' },
+  });
+  const resolved = await store.claim(hostA());
+  assert.equal(resolved.task.taskId, 'manual-resolve', 'manual resolve bypasses worker cooldown');
+  await store.cancel('manual-resolve');
+
+  // Meanwhile, Worker B (not in cooldown) can claim the other blueprint immediately.
+  const claimedByB = await store.claim(hostB());
+  assert.equal(claimedByB.scheduleId, otherScheduleId);
+  await store.cancel(claimedByB.task.taskId);
+
+  // Advance 90s: Worker A cooldown expires; set blackout covering current time (10:01:30 PST).
+  now += 90_000;
+  const expired = await store.getWorkerPolicy('worker-a');
+  assert.equal(expired.activeCooldown, false);
+
+  await store.setWorkerPolicy('worker-a', {
+    cooldownMinSeconds: 0, cooldownMaxSeconds: 0,
+    blackout: { start: '09:00', end: '12:00', utcOffsetMinutes: -480 },
+  });
+  // Create a third due schedule: Worker A skips it during blackout, but manual Run now still runs.
+  await store.createSchedule({ id: 'sched-3', task: envelope('sched-3', 'Hasselblad'), intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
+  await store.materializeDue();
+  assert.equal(await store.claim(hostA()), null, 'worker-a skips scheduled work during its blackout');
+
+  // Cancel the materialized run and trigger Run now: manual trigger bypasses worker blackout.
+  const listBefore = await store.list();
+  const autoRun = listBefore.tasks.find((task) => task.scheduleId === 'sched-3');
+  await store.cancel(autoRun.task.taskId);
+  await store.runScheduleNow('sched-3');
+  const manualRun = await store.claim(hostA());
+  assert.equal(manualRun.scheduleId, 'sched-3', 'manual Run now bypasses worker blackout');
+  await store.cancel(manualRun.task.taskId);
+
+  // Per-site policy: Goofish blackout/cooldown does NOT block Facebook scheduled work on the same worker.
+  await store.setWorkerPolicy('worker-a', { site: 'all', cooldownMinSeconds: 0, cooldownMaxSeconds: 0, blackout: null });
+  await store.setWorkerPolicy('worker-a', {
+    site: 'goofish',
+    cooldownMinSeconds: 120,
+    cooldownMaxSeconds: 120,
+    blackout: { start: '09:00', end: '12:00', utcOffsetMinutes: -480 },
+  });
+  const fbCap = { workerType: 'collector', strategy: 'facebook_search' };
+  const fbEnvelope = {
+    taskId: 'sched-fb', taskSource: 'operator', taskType: 'collect_search_results',
+    ...fbCap, payload: { query: 'Nikon F3' },
+  };
+  await store.createSchedule({ id: 'sched-gf-site', task: envelope('sched-gf-site', 'Pentax'), intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
+  await store.createSchedule({ id: 'sched-fb-site', task: fbEnvelope, intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
+  await store.materializeDue();
+
+  const dualHostA = {
+    sessionId: 'sess-a',
+    worker: { id: 'worker-a' },
+    hosts: [
+      { profileId: 'prof-a-gf', site: 'goofish', readiness: 'ready', capabilities: [capability], publicCapabilities: [], resolving: false },
+      { profileId: 'prof-a-fb', site: 'facebook', readiness: 'ready', capabilities: [fbCap], publicCapabilities: [], resolving: false },
+    ],
+  };
+  const claimedFb = await store.claim(dualHostA);
+  assert.equal(claimedFb.scheduleId, 'sched-fb-site', 'facebook runs even while goofish is in blackout on the same worker');
+  await store.cancel(claimedFb.task.taskId);
+  assert.equal(await store.claim(dualHostA), null, 'goofish scheduled run remains blocked by goofish blackout');
 });

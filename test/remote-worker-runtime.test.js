@@ -778,15 +778,19 @@ test('a blocked browser profile waits longer each time, and Resume retries at on
     localDbPath: path.join(root, 'worker.db'), workerId: 'worker', workerToken: 'test-token', hostUrl: 'http://127.0.0.1',
   });
   t.after(() => runtime.close());
-  runtime.goofishProfileId = 'profile-a';
-  runtime.goofish = { profileBusy: () => false };
-  const wait = () => getState(runtime.db, 'goofishReadiness').validUntil - Date.now();
+  let operatorReleasedAt = null;
+  const entry = runtime.addBrowserHost({
+    profileId: 'profile-a',
+    site: 'goofish',
+    host: { profileBusy: () => false, health: () => ({ operatorReleasedAt }) },
+  });
+  const wait = () => runtime.hostReadinessRecord('profile-a', 'goofish').validUntil - Date.now();
 
-  runtime.rememberBrowserReadiness('blocked');
-  assert.equal(runtime.browserReadiness(), 'blocked');
+  runtime.rememberHostReadiness('profile-a', 'goofish', 'blocked');
+  assert.equal(runtime.hostSiteReadiness(entry, 'goofish'), 'blocked');
   assert.ok(wait() > 55_000 && wait() <= 60_000, 'first block: one minute');
-  runtime.rememberBrowserReadiness('blocked');
-  runtime.rememberBrowserReadiness('blocked');
+  runtime.rememberHostReadiness('profile-a', 'goofish', 'blocked');
+  runtime.rememberHostReadiness('profile-a', 'goofish', 'blocked');
   assert.ok(wait() > 235_000 && wait() <= 240_000, 'third block in a row: four minutes');
 
   // Resume from the dashboard is the manual override
@@ -794,13 +798,19 @@ test('a blocked browser profile waits longer each time, and Resume retries at on
   runtime.api.pollCommands = async () => ({ commands: [{ commandId: 'resume-1', commandType: 'resume' }] });
   runtime.api.ackCommand = async () => ({});
   await runtime.pollCommands();
-  assert.equal(runtime.browserReadiness(), 'unknown', 'Resume makes the worker try again now');
-  runtime.rememberBrowserReadiness('blocked');
+  assert.equal(runtime.hostSiteReadiness(entry, 'goofish'), 'unknown', 'Resume makes the worker try again now');
+  runtime.rememberHostReadiness('profile-a', 'goofish', 'blocked');
   assert.ok(wait() > 475_000 && wait() <= 480_000, 'a block right after the manual retry keeps backing off');
 
-  runtime.rememberBrowserReadiness('ready');
-  runtime.rememberBrowserReadiness('blocked');
+  runtime.rememberHostReadiness('profile-a', 'goofish', 'ready');
+  runtime.rememberHostReadiness('profile-a', 'goofish', 'blocked');
   assert.ok(wait() <= 60_000, 'success starts the wait over');
+  const check = runtime.hostReadinessRecord('profile-a', 'goofish');
+  operatorReleasedAt = check.checkedAt - 1;
+  assert.equal(runtime.hostSiteReadiness(entry, 'goofish'), 'blocked', 'an old release cannot reset the current backoff');
+  operatorReleasedAt = check.checkedAt + 1;
+  assert.equal(runtime.hostSiteReadiness(entry, 'goofish'), 'unknown', 'a new manual handoff allows a retry');
+
 });
 
 test('Facebook feed and search tasks run in the Facebook browser, and idle claims wait on the host', async (t) => {
@@ -811,13 +821,18 @@ test('Facebook feed and search tasks run in the Facebook browser, and idle claim
   });
   t.after(() => runtime.close());
   const runs = [];
-  runtime.facebook = {
-    profileBusy: () => false,
-    run: async (args) => {
-      runs.push(args);
-      return { cycleSummary: { totalCollected: 0, collectionStats: { stopReason: 'max_items' } } };
+  runtime.addBrowserHost({
+    profileId: 'facebook-profile',
+    site: 'facebook',
+    host: {
+      profileBusy: () => false,
+      run: async ({ kind, args }) => {
+        assert.equal(kind, 'collect_search_results');
+        runs.push(args);
+        return { cycleSummary: { totalCollected: 0, collectionStats: { stopReason: 'max_items' } } };
+      },
     },
-  };
+  });
   const task = {
     taskType: 'collect_search_results', strategy: 'facebook_search',
     payload: { adapterArgs: ['--keyword-targets', '[{"keyword":"Pentax 67"}]', '--max-items', '20'] },
@@ -838,4 +853,172 @@ test('Facebook feed and search tasks run in the Facebook browser, and idle claim
   await runtime.api.taskLease('session', { workerId: 'worker', waitMs: 20_000 });
   await runtime.api.taskLease('session', { workerId: 'worker' });
   assert.deepEqual(timeouts, [[20_000, 30_000], [0, 10_000]]);
+});
+
+test('a Goofish host takes public Facebook searches, but not the Facebook feed', async (t) => {
+  const root = createTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = new RemoteWorkerRuntime({
+    localDbPath: path.join(root, 'worker.db'), workerId: 'worker', workerToken: 'test-token', hostUrl: 'http://127.0.0.1',
+  });
+  t.after(() => runtime.close());
+  const jobs = [];
+  const entry = runtime.addBrowserHost({
+    profileId: 'goofish-profile',
+    site: 'goofish',
+    host: {
+      profileBusy: () => false,
+      run: async (job) => {
+        jobs.push(job);
+        return { cycleSummary: { totalCollected: 0, collectionStats: { stopReason: 'max_items' } } };
+      },
+    },
+  });
+  const search = {
+    taskType: 'collect_search_results', strategy: 'facebook_search',
+    payload: { adapterArgs: ['--keyword-targets', '[{"keyword":"pentax 67 105"}]'] },
+  };
+  const output = await runtime.executeLeasedBrowserTask(search, 'lease-1');
+  assert.equal(output.profileId, 'goofish-profile');
+  assert.equal(jobs[0].site, 'facebook', 'the host is told to use the Facebook collector');
+  assert.equal(jobs[0].args[jobs[0].args.indexOf('--worker-id') + 1], 'leased-facebook:lease-1');
+  await assert.rejects(runtime.executeLeasedBrowserTask({ ...search, strategy: 'facebook_homepage' }, 'lease-2'),
+    /cannot run facebook_homepage/);
+
+  // signed out of Goofish, the host still claims while Facebook is not blocked on it
+  runtime.rememberHostReadiness('goofish-profile', 'goofish', 'blocked');
+  assert.equal(runtime.hasClaimableHost(), true);
+  assert.deepEqual(runtime.hostHealthReport()[0].siteReadiness, { goofish: 'blocked' });
+  runtime.rememberHostReadiness('goofish-profile', 'facebook', 'blocked');
+  assert.equal(runtime.hasClaimableHost(), false);
+  assert.equal(runtime.hostSiteReadiness(entry, 'facebook'), 'blocked');
+});
+
+test('one runtime can manage two browser hosts with independent per-profile readiness and heartbeat health', async (t) => {
+  const parsed = parseArgs([
+    '--host-url', 'http://127.0.0.1',
+    '--worker-token', 'test-token',
+    '--persistent-goofish-profile', '/tmp/gf-profile',
+    '--persistent-facebook-profile', '/tmp/fb-profile',
+  ]);
+  assert.equal(parsed.persistentGoofishProfile, '/tmp/gf-profile');
+  assert.equal(parsed.persistentFacebookProfile, '/tmp/fb-profile');
+
+  const root = createTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = new RemoteWorkerRuntime({
+    localDbPath: path.join(root, 'worker.db'),
+    workerId: 'dual-runtime',
+    workerToken: 'test-token',
+    hostUrl: 'http://127.0.0.1',
+    taskWaitMs: 0,
+    persistentGoofishProfile: path.join(root, 'gf-profile'),
+    persistentFacebookProfile: path.join(root, 'fb-profile'),
+  });
+  t.after(() => runtime.close());
+
+  const gfEntry = runtime.hostForSite('goofish');
+  const fbEntry = runtime.hostForSite('facebook');
+  assert.ok(gfEntry && fbEntry);
+  const gfId = gfEntry.profileId;
+  const fbId = fbEntry.profileId;
+  assert.notEqual(gfId, fbId);
+
+  const ranOn = [];
+  gfEntry.host = {
+    profileBusy: () => false,
+    health: () => ({ profileId: gfId, site: 'goofish', state: 'idle', jobs: 2 }),
+    run: async (job) => {
+      ranOn.push([gfId, job.kind]);
+      if (job.kind === 'collect_search_results') {
+        throw Object.assign(new Error('Goofish collect stopped: no_results_signed_out'), { collectorStopReason: 'no_results_signed_out' });
+      }
+      return {
+        title: 'Public FB item',
+        listingContent: { site: 'facebook', itemId: '111', availabilityStatus: 'available' },
+      };
+    },
+    close: async () => {},
+  };
+  fbEntry.host = {
+    profileBusy: () => false,
+    health: () => ({ profileId: fbId, site: 'facebook', state: 'idle', jobs: 5 }),
+    run: async (job) => {
+      ranOn.push([fbId, job.kind]);
+      return { cycleSummary: { totalCollected: 0, collectionStats: { stopReason: 'max_items' } } };
+    },
+    close: async () => {},
+  };
+
+  let registeredPayload = null;
+  const heartbeats = [];
+  const leaseCalls = [];
+  runtime.api.registerSession = async (body) => {
+    registeredPayload = body;
+    return { sessionId: 'session-dual' };
+  };
+  runtime.api.heartbeat = async (_sessionId, body) => {
+    heartbeats.push(body);
+    return { status: 'ok' };
+  };
+  runtime.api.pollCommands = async () => ({ commands: [] });
+  runtime.api.taskLease = async (_sessionId, body, taskId, action) => {
+    leaseCalls.push({ body, taskId, action });
+    if (!action) return { attempt: null, waited: false };
+    return { attempt: { status: action === 'finish' ? (body.error ? 'failed' : 'succeeded') : 'running', task: { taskId } } };
+  };
+
+  await runtime.registerSession();
+  assert.equal(registeredPayload.capabilities.publicFacebookResolve, undefined, 'publicFacebookResolve special case removed');
+  assert.deepEqual(registeredPayload.capabilities.hosts, [
+    { profileId: gfId, site: 'goofish', jobKinds: ['collect_search_results', 'resolve_backlog_listing'] },
+    { profileId: fbId, site: 'facebook', jobKinds: ['collect_search_results', 'resolve_backlog_listing'] },
+  ]);
+
+  // Run a Goofish search that hits sign-in: marks gfId:goofish blocked, leaves fbId unaffected.
+  await runtime.runLeasedBrowserTask({
+    leaseId: 'lease-gf',
+    browserProfileId: gfId,
+    task: {
+      taskId: 'task-gf', taskSource: 'operator', taskType: 'collect_search_results',
+      workerType: 'collector', strategy: 'goofish_search',
+      payload: { adapterArgs: ['--query', 'Pentax'] },
+    },
+  });
+  assert.equal(runtime.hostSiteReadiness(gfEntry, 'goofish'), 'blocked');
+  assert.equal(runtime.hostSiteReadiness(fbEntry, 'facebook'), 'unknown');
+
+  // A public Facebook resolve assigned to gfId succeeds without altering gfId's Goofish readiness.
+  await runtime.runLeasedBrowserTask({
+    leaseId: 'lease-public-fb',
+    browserProfileId: gfId,
+    task: {
+      taskId: 'task-public-fb', taskSource: 'operator', taskType: 'resolve_backlog_listing',
+      workerType: 'resolver', strategy: 'facebook_detail', entityId: '111',
+      payload: { listing: { listingId: '111', href: 'https://www.facebook.com/marketplace/item/111/' } },
+    },
+  });
+  assert.equal(runtime.hostSiteReadiness(gfEntry, 'goofish'), 'blocked');
+  assert.equal(runtime.hostSiteReadiness(gfEntry, 'facebook'), 'ready');
+
+  // Heartbeat carries both hosts' health independently.
+  await runtime.sendHeartbeat('idle');
+  const lastHb = heartbeats.at(-1);
+  assert.equal(lastHb.runtimeState, 'idle', 'not needs_sign_in while another host is still usable');
+  assert.equal(lastHb.hosts.length, 2);
+  assert.equal(lastHb.hosts.find((h) => h.profileId === gfId).readiness, 'blocked');
+  assert.equal(lastHb.hosts.find((h) => h.profileId === gfId).siteReadiness.facebook, 'ready');
+  assert.equal(lastHb.hosts.find((h) => h.profileId === fbId).readiness, 'unknown');
+  assert.equal(lastHb.hosts.find((h) => h.profileId === fbId).health.jobs, 5);
+
+  // When draining, runOnce reports draining via heartbeat and does NOT call taskLease twice.
+  runtime.drainRequested = true;
+  leaseCalls.length = 0;
+  await runtime.runOnce();
+  assert.equal(leaseCalls.filter((c) => !c.action).length, 1, 'only the single claim poll, no extra claim to report draining');
+  assert.equal(heartbeats.at(-1).runtimeState, 'draining');
+  assert.deepEqual(ranOn, [
+    [gfId, 'collect_search_results'],
+    [gfId, 'resolve_backlog_listing'],
+  ]);
 });

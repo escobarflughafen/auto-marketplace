@@ -40,7 +40,8 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
   assert.equal(schedule.status, 201);
   const listingId = 'goofish:123456789';
   let runs = 0;
-  const execute = async (args) => {
+  const execute = async ({ kind, args }) => {
+    assert.equal(kind, 'collect_search_results');
     runs += 1;
     assert.equal(args[args.indexOf('--query') + 1], 'Pentax 67');
     const { db } = openMarketplaceHomepageDatabase(args[args.indexOf('--db-path') + 1]);
@@ -57,7 +58,7 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
     }
     return { cycleSummary: { totalCollected: 1, collectionStats: { stopReason: 'max_pages' } } };
   };
-  worker.goofish = { run: execute };
+  worker.hostForSite('goofish').host = { run: execute };
   const send = worker.api.taskLease.bind(worker.api);
   worker.api.taskLease = async (...args) => {
     const reply = await send(...args);
@@ -68,7 +69,7 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
   await assert.rejects(worker.runOnce(), /Response lost/);
   worker.close();
   startWorker();
-  worker.goofish = { run: execute };
+  worker.hostForSite('goofish').host = { run: execute };
   const idle = await worker.runOnce();
   assert.equal(idle.taskResult, null);
   assert.equal(runs, 1);
@@ -112,7 +113,8 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
     }).then((reply) => reply.json());
   }
   assert.equal((await claimBackup()).attempt, null);
-  worker.goofish.resolve = async (listing) => {
+  worker.hostForSite('goofish').host.run = async ({ kind, listing }) => {
+    assert.equal(kind, 'resolve_backlog_listing');
     assert.equal(listing.href, 'https://www.goofish.com/item?id=123456789');
     return {
       title: 'Pentax 67 with lens',
@@ -163,6 +165,56 @@ test('persistent Goofish runtime claims, syncs and publishes scheduled results o
       .get(queued.task.task.taskId, listingId).event_type, 'detail_capture_succeeded');
     assert.equal(db.prepare('SELECT count(*) AS count FROM listing_events WHERE listing_id = ? AND workflow_run_id = ?')
       .get(listingId, view.tasks[0].task.taskId).count, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('a Goofish worker that hits a sign-in page still runs the public Facebook resolve it is handed', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leased-goofish-public-fb-'));
+  const dbPath = path.join(dir, 'marketplace.db');
+  const server = createServer({ dbPath, adminToken: 'admin', workerToken: 'worker' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const worker = new RemoteWorkerRuntime({
+    hostUrl: base, workerToken: 'worker', workerId: 'goofish-worker',
+    workerType: 'worker_endpoint', strategy: 'endpoint',
+    localDbPath: path.join(dir, 'worker.db'),
+    persistentGoofishProfile: path.join(dir, 'goofish-profile'),   // not a real, possibly open, profile
+  });
+  t.after(async () => {
+    worker.close();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(path.join('artifacts', 'marketplace-homepage', 'task-screenshots', '2149531935914104'), { recursive: true, force: true });
+  });
+  const post = (route, body) => fetch(base + route, {
+    method: 'POST', headers: { authorization: 'Bearer admin', 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }).then((reply) => reply.json());
+
+  await post('/api/task-schedules', { id: 'explore', args: ['--query', 'Pentax 67'], intervalSeconds: 600 });
+  const href = 'https://www.facebook.com/marketplace/item/2149531935914104/';
+  await post('/api/listings/manual', { url: href, title: 'Contax 645 body' });
+  // The resolve is queued while the search runs, so only the readiness report after the
+  // search's sign-in stop can hand it over (the case that used to strand its lease).
+  let queued;
+  worker.hostForSite('goofish').host.run = async ({ kind, listing }) => {
+    if (kind === 'collect_search_results') {
+      queued = await post('/api/listings/resolve', { listingId: '2149531935914104', mode: 'listing' });
+      throw Object.assign(new Error('Goofish collect stopped: no_results_signed_out'), { collectorStopReason: 'no_results_signed_out' });
+    }
+    assert.equal(kind, 'resolve_backlog_listing');
+    assert.equal(listing.href, href);
+    return { title: 'Contax 645 body', listingContent: { site: 'facebook', itemId: '2149531935914104', availabilityStatus: 'available', price: 'CA$ 1,900' } };
+  };
+  const round = await worker.runOnce();
+  assert.equal(round.taskResult.status, 'succeeded');
+  assert.equal(round.taskResult.task.taskId, queued.task.task.taskId);
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    assert.equal(db.prepare('SELECT detail_status FROM homepage_listings WHERE listing_id = ?').get('2149531935914104').detail_status, 'done');
+    assert.equal(db.prepare("SELECT count(*) AS n FROM marketplace_tasks WHERE status IN ('leased', 'running')").get().n, 0, 'no lease left behind');
   } finally {
     db.close();
   }

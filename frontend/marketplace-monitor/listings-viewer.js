@@ -476,6 +476,25 @@ function querySourceFromText(query) {
   return QUERY_SOURCES.has(firstWord) ? firstWord : 'listings';
 }
 
+function queryWithTitleKeyword(query, keyword, { append = false } = {}) {
+  const clause = `where title contains ${quoteQueryValue(keyword)}`;
+  const text = append ? String(query || '').trim() : '';
+  if (!text) return `listings | ${clause}`;
+  const parts = text.split('|').map((part) => part.trim()).filter(Boolean);
+  if (parts.length === 1 && !/^(listings|where|sort|order|take|limit|skip|offset|summarize|count)\b/i.test(parts[0])) {
+    return `listings | where text contains ${quoteQueryValue(parts[0])} and title contains ${quoteQueryValue(keyword)}`;
+  }
+  const insertBefore = parts.findIndex((part) => /^(sort|order|take|limit|skip|offset|summarize|count)\b/i.test(part));
+  if (insertBefore >= 0) {
+    return [
+      ...parts.slice(0, insertBefore),
+      clause,
+      ...parts.slice(insertBefore),
+    ].join(' | ');
+  }
+  return [...parts, clause].join(' | ');
+}
+
 function queryWithPriceRange(query, min, max, currency) {
   const currencyFilter = currency ? `currency == ${quoteQueryValue(currency)} and ` : '';
   const rangeClause = `where ${currencyFilter}price >= ${formatQueryNumber(min)} and price <= ${formatQueryNumber(max)}`;
@@ -1571,18 +1590,52 @@ export function createListingsViewer(config = {}) {
       snapshotUrl ? `<a class="button-link" href="${escapeHtml(snapshotUrl)}" target="_blank" rel="noreferrer">Snapshot</a>` : '',
       screenshotUrl ? `<a class="button-link" href="${escapeHtml(screenshotUrl)}" target="_blank" rel="noreferrer">Screenshot</a>` : '',
     ].filter(Boolean).join('');
+    applyPaneResolveStatus(row.listing_id);
+  }
+
+  // What the pane's Resolve button shows while its task runs: the click gets an answer
+  // right where it was made, not only in the table's controls above.
+  const paneResolveStatus = new Map();   // listingId -> { text, tone, busy }
+
+  function showPaneResolve(listingId, text, tone = 'processing', busy = true) {
+    if (!listingId) return;
+    paneResolveStatus.set(listingId, { text, tone, busy });
+    applyPaneResolveStatus(listingId);
+  }
+
+  function applyPaneResolveStatus(listingId) {
+    if (!listingId || state.selectedSnapshotListingId !== listingId) return;
+    const status = paneResolveStatus.get(listingId);
+    const button = els.snapshotLinks.querySelector('.snapshot-resolve-button');
+    let line = els.snapshotLinks.querySelector('.snapshot-resolve-status');
+    if (!status) { line?.remove(); return; }
+    if (button) {
+      button.disabled = status.busy;
+      button.classList.toggle('is-busy', status.busy);
+      if (status.busy) button.textContent = 'Resolving…';
+    }
+    if (!line) {
+      line = document.createElement('span');
+      line.className = 'snapshot-resolve-status';
+      line.setAttribute('role', 'status');
+      els.snapshotLinks.append(line);
+    }
+    line.dataset.tone = status.tone;
+    line.textContent = status.text;
   }
 
   // The listing's own photos, fetched only for the open pane so the table stays light.
+  let photoRender = 0;   // the pane re-renders (after a resolve, say): only the latest draws
   async function loadListingPhotos(listingId, hasScreenshot) {
     if (!listingId) return;
+    const render = ++photoRender;
     let items = [];
     try {
       items = (await fetchJson(`/api/listings/media?listingId=${encodeURIComponent(listingId)}`)).items || [];
     } catch (_) {
       return;
     }
-    if (state.selectedSnapshotListingId !== listingId || !items.length) return;
+    if (render !== photoRender || state.selectedSnapshotListingId !== listingId || !items.length) return;
     const photoUrl = (item) => (/^https:\/\//i.test(item.url) ? item.url : apiUrl(item.url));
     const image = (item, className) => `<a href="${escapeHtml(photoUrl(item))}" target="_blank" rel="noreferrer">`
       + `<img class="${className}" src="${escapeHtml(photoUrl(item))}" alt="${escapeHtml(item.alt || 'Listing photo')}" loading="lazy" referrerpolicy="no-referrer"></a>`;
@@ -1847,6 +1900,7 @@ export function createListingsViewer(config = {}) {
       });
       if (result.task) {
         renderResolveControls('Listing detail queued for the next available worker.');
+        showPaneResolve(payload.listingId, 'Queued: waiting for a worker…');
         watchResolveTask(result.task.task?.taskId, payload.listingId);
         return result;
       }
@@ -1857,6 +1911,7 @@ export function createListingsViewer(config = {}) {
       return result;
     } catch (error) {
       renderResolveControls(`Detail worker start issue: ${error.message}`);
+      showPaneResolve(payload.listingId, `Could not queue: ${error.message}`, 'error', false);
       throw error;
     } finally {
       state.resolving = false;
@@ -2011,6 +2066,25 @@ export function createListingsViewer(config = {}) {
     return `${what}: a worker is opening it - the Live tab shows the page.`;
   }
 
+  function paneResolveText(task, elapsedMs) {
+    const ref = task.ref ? `${task.ref} ` : '';
+    if (task.status === 'succeeded') return `${ref}Resolved.`;
+    if (task.status === 'failed') return `${ref}Failed${task.lastError ? `: ${task.lastError}` : '.'}`;
+    if (task.status === 'cancelled') return `${ref}Cancelled.`;
+    if (task.status === 'queued') {
+      const retry = task.attempt > 0 ? ` (try ${task.attempt + 1} of ${task.maxAttempts}${task.lastError ? `; last: ${task.lastError}` : ''})` : '';
+      const slow = elapsedMs > 15_000 && !task.attempt ? ' No worker has taken it yet; check the Workers tab.' : '';
+      return `${ref}Waiting for a worker…${retry}${slow}`;
+    }
+    return `${ref}A worker is opening the listing…`;
+  }
+
+  function paneResolveTone(task) {
+    if (task.status === 'succeeded') return 'done';
+    if (task.status === 'failed' || task.status === 'cancelled') return 'error';
+    return 'processing';
+  }
+
   function watchResolveTask(taskId, listingId) {
     if (!taskId || resolveTaskTimers.has(taskId)) return;
     if (listingId) window.marketplaceFollowListingInLive?.(listingId);
@@ -2032,9 +2106,13 @@ export function createListingsViewer(config = {}) {
         lastStatus = task.status;
         renderResolveControls(resolveTaskMessage(task, listingId));
       }
+      if (task) showPaneResolve(listingId, paneResolveText(task, Date.now() - startedAt), paneResolveTone(task), !RESOLVE_TASK_DONE.includes(task.status));
       if (task && RESOLVE_TASK_DONE.includes(task.status)) {
         resolveTaskTimers.delete(taskId);
         await state.table?.replaceData?.();
+        // show the fresh detail (screenshot, photos, price) in the open pane
+        const fresh = state.rows.find((item) => item.listing_id === listingId);
+        if (fresh && state.selectedSnapshotListingId === listingId) renderSnapshotPanel(fresh);
         return;
       }
       if (Date.now() - startedAt > 60 * 60_000) {   // still queued after an hour: stop asking
@@ -2584,6 +2662,89 @@ export function createListingsViewer(config = {}) {
         alert(error.message || 'Visible backlog rows could not be added.');
       });
     });
+    // Floating helper when selecting text inside an item detail view to create a title filter.
+    const selectionHelper = document.createElement('div');
+    selectionHelper.id = 'selectionFilterHelper';
+    selectionHelper.className = 'selection-filter-helper';
+    selectionHelper.setAttribute('role', 'toolbar');
+    selectionHelper.setAttribute('aria-label', 'Filter by selected text');
+    selectionHelper.hidden = true;
+    const filterTitleBtn = document.createElement('button');
+    filterTitleBtn.type = 'button';
+    filterTitleBtn.dataset.selectionAction = 'replace';
+    const appendFilterBtn = document.createElement('button');
+    appendFilterBtn.type = 'button';
+    appendFilterBtn.className = 'secondary';
+    appendFilterBtn.dataset.selectionAction = 'append';
+    appendFilterBtn.textContent = '+ Add to filter';
+    selectionHelper.append(filterTitleBtn, appendFilterBtn);
+    document.body.append(selectionHelper);
+
+    let selectedKeyword = '';
+    let selectionTimer = null;
+    const hideSelectionHelper = () => {
+      selectedKeyword = '';
+      selectionHelper.hidden = true;
+    };
+    const selectionDetailContainer = (node) => {
+      const el = node?.nodeType === 1 ? node : node?.parentElement;
+      if (!el || el.closest('input, textarea, select, button, #selectionFilterHelper')) return null;
+      return el.closest('#snapshotPanel, #recommendationDetailDialog');
+    };
+    const updateSelectionHelper = () => {
+      const sel = window.getSelection?.();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) { hideSelectionHelper(); return; }
+      const raw = sel.toString().replace(/\s+/g, ' ').trim();
+      if (!raw || raw.length > 120) { hideSelectionHelper(); return; }
+      const range = sel.getRangeAt(0);
+      const container = selectionDetailContainer(range.commonAncestorContainer);
+      if (!container || container.hidden) { hideSelectionHelper(); return; }
+      const rect = range.getBoundingClientRect();
+      if (!rect || (rect.width === 0 && rect.height === 0)) { hideSelectionHelper(); return; }
+      selectedKeyword = raw;
+      const preview = raw.length > 28 ? `${raw.slice(0, 27)}…` : raw;
+      filterTitleBtn.textContent = `Filter title: "${preview}"`;
+      filterTitleBtn.title = `Filter listings where title contains "${raw}"`;
+      appendFilterBtn.hidden = !String(state.q || '').trim();
+      const mountHost = container.tagName === 'DIALOG' ? container : document.body;
+      if (selectionHelper.parentElement !== mountHost) mountHost.append(selectionHelper);
+      selectionHelper.hidden = false;
+      const helperRect = selectionHelper.getBoundingClientRect();
+      const top = rect.top - helperRect.height - 8 >= 8
+        ? rect.top - helperRect.height - 8
+        : Math.min(window.innerHeight - helperRect.height - 8, rect.bottom + 8);
+      const left = Math.max(8, Math.min(window.innerWidth - helperRect.width - 8, rect.left + (rect.width - helperRect.width) / 2));
+      selectionHelper.style.top = `${Math.round(top)}px`;
+      selectionHelper.style.left = `${Math.round(left)}px`;
+    };
+    const scheduleSelectionHelper = () => {
+      clearTimeout(selectionTimer);
+      selectionTimer = setTimeout(updateSelectionHelper, 40);
+    };
+    document.addEventListener('selectionchange', scheduleSelectionHelper);
+    document.addEventListener('mouseup', scheduleSelectionHelper);
+    document.addEventListener('keyup', (event) => {
+      if (event.key === 'Escape') hideSelectionHelper();
+      else scheduleSelectionHelper();
+    });
+    window.addEventListener('scroll', hideSelectionHelper, true);
+    selectionHelper.addEventListener('pointerdown', (event) => event.preventDefault());
+    selectionHelper.addEventListener('click', async (event) => {
+      const btn = event.target.closest('button[data-selection-action]');
+      if (!btn || !selectedKeyword) return;
+      const keyword = selectedKeyword;
+      const append = btn.dataset.selectionAction === 'append';
+      hideSelectionHelper();
+      window.getSelection?.()?.removeAllRanges?.();
+      const recDialog = document.getElementById('recommendationDetailDialog');
+      if (recDialog?.open) recDialog.close();
+      const nextQuery = queryWithTitleKeyword(state.q, keyword, { append });
+      if (window.location.hash && !window.location.hash.startsWith('#/listings')) {
+        window.location.hash = '#/listings';
+      }
+      await applyQuery(nextQuery);
+    });
+
     document.getElementById('closeSnapshotButton').addEventListener('click', () => {
       state.selectedSnapshotListingId = '';
       renderSnapshotPanel(null);
@@ -2600,6 +2761,7 @@ export function createListingsViewer(config = {}) {
       const row = state.rows.find((item) => item.listing_id === button.dataset.listingId)
         || state.backlogRows.find((item) => item.listing_id === button.dataset.listingId)
         || state.resolveQueueItems.find((item) => item.listing_id === button.dataset.listingId);
+      showPaneResolve(button.dataset.listingId, 'Sending to a worker…');
       resolveListing(row || { listing_id: button.dataset.listingId, detail_status: 'done' });
     });
     document.addEventListener('keydown', (event) => {

@@ -596,6 +596,17 @@ function createRemoteWorkerPostgresStore(options = {}) {
       source,
       sourceKeyword,
     });
+    const existingRes = await client.query(
+      'SELECT card_title, card_text FROM homepage_listings WHERE listing_id = $1',
+      [listingId],
+    );
+    const existingRow = existingRes.rows?.[0] || null;
+    const outcome = !existingRow
+      ? 'new'
+      : ((cardTitle && cardTitle !== String(existingRow.card_title || ''))
+        || (cardText && cardText !== String(existingRow.card_text || '')))
+        ? 'existing_updated'
+        : 'existing_same';
     await client.query(`
       INSERT INTO homepage_listings (
         listing_id,
@@ -652,7 +663,7 @@ function createRemoteWorkerPostgresStore(options = {}) {
       rank,
       cardPrice,
     ]);
-    return listingId;
+    return { listingId, outcome };
   }
 
   async function upsertObservedListingMedia(listingId, items = [], source, seenAt, client = pool) {
@@ -758,7 +769,8 @@ function createRemoteWorkerPostgresStore(options = {}) {
     const source = String(payload.source || '').trim() || (eventStrategy === 'explorer' ? 'search' : 'homepage');
     const sourceKeyword = String(payload.sourceKeyword || payload.source_keyword || '').trim();
     const seenAt = remoteEvent.eventAt || nowIso();
-    const listingId = await upsertObservedHomepageListing(remoteEvent, payload, source, sourceKeyword, seenAt, client);
+    const upserted = await upsertObservedHomepageListing(remoteEvent, payload, source, sourceKeyword, seenAt, client);
+    const listingId = typeof upserted === 'string' ? upserted : upserted?.listingId || '';
     await upsertObservedListingMedia(
       listingId,
       Array.isArray(payload.photos) ? payload.photos : Array.isArray(payload.media) ? payload.media : [],
@@ -773,6 +785,7 @@ function createRemoteWorkerPostgresStore(options = {}) {
       }
       await upsertSearchTitleBagKeyword(sourceKeyword, sourceKeyword, seenAt, client);
     }
+    return typeof upserted === 'object' ? upserted : { listingId, outcome: '' };
   }
 
   async function reduceBacklogListingMetadataEvent(session, remoteEvent, payload, client = pool) {
@@ -821,10 +834,10 @@ function createRemoteWorkerPostgresStore(options = {}) {
       return;
     }
     if (remoteEvent.eventScope === 'listing') {
-      await reduceCollectorListingObservedEvent(session, remoteEvent, payload, client);
+      const reduced = await reduceCollectorListingObservedEvent(session, remoteEvent, payload, client);
       await appendListingEvent(session, remoteEvent, payload, client);
       await reduceBacklogListingMetadataEvent(session, remoteEvent, payload, client);
-      return;
+      return reduced;
     }
     const error = new Error(`Unsupported remote event scope: ${remoteEvent.eventScope}`);
     error.code = 'unsupported_remote_event_scope';

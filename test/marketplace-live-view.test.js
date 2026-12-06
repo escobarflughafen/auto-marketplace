@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
+const { EventEmitter } = require('node:events');
+const { attachOfferedBrowser, offeredBrowser } = require('../scripts/marketplace-browser-handoff');
 
 const { createLiveViewApi, inputCommands, liveViewChromiumArgs, liveViewEnabled } = require('../scripts/marketplace-live-view');
 const { buildChromiumLaunchOptions } = require('../scripts/marketplace-utils');
@@ -55,13 +57,13 @@ function fakeDevTools() {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
-function call(api, method, url, access) {
+function call(api, method, url, access, body) {
   const out = {};
   const helpers = {
     writeJson: (response, status, body) => { out.status = status; out.body = body; },
     writeAuthError: (response, a) => { out.status = a.role ? 403 : 401; },
   };
-  const request = { method, headers: {}, socket: { setNoDelay() {} }, [Symbol.asyncIterator]: async function* () {} };
+  const request = { method, headers: {}, socket: { setNoDelay() {} }, [Symbol.asyncIterator]: async function* () { if (body) yield Buffer.from(JSON.stringify(body)); } };
   return api.handle(request, {}, new URL(url, 'http://x'), access, helpers).then((handled) => ({ handled, ...out }));
 }
 
@@ -260,4 +262,66 @@ test('a browser that misses one probe stays listed for a moment, then goes', asy
     assert.deepEqual(await api.listBrowsers(), [], 'still not answering after the grace period: gone');
   } finally { Date.now = realNow; }
   api.close();
+});
+
+test('opening a browser on a profile locked by another machine says so before starting Chrome', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-view-lock-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profiles', 'facebook-marketplace');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.symlinkSync('gone-container-288', path.join(profile, 'SingletonLock'));   // Chrome's lock format: host-pid
+
+  const api = createLiveViewApi({ rootDir: root, log: () => {} }, { MARKETPLACE_LIVE_VIEW: '1' });
+  const opened = await call(api, 'POST', '/api/live-browsers/open', { role: 'admin', canWrite: true });
+  assert.equal(opened.status, 409);
+  assert.match(opened.body.error, /locked by Chrome on another machine or container \(gone-container, pid 288\)/);
+  assert.match(opened.body.error, /delete .*SingletonLock/);
+  assert.equal(fs.existsSync(path.join(root, 'artifacts', 'live-view', 'operator-facebook-marketplace.log')), false, 'Chrome was not started');
+});
+
+test('operator release offers the same browser, and taking control waits for the attached worker', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-handoff-'));
+  const profileDir = path.join(root, 'profiles', 'goofish');
+  const pauseDir = path.join(root, 'pause');
+  const devtools = await fakeDevTools();
+  let api;
+  t.after(() => {
+    api?.close();
+    devtools.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  api = createLiveViewApi({
+    rootDir: root, pauseDir, log: () => {},
+    spawnOperator: () => {
+      fs.mkdirSync(profileDir, { recursive: true });
+      fs.symlinkSync(os.hostname() + '-' + process.pid, path.join(profileDir, 'SingletonLock'));
+      fs.writeFileSync(path.join(profileDir, 'DevToolsActivePort'), devtools.address().port + '\n/devtools/browser/abcdef\n');
+      return Object.assign(new EventEmitter(), { pid: process.pid, exitCode: null, kill() { this.exitCode = 0; this.emit('exit', 0); } });
+    },
+  }, { MARKETPLACE_LIVE_VIEW: '1' });
+  const admin = { role: 'admin', canWrite: true };
+  const action = (action, body) => call(api, 'POST', '/api/live-browsers/goofish/' + action + '?target=T1', admin, body);
+  const control = (actionName) => action('control', { action: actionName, holder: 'operator' });
+
+  await api.openOperatorBrowser('goofish', 'https://www.goofish.com/', 600);
+  assert.equal(offeredBrowser(pauseDir, profileDir), null);
+  assert.equal((await control('take')).status, 200);
+  assert.equal((await control('release')).status, 200);
+  assert.equal((await api.listBrowsers())[0].operator.availableToWorkers, true);
+  const browser = await attachOfferedBrowser(pauseDir, profileDir, {
+    installPause: () => {},
+    connect: async () => ({ contexts: () => [{}], close: async () => {} }),
+  });
+  try {
+    const taken = await control('take');
+    assert.equal(taken.body.control.workerPaused, true);
+    assert.equal(offeredBrowser(pauseDir, profileDir), null);
+    assert.equal(fs.existsSync(path.join(pauseDir, 'pause-' + process.pid + '.json')), true);
+    assert.equal((await action('input', { type: 'click', holder: 'operator', x: 0.5, y: 0.5 })).status, 409);
+    assert.equal((await control('release')).status, 200);
+    assert.equal(fs.existsSync(path.join(pauseDir, 'pause-' + process.pid + '.json')), false);
+    assert.equal((await api.listBrowsers())[0].operator.availableToWorkers, true);
+  } finally {
+    await browser.close();
+  }
 });

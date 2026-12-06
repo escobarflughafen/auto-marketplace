@@ -1,6 +1,6 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=listing-photos-1-20261204';
-import { createListingsViewer } from './listings-viewer.js?v=listing-photos-1-20261204';
+import { bindTaskQueue } from './task-queue.js?v=worker-time-rules-20261205';
+import { createListingsViewer } from './listings-viewer.js?v=selection-filter-20261205';
 import {
   listingDisplayTitle,
   listingHasFetchedDetail,
@@ -37,6 +37,7 @@ const ROUTES = {
   '/tasks': { panel: 'opsPanel' },
   '/workers': { panel: 'workersPanel' },
   '/settings': { panel: 'settingsPanel' },
+  '/browsers': { panel: 'livePanel' },
   '/live': { panel: 'livePanel' },
 };
 
@@ -264,7 +265,7 @@ function syncLivePanel(visible) {
   if (!frame) return;
   if (visible && !frame.getAttribute('src')) {
     const token = apiToken();
-    frame.src = `/app/live.html?embedded=1${token ? `&token=${encodeURIComponent(token)}` : ''}`;
+    frame.src = `/app/live.html?embedded=1&v=bookmarks-feeds-only-20261205${token ? `&token=${encodeURIComponent(token)}` : ''}`;
     return; // a fresh frame starts visible
   }
   postToLiveFrame({ type: 'marketplace-live-visibility', visible });
@@ -3742,12 +3743,36 @@ function renderSummary() {
     kind: card.error ? 'error' : 'saved',
   }));
   const cards = [...builtInCards, ...savedCards];
+  const toggleLabel = store.savedQueryOverviewMode === 'all' ? 'Only pinned' : 'Show all';
+  const cardKey = (card) => (card.id ? `saved:${card.id}` : `builtin:${card.kind || card.label}`);
+  const summaryKeySig = JSON.stringify([...cards.map(cardKey), toggleLabel]);
+  if (els.summary.dataset.summarySig === summaryKeySig) {
+    // Update only the text values in place so background refreshes never disturb hover or focus.
+    cards.forEach((card) => {
+      const node = els.summary.querySelector(`[data-summary-key="${CSS.escape(cardKey(card))}"]`);
+      if (!node) return;
+      const displayValue = formatSummaryValue(card.value);
+      const valueTitle = typeof card.value === 'number' ? formatSummaryValue(card.value, { compact: false }) : String(card.value);
+      const valEl = node.querySelector('.value');
+      if (valEl) {
+        if (valEl.textContent !== displayValue) valEl.textContent = displayValue;
+        if (valEl.title !== valueTitle) valEl.title = valueTitle;
+      }
+      const pinEl = node.querySelector('.summary-card-pin');
+      if (pinEl) {
+        const pinText = card.showInOverview ? 'Pinned' : 'Pin';
+        if (pinEl.textContent !== pinText) pinEl.textContent = pinText;
+      }
+    });
+    return;
+  }
   const cardHtml = cards.map((card) => {
+    const keyAttr = ` data-summary-key="${html(cardKey(card))}"`;
     const displayValue = formatSummaryValue(card.value);
     const valueTitle = typeof card.value === 'number' ? formatSummaryValue(card.value, { compact: false }) : card.value;
     const kindClass = `summary-kind-${html(card.kind || 'default')}`;
     if (card.id) {
-      return `<div class="card summary-card summary-saved-query-card ${kindClass}">`
+      return `<div class="card summary-card summary-saved-query-card ${kindClass}"${keyAttr}>`
         + '<button type="button" class="summary-card-main" data-summary-action="navigate"'
           + ` data-query="${html(card.query)}"`
           + (card.error ? ` title="${html(card.error)}"` : '')
@@ -3763,7 +3788,7 @@ function renderSummary() {
         + '</button>'
       + '</div>';
     }
-    return `<button type="button" class="card summary-card ${kindClass}" data-summary-action="navigate"`
+    return `<button type="button" class="card summary-card ${kindClass}"${keyAttr} data-summary-action="navigate"`
       + (card.route ? ` data-route="${html(card.route)}"` : ` data-query="${html(card.query)}"`)
       + (card.error ? ` title="${html(card.error)}"` : '')
       + ` aria-label="${html(`${card.label}: ${card.value}${card.error ? `, ${card.error}` : ''}`)}">`
@@ -3773,7 +3798,7 @@ function renderSummary() {
       + '</span>'
     + '</button>';
   }).join('');
-  const toggleLabel = store.savedQueryOverviewMode === 'all' ? 'Only pinned' : 'Show all';
+  els.summary.dataset.summarySig = summaryKeySig;
   els.summary.innerHTML = cardHtml
     + '<button type="button" class="card summary-card summary-add-card summary-kind-action" data-summary-action="toggle-saved-query-mode"'
       + ` aria-label="${html(toggleLabel)} saved views">`
@@ -5006,12 +5031,87 @@ function remoteWorkerRenderSignature(workers = store.remoteWorkers) {
     queuedCommandCount: worker.queuedCommandCount,
     eventCount: worker.eventCount,
     latestEventType: worker.latestEventType,
+    latestEventAt: worker.latestEventAt,
+    registeredAt: worker.registeredAt,
+    endedAt: worker.endedAt,
     lastSeenAt: worker.lastSeenAt,
     leasedGoofish: worker.capabilities?.leasedGoofish === true,
     leasedFacebookResolve: worker.capabilities?.leasedFacebookResolve === true,
     resumeControl: worker.capabilities?.resumeControl === true,
+    hosts: (worker.hosts || []).map((host) => ({
+      profileId: host.profileId,
+      site: host.site,
+      readiness: host.readiness,
+      state: host.health?.state || '',
+      jobs: host.health?.jobs ?? 0,
+    })),
+    currentTask: worker.currentTask
+      ? [worker.currentTask.taskId, worker.currentTask.status, worker.currentTask.startedAt]
+      : null,
     selected: worker.sessionId === store.selectedRemoteWorkerSessionId,
   })));
+}
+
+function remoteWorkerTasksLabel(worker) {
+  const hosts = Array.isArray(worker.capabilities?.hosts) && worker.capabilities.hosts.length
+    ? worker.capabilities.hosts
+    : null;
+  if (hosts) {
+    const labels = [...new Set(hosts.map((host) => (
+      host.site === 'goofish' ? 'Goofish' : host.site === 'facebook' ? 'Facebook' : host.site
+    )).filter(Boolean))];
+    return labels.length ? `${labels.join(' + ')} tasks` : '—';
+  }
+  if (worker.capabilities?.leasedGoofish === true) return 'Goofish Explore / Resolve';
+  if (worker.capabilities?.leasedFacebookResolve === true) return 'Facebook Resolve';
+  return '—';
+}
+
+function remoteWorkerHostSummary(hosts = []) {
+  return hosts.map((host) => {
+    const parts = [host.site, host.readiness];
+    if (host.health?.state) parts.push(host.health.state);
+    if (Number.isFinite(host.health?.jobs)) parts.push(`${host.health.jobs} jobs`);
+    return `${host.profileId || host.site} (${parts.join(' · ')})`;
+  }).join('; ');
+}
+
+function remoteWorkerCurrentTaskLabel(task) {
+  if (!task) return '—';
+  const ref = task.ref ? `${task.ref} · ` : '';
+  const label = task.label || task.strategy || task.taskId;
+  return `${ref}${label} (${task.status})`;
+}
+
+function formatSinglePolicy(policy) {
+  if (!policy) return '';
+  const parts = [];
+  if (policy.cooldownMaxSeconds > 0) {
+    const range = policy.cooldownMinSeconds === policy.cooldownMaxSeconds
+      ? `${policy.cooldownMaxSeconds}s`
+      : `${policy.cooldownMinSeconds}–${policy.cooldownMaxSeconds}s`;
+    parts.push(`cooldown ${range}${policy.activeCooldown && policy.cooldownUntil ? ` (until ${formatDate(policy.cooldownUntil)})` : ''}`);
+  }
+  const rule = policy.timeRule;
+  if (rule?.windows?.length) {
+    const label = rule.mode === 'working' ? 'working' : 'blackout';
+    const windowsText = rule.windows.map((w) => `${w.start}–${w.end}`).join(', ');
+    const state = policy.activeTimeBlock ? (rule.mode === 'working' ? ' (outside hours)' : ' (active)') : '';
+    parts.push(`${label} ${windowsText}${state}`);
+  }
+  return parts.join(' · ');
+}
+
+function remoteWorkerPolicySummary(worker) {
+  const map = worker?.policies || (worker?.policy ? { all: worker.policy } : null);
+  if (!map) return '—';
+  const labels = { all: 'All', goofish: 'Goofish', facebook: 'Facebook' };
+  const entries = [];
+  for (const scope of ['all', 'goofish', 'facebook']) {
+    const text = formatSinglePolicy(map[scope]);
+    if (text) entries.push(scope === 'all' ? text : `${labels[scope]}: ${text}`);
+  }
+  return entries.length ? entries.join(' | ') : '—';
 }
 
 function remoteWorkerRows(workers = store.remoteWorkers) {
@@ -5021,8 +5121,9 @@ function remoteWorkerRows(workers = store.remoteWorkers) {
     label: remoteWorkerDisplayLabel(worker),
     workerType: worker.workerType || '',
     strategy: worker.strategy || '',
-    tasks: worker.capabilities?.leasedGoofish === true ? 'Goofish Explore / Resolve'
-      : worker.capabilities?.leasedFacebookResolve === true ? 'Facebook Resolve' : '—',
+    tasks: remoteWorkerTasksLabel(worker),
+    currentTask: remoteWorkerCurrentTaskLabel(worker.currentTask),
+    pacing: remoteWorkerPolicySummary(worker),
     state: remoteWorkerStateLabel(worker),
     runtimeState: worker.runtimeState || '',
     livenessState: worker.livenessState || '',
@@ -5032,13 +5133,30 @@ function remoteWorkerRows(workers = store.remoteWorkers) {
     queuedCommands: worker.queuedCommandCount || 0,
     lastAcked: `${worker.lastAckedSequence || 0}/${worker.lastLocalSequence || 0}`,
     latestEvent: worker.latestEventType || '',
-    lastSeen: remoteWorkerLastSeen(worker),
+    latestEventAt: worker.latestEventAt || '',
+    lastSeen: worker.lastSeenAt || '',
+    registeredAt: worker.registeredAt || '',
     selected: worker.sessionId === store.selectedRemoteWorkerSessionId,
   }));
 }
 
 function selectedRemoteWorker() {
   return (store.remoteWorkers || []).find((worker) => worker.sessionId === store.selectedRemoteWorkerSessionId) || null;
+}
+
+function replaceTabulatorDataPreservingScroll(table, tableEl, rows, sigKey) {
+  const nextSig = JSON.stringify(rows);
+  if (store[sigKey] === nextSig) return;
+  store[sigKey] = nextSig;
+  const holder = tableEl?.querySelector?.('.tabulator-tableholder');
+  const scrollTop = holder?.scrollTop || 0;
+  const scrollLeft = holder?.scrollLeft || 0;
+  const winX = window.scrollX;
+  const winY = window.scrollY;
+  Promise.resolve(table.replaceData(rows)).then(() => {
+    if (holder) { holder.scrollTop = scrollTop; holder.scrollLeft = scrollLeft; }
+    if (window.scrollX !== winX || window.scrollY !== winY) window.scrollTo(winX, winY);
+  }).catch(() => {});
 }
 
 function renderRemoteWorkerHealthTable(rows) {
@@ -5059,6 +5177,8 @@ function renderRemoteWorkerHealthTable(rows) {
       width: 104,
       formatter: (cell) => `<span class="status ${html(cell.getValue())}">${html(cell.getValue())}</span>`,
     },
+    { title: 'Current Task', field: 'currentTask', minWidth: 180, widthGrow: 2, formatter: 'plaintext' },
+    { title: 'Pacing', field: 'pacing', minWidth: 160, formatter: 'plaintext' },
     { title: 'Accepts', field: 'tasks', minWidth: 118, formatter: 'plaintext' },
     { title: 'Runtime', field: 'runtimeState', minWidth: 96, formatter: 'plaintext' },
     { title: 'Liveness', field: 'livenessState', width: 96, formatter: 'plaintext' },
@@ -5067,9 +5187,12 @@ function renderRemoteWorkerHealthTable(rows) {
     { title: 'Commands', field: 'queuedCommands', width: 100, hozAlign: 'right', headerHozAlign: 'right' },
     { title: 'ACK', field: 'lastAcked', width: 96, hozAlign: 'right', headerHozAlign: 'right' },
     { title: 'Latest Event', field: 'latestEvent', minWidth: 136, formatter: 'plaintext' },
-    { title: 'Last Seen', field: 'lastSeen', width: 110, formatter: 'plaintext' },
+    { title: 'Event time', field: 'latestEventAt', minWidth: 170, formatter: (cell) => html(formatDate(cell.getValue())) },
+    { title: 'Last Seen', field: 'lastSeen', minWidth: 170, formatter: (cell) => html(formatDate(cell.getValue())) },
+    { title: 'Registered', field: 'registeredAt', minWidth: 170, formatter: (cell) => html(formatDate(cell.getValue())) },
   ];
   if (!store.remoteWorkerTable) {
+    store.remoteWorkerTableSig = JSON.stringify(rows);
     store.remoteWorkerTable = new Tabulator(tableEl, {
       data: rows,
       columns,
@@ -5085,9 +5208,25 @@ function renderRemoteWorkerHealthTable(rows) {
       renderWorkerFleet();
     });
   } else {
-    store.remoteWorkerTable.setColumns(columns);
-    store.remoteWorkerTable.replaceData(rows);
+    replaceTabulatorDataPreservingScroll(store.remoteWorkerTable, tableEl, rows, 'remoteWorkerTableSig');
   }
+}
+
+function remoteWorkerSelectedRows(selected) {
+  if (!selected) return [];
+  const task = selected.currentTask;
+  const pacing = remoteWorkerPolicySummary(selected);
+  return [
+    ...(task ? [['Current task', `${remoteWorkerCurrentTaskLabel(task)}${task.startedAt ? ` · started ${formatDate(task.startedAt)}` : ''}`]] : []),
+    ...(pacing !== '—' ? [['Pacing policy', pacing]] : []),
+    ['Registered', formatDate(selected.registeredAt)],
+    ['Last seen', formatDate(selected.lastSeenAt)],
+    ['Latest event', formatDate(selected.latestEventAt)],
+    ['Ended', formatDate(selected.endedAt)],
+    ...(Array.isArray(selected.hosts) && selected.hosts.length
+      ? [['Browser hosts', remoteWorkerHostSummary(selected.hosts)]]
+      : []),
+  ];
 }
 
 function renderRemoteWorkerHealthCard() {
@@ -5095,7 +5234,7 @@ function renderRemoteWorkerHealthCard() {
   if (!workers.length) {
     store.remoteWorkerTable?.destroy?.();
     store.remoteWorkerTable = null;
-    return '<div class="card remote-worker-card">'
+    return '<div class="card remote-worker-card" data-empty="1">'
       + '<div class="process-header"><div><div class="label">Remote Worker Health</div><div class="process-meta">Installable remote workers appear here after they register to the host API.</div></div></div>'
       + '<div class="empty-state">No remote workers have registered yet. Create/delete is handled by a sysadmin on the worker host, not from this web UI.</div>'
       + '</div>';
@@ -5107,11 +5246,12 @@ function renderRemoteWorkerHealthCard() {
   const selectedSummary = selected
     ? `${remoteWorkerDisplayLabel(selected)} · ${remoteWorkerStateLabel(selected)} · last seen ${remoteWorkerLastSeen(selected)}`
     : 'Select a remote worker row to target control commands.';
-  return '<div class="card remote-worker-card">'
+  const selectedTimes = selected ? tableRows(remoteWorkerSelectedRows(selected)) : '';
+  return '<div class="card remote-worker-card" data-mounted="1">'
     + '<div class="process-header"><div><div class="label">Remote Worker Health</div><div class="process-meta">Registered remote workers, heartbeat health, local outbox sync, and queued host commands.</div></div></div>'
     + '<div class="settings-note remote-worker-note">The web UI does not create or delete remote workers. Install, start, stop, and remove OS services from the worker host. Standby means the worker is online, idle, and has no pending local event backlog or active claim.</div>'
     + '<div class="remote-worker-command-bar">'
-    + `<div class="process-meta remote-worker-selected">${html(selectedSummary)}</div>`
+    + `<div class="process-meta remote-worker-selected" id="remoteWorkerSelectedSummary">${html(selectedSummary)}</div>`
     + '<div class="worker-control-actions">'
     + `<button type="button" class="secondary remote-worker-command-button" data-command="drain"${selected ? '' : ' disabled'}>Drain</button>`
     + `<button type="button" class="secondary remote-worker-command-button" data-command="resume" title="Accept new work again, and retry now if the worker is waiting after a sign-in or challenge block"${selected?.capabilities?.resumeControl ? '' : ' disabled'}>Resume</button>`
@@ -5119,8 +5259,82 @@ function renderRemoteWorkerHealthCard() {
     + '<button type="button" class="secondary" id="remoteWorkerRefreshButton">Refresh</button>'
     + '</div>'
     + '</div>'
+    + `<table class="compact-kv-table" id="remoteWorkerSelectedTimes"${selectedTimes ? '' : ' hidden'}><tbody>${selectedTimes}</tbody></table>`
+    + `<form class="worker-policy-form" id="remoteWorkerPolicyForm"${selected ? '' : ' hidden'}>`
+    + '<div class="worker-policy-heading">Worker pacing &amp; schedule windows <span class="process-meta">(applies to scheduled runs; manual Resolve &amp; Run now still run immediately)</span></div>'
+    + '<div class="worker-policy-fields">'
+    + '<label class="settings-field"><span>Site</span><select name="site"><option value="all">All sites</option><option value="goofish">Goofish</option><option value="facebook">Facebook</option></select></label>'
+    + '<label class="settings-field"><span>Cooldown min (s)</span><input type="number" name="cooldownMinSeconds" min="0" max="86400" step="1" placeholder="0"></label>'
+    + '<label class="settings-field"><span>Cooldown max (s)</span><input type="number" name="cooldownMaxSeconds" min="0" max="86400" step="1" placeholder="0"></label>'
+    + '<label class="settings-field"><span>Time rule</span><select name="timeRuleMode"><option value="working">Working hours (only run during)</option><option value="blackout">Blackout windows (pause during)</option></select></label>'
+    + '</div>'
+    + '<div class="worker-policy-windows" id="remoteWorkerPolicyWindows"></div>'
+    + '<div class="worker-policy-actions">'
+    + '<button type="button" class="secondary" id="remoteWorkerPolicyAddWindowButton">+ Add window</button>'
+    + '<button type="submit">Save policy</button>'
+    + '<button type="button" class="secondary" id="remoteWorkerPolicyClearButton">Clear</button>'
+    + '</div>'
+    + '<div class="process-meta" id="remoteWorkerPolicyStatus" role="status"></div>'
+    + '</form>'
     + '<div class="tablewrap worker-table-wrap remote-worker-table-wrap" tabindex="0"><div id="remoteWorkerHealthTable" class="utility-table remote-worker-tabulator"></div></div>'
     + '</div>';
+}
+
+function renderWorkerPolicyWindowRow(start = '', end = '') {
+  const row = document.createElement('div');
+  row.className = 'worker-policy-window-row';
+  row.innerHTML = `<input type="time" data-window-start value="${html(start)}" aria-label="Window start">`
+    + '<span class="process-meta">to</span>'
+    + `<input type="time" data-window-end value="${html(end)}" aria-label="Window end">`
+    + '<button type="button" class="secondary worker-policy-remove-window" title="Remove window">Remove</button>';
+  row.querySelector('.worker-policy-remove-window')?.addEventListener('click', () => {
+    const list = row.parentElement;
+    row.remove();
+    if (list && !list.children.length) list.append(renderWorkerPolicyWindowRow());
+  });
+  return row;
+}
+
+function syncRemoteWorkerPolicyForm(selected, { force = false } = {}) {
+  const form = document.getElementById('remoteWorkerPolicyForm');
+  if (!form) return;
+  if (!selected) {
+    form.hidden = true;
+    form.dataset.workerId = '';
+    form.dataset.site = '';
+    return;
+  }
+  form.hidden = false;
+  const siteEl = form.elements.namedItem('site');
+  const site = siteEl?.value || 'all';
+  if (!force && form.dataset.workerId === selected.workerId && form.dataset.site === site) return;
+  form.dataset.workerId = selected.workerId;
+  form.dataset.site = site;
+  const policy = selected.policies?.[site] || (site === 'all' ? selected.policy : null) || null;
+  const minEl = form.elements.namedItem('cooldownMinSeconds');
+  const maxEl = form.elements.namedItem('cooldownMaxSeconds');
+  const modeEl = form.elements.namedItem('timeRuleMode');
+  const windowsEl = document.getElementById('remoteWorkerPolicyWindows');
+  if (minEl) minEl.value = policy?.cooldownMinSeconds ? String(policy.cooldownMinSeconds) : '';
+  if (maxEl) maxEl.value = policy?.cooldownMaxSeconds ? String(policy.cooldownMaxSeconds) : '';
+  if (modeEl) modeEl.value = policy?.timeRule?.mode || 'working';
+  if (windowsEl) {
+    windowsEl.replaceChildren();
+    const list = policy?.timeRule?.windows?.length ? policy.timeRule.windows : [{ start: '', end: '' }];
+    for (const win of list) windowsEl.append(renderWorkerPolicyWindowRow(win.start || '', win.end || ''));
+  }
+  const statusEl = document.getElementById('remoteWorkerPolicyStatus');
+  if (statusEl && !force) statusEl.textContent = '';
+}
+
+async function saveRemoteWorkerPolicy(workerId, body) {
+  const payload = await fetchJson(`/api/remote-workers/${encodeURIComponent(workerId)}/policy`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  await loadWorkflows({ light: true, force: true });
+  return payload;
 }
 
 async function sendRemoteWorkerCommand(sessionId, commandType) {
@@ -5330,6 +5544,7 @@ function renderWorkerOverviewTable(rows) {
   ];
 
   if (!store.workerOverviewTable) {
+    store.workerOverviewTableSig = JSON.stringify(rows);
     store.workerOverviewTable = new Tabulator(tableEl, {
       data: rows,
       columns,
@@ -5344,19 +5559,128 @@ function renderWorkerOverviewTable(rows) {
       openWorkerDetail(row.getData().id);
     });
   } else {
-    store.workerOverviewTable.setColumns(columns);
-    store.workerOverviewTable.replaceData(rows);
+    replaceTabulatorDataPreservingScroll(store.workerOverviewTable, tableEl, rows, 'workerOverviewTableSig');
   }
 }
 
 function renderWorkerFleet() {
   const fleet = document.getElementById('workerFleet');
+  const workers = store.remoteWorkers || [];
+  const mounted = Boolean(fleet?.querySelector('.remote-worker-card[data-mounted="1"]'));
+  if (mounted && workers.length && store.remoteWorkerTable) {
+    // Patch the selected worker summary, detail rows, button states and table data in place.
+    if (store.selectedRemoteWorkerSessionId && !workers.some((worker) => worker.sessionId === store.selectedRemoteWorkerSessionId)) {
+      store.selectedRemoteWorkerSessionId = '';
+    }
+    const selected = selectedRemoteWorker();
+    const summaryEl = document.getElementById('remoteWorkerSelectedSummary');
+    const summaryText = selected
+      ? `${remoteWorkerDisplayLabel(selected)} · ${remoteWorkerStateLabel(selected)} · last seen ${remoteWorkerLastSeen(selected)}`
+      : 'Select a remote worker row to target control commands.';
+    if (summaryEl && summaryEl.textContent !== summaryText) summaryEl.textContent = summaryText;
+    const timesTable = document.getElementById('remoteWorkerSelectedTimes');
+    if (timesTable) {
+      const pairs = remoteWorkerSelectedRows(selected);
+      timesTable.hidden = !pairs.length;
+      const tbody = timesTable.querySelector('tbody');
+      if (tbody) {
+        const nextHtml = pairs.length ? tableRows(pairs) : '';
+        if (tbody.dataset.kvSig !== nextHtml) {
+          tbody.dataset.kvSig = nextHtml;
+          tbody.innerHTML = nextHtml;
+        }
+      }
+    }
+    for (const button of fleet.querySelectorAll('.remote-worker-command-button')) {
+      const command = button.dataset.command || '';
+      button.disabled = command === 'resume' ? !(selected?.capabilities?.resumeControl) : !selected;
+    }
+    syncRemoteWorkerPolicyForm(selected);
+    renderRemoteWorkerHealthTable(remoteWorkerRows());
+    return;
+  }
   store.remoteWorkerTable?.destroy?.();
   store.remoteWorkerTable = null;
   fleet.innerHTML = renderRemoteWorkerHealthCard();
+  syncRemoteWorkerPolicyForm(selectedRemoteWorker(), { force: true });
   renderRemoteWorkerHealthTable(remoteWorkerRows());
   document.getElementById('remoteWorkerRefreshButton')?.addEventListener('click', async () => {
     await loadWorkflows({ light: true, force: true });
+  });
+  const policyForm = document.getElementById('remoteWorkerPolicyForm');
+  const policyStatus = document.getElementById('remoteWorkerPolicyStatus');
+  policyForm?.elements.namedItem('site')?.addEventListener('change', () => {
+    syncRemoteWorkerPolicyForm(selectedRemoteWorker(), { force: true });
+    if (policyStatus) policyStatus.textContent = '';
+  });
+  document.getElementById('remoteWorkerPolicyAddWindowButton')?.addEventListener('click', () => {
+    const list = document.getElementById('remoteWorkerPolicyWindows');
+    if (!list) return;
+    if (list.children.length >= 12) {
+      if (policyStatus) policyStatus.textContent = 'At most 12 time windows are allowed.';
+      return;
+    }
+    list.append(renderWorkerPolicyWindowRow());
+  });
+  policyForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const worker = selectedRemoteWorker();
+    if (!worker) return;
+    const site = policyForm.elements.namedItem('site')?.value || 'all';
+    const minVal = policyForm.elements.namedItem('cooldownMinSeconds')?.value?.trim() || '';
+    const maxVal = policyForm.elements.namedItem('cooldownMaxSeconds')?.value?.trim() || '';
+    const mode = policyForm.elements.namedItem('timeRuleMode')?.value || 'working';
+    const windows = [];
+    for (const row of policyForm.querySelectorAll('.worker-policy-window-row')) {
+      const start = row.querySelector('[data-window-start]')?.value?.trim() || '';
+      const end = row.querySelector('[data-window-end]')?.value?.trim() || '';
+      if (!start && !end) continue;
+      if (!start || !end) {
+        if (policyStatus) policyStatus.textContent = 'Enter both start and end times for each window, or leave both blank.';
+        return;
+      }
+      if (start === end) {
+        if (policyStatus) policyStatus.textContent = 'Window start and end times must differ.';
+        return;
+      }
+      windows.push({ start, end });
+    }
+    const cooldownMinSeconds = minVal === '' ? 0 : Number(minVal);
+    const cooldownMaxSeconds = maxVal === '' ? cooldownMinSeconds : Number(maxVal);
+    if (!Number.isInteger(cooldownMinSeconds) || cooldownMinSeconds < 0 || !Number.isInteger(cooldownMaxSeconds) || cooldownMaxSeconds < cooldownMinSeconds) {
+      if (policyStatus) policyStatus.textContent = 'Cooldown min/max must be whole seconds with max >= min.';
+      return;
+    }
+    const submitBtn = policyForm.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    if (policyStatus) policyStatus.textContent = 'Saving…';
+    try {
+      await saveRemoteWorkerPolicy(worker.workerId, {
+        site,
+        cooldownMinSeconds,
+        cooldownMaxSeconds,
+        timeRule: windows.length ? { mode, windows, utcOffsetMinutes: -new Date().getTimezoneOffset() } : null,
+      });
+      syncRemoteWorkerPolicyForm(selectedRemoteWorker(), { force: true });
+      if (policyStatus) policyStatus.textContent = `Worker policy saved (${site}).`;
+    } catch (error) {
+      if (policyStatus) policyStatus.textContent = error.message || 'Could not save worker policy.';
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+  document.getElementById('remoteWorkerPolicyClearButton')?.addEventListener('click', async () => {
+    const worker = selectedRemoteWorker();
+    if (!worker) return;
+    const site = policyForm?.elements.namedItem('site')?.value || 'all';
+    if (policyStatus) policyStatus.textContent = 'Clearing…';
+    try {
+      await saveRemoteWorkerPolicy(worker.workerId, { site, cooldownMinSeconds: 0, cooldownMaxSeconds: 0, timeRule: null });
+      syncRemoteWorkerPolicyForm(selectedRemoteWorker(), { force: true });
+      if (policyStatus) policyStatus.textContent = `Worker policy cleared (${site}).`;
+    } catch (error) {
+      if (policyStatus) policyStatus.textContent = error.message || 'Could not clear worker policy.';
+    }
   });
   for (const button of document.querySelectorAll('.remote-worker-command-button')) {
     button.addEventListener('click', async () => {
@@ -5395,6 +5719,12 @@ function renderProcesses(options = {}) {
     ? (store.workerDetailProcess || activeProcess())
     : null;
   document.body.classList.toggle('worker-inspector-open', Boolean(selectedProcess));
+  if (!selectedProcess && store.processes.length && store.workerOverviewTable
+    && els.processList.querySelector('#workerOverviewTable')
+    && !els.processList.querySelector('.worker-inspector')) {
+    renderWorkerOverviewTable(rows);
+    return;
+  }
   store.workerOverviewTable?.destroy?.();
   store.workerOverviewTable = null;
   els.processList.innerHTML = '<div class="card">'
@@ -6528,6 +6858,24 @@ function bindEvents() {
       }
     });
   }
+  // Clicking the backdrop outside any open <dialog> modal closes it (ignoring drags from inside).
+  let backdropDownDialog = null;
+  const isOutsideDialog = (dialog, event) => {
+    const rect = dialog.getBoundingClientRect();
+    return event.clientX < rect.left || event.clientX > rect.right
+      || event.clientY < rect.top || event.clientY > rect.bottom;
+  };
+  document.addEventListener('pointerdown', (event) => {
+    const dialog = event.target instanceof HTMLDialogElement && event.target.open ? event.target : null;
+    backdropDownDialog = dialog && isOutsideDialog(dialog, event) ? dialog : null;
+  });
+  document.addEventListener('click', (event) => {
+    const dialog = event.target instanceof HTMLDialogElement && event.target.open ? event.target : null;
+    const shouldClose = dialog && dialog === backdropDownDialog && isOutsideDialog(dialog, event);
+    backdropDownDialog = null;
+    if (shouldClose) dialog.close();
+  });
+
   window.addEventListener('hashchange', () => {
     navigateToRoute(normalizeRoute(window.location.hash), { replace: true }).catch((error) => {
       alert(error.message || 'Route could not be loaded.');

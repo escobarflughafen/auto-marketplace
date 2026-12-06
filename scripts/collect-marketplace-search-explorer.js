@@ -610,7 +610,8 @@ function buildSearchUrl(area, query, template = DEFAULT_SEARCH_URL_TEMPLATE, opt
 }
 
 function isPriceLine(line) {
-  return /^(?:CA\$|\$)\s?[\d,]+(?:\.\d{2})?$/.test(line);
+  // Any currency: CA$ and $ signed in, US$ (or the visitor's own) when signed out.
+  return /^(?:[A-Z]{1,3}\s?)?[$€£¥₩]\s?[\d,]+(?:\.\d{2})?$/.test(line) || /^(?:free|免费)$/i.test(line);
 }
 
 function isFreshnessLine(line) {

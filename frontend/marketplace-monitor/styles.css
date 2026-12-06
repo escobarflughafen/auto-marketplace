@@ -3753,26 +3753,39 @@ a.tab {
   color: var(--ink);
 }
 
-/* Live browser tab: only the dashboard tabs stay above it (no banner, query bar or
-   stats), so the embedded live page fits the window and the page itself need not scroll */
+/* Browsers tab: only the dashboard tabs stay above it (no banner, query bar or
+   stats), spanning full viewport width with a clean margin to the edges */
 body.route-live .hero,
 body.route-live .query-row,
 body.route-live #summary { display: none; }
-body.route-live .shell { padding-bottom: 0; }
-body.route-live .workspace-surface { margin-top: 0; border-top-width: 0; border-bottom-width: 0; }
-/* Live browser tab: the embedded live page fills the rest of the screen */
+body.route-live .shell { max-width: none; padding: 12px 16px; }
+body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
+/* Browsers tab: the embedded live page fills the rest of the screen */
 .live-frame {
   display: block;
   width: 100%;
-  height: calc(100vh - var(--sticky-tabs-height));
-  height: calc(100dvh - var(--sticky-tabs-height));
+  height: calc(100vh - var(--sticky-tabs-height) - 28px);
+  height: calc(100dvh - var(--sticky-tabs-height) - 28px);
   min-height: 520px;
   border: 0;
   background: var(--panel);
 }
 
+.ops-grid > *,
+.task-queue-card {
+  min-width: 0;
+  max-width: 100%;
+}
 .task-queue-card {
   padding: 14px;
+}
+.task-queue-card .utility-table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.task-timeline {
+  max-width: 100%;
+  overflow-x: auto;
 }
 .task-queue-card h2,
 .task-queue-card h3 {
@@ -3787,12 +3800,25 @@ body.route-live .workspace-surface { margin-top: 0; border-top-width: 0; border-
   flex-wrap: wrap;
   gap: 10px;
   align-items: end;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+}
+.task-queue-form.is-editing {
+  border: 2px solid var(--line);
+  background: var(--accent-soft);
 }
 .task-queue-form label {
   min-width: 10rem;
 }
-.task-queue-form label:first-child {
-  flex: 1 1 18rem;
+.task-queue-form input,
+.task-queue-form select {
+  min-height: 36px;
+}
+.task-queue-form button {
+  min-height: 36px;
+  padding: 6px 14px;
 }
 .task-queue-card [data-task-status]:empty {
   display: none;
@@ -3808,7 +3834,7 @@ body.route-live .workspace-surface { margin-top: 0; border-top-width: 0; border-
   flex: 1 1 16rem;
 }
 .task-queue-form label:first-child {
-  flex: 0 1 12rem;
+  flex: 0 1 11rem;
 }
 .task-queue-form input[name="maxItems"] {
   width: 9rem;
@@ -3817,16 +3843,69 @@ body.route-live .workspace-surface { margin-top: 0; border-top-width: 0; border-
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  align-items: center;
 }
-.task-actions button {
+.task-actions button,
+.task-actions .button-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 2px 8px;
   min-height: 26px;
+  font-size: 12px;
+  line-height: 1.2;
 }
 .task-actions button.danger:hover {
   background: var(--danger-hover-bg);
   border-color: var(--danger-hover-bg);
   color: #fff;
 }
+@media (max-width: 640px) {
+  .task-queue-card {
+    padding: 10px;
+  }
+  .task-queue-form label,
+  .task-queue-form label:first-child,
+  .task-queue-form .task-query-field,
+  .task-queue-form input[name="maxItems"] {
+    flex: 1 1 100%;
+    min-width: 0;
+    width: 100%;
+  }
+  body.route-live .shell {
+    padding: 6px;
+  }
+  .live-frame {
+    height: calc(100vh - var(--sticky-tabs-height) - 16px);
+    height: calc(100dvh - var(--sticky-tabs-height) - 16px);
+  }
+}
+
+.selection-filter-helper {
+  position: fixed;
+  z-index: 6000;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: var(--panel);
+  border: 2px solid var(--line);
+  border-radius: var(--radius-panel);
+  max-width: calc(100vw - 16px);
+}
+.selection-filter-helper[hidden] {
+  display: none;
+}
+.selection-filter-helper button {
+  padding: 4px 10px;
+  min-height: 28px;
+  font-size: 12px;
+  white-space: nowrap;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .task-queue-card .tabulator-row {
   cursor: pointer;
 }
@@ -3964,3 +4043,54 @@ body.route-live .workspace-surface { margin-top: 0; border-top-width: 0; border-
 .snapshot-photos { display: flex; gap: 6px; overflow-x: auto; padding-top: 8px; }
 .snapshot-photos a { flex: 0 0 auto; }
 .snapshot-photo { display: block; width: 72px; height: 72px; object-fit: cover; border: 1px solid var(--line, #ccc); }
+
+.snapshot-resolve-status { flex-basis: 100%; font-size: 12px; padding: 4px 0; }
+.snapshot-resolve-status[data-tone="processing"]::before { content: "● "; color: var(--warning, #b7791f); }
+.snapshot-resolve-status[data-tone="done"] { color: var(--success, #2f855a); }
+.snapshot-resolve-status[data-tone="error"] { color: var(--danger, #c53030); }
+.snapshot-resolve-button.is-busy { opacity: 0.7; cursor: progress; }
+
+.worker-policy-form {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--fill);
+}
+.worker-policy-form[hidden] {
+  display: none;
+}
+.worker-policy-heading {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.worker-policy-heading .process-meta {
+  font-weight: 400;
+}
+.worker-policy-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+.worker-policy-fields .settings-field {
+  min-width: 120px;
+}
+.worker-policy-windows {
+  display: grid;
+  gap: 6px;
+}
+.worker-policy-window-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.worker-policy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}

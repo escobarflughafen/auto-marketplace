@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=listing-photos-1-20261204">
+  <link rel="stylesheet" href="/app/styles.css?v=worker-time-rules-20261205">
   <link rel="stylesheet" href="/app/terminal.css?v=ui-consistency-20261204">
 </head>
 <body>
@@ -90,8 +90,8 @@
         <button type="button" class="tab" data-panel="reviewPanel">Review</button>
         <button type="button" class="tab" data-panel="opsPanel">Tasks</button>
         <button type="button" class="tab" data-panel="workersPanel">Workers</button>
+        <button type="button" class="tab" data-panel="livePanel" title="View and manage running browser instances">Browsers</button>
         <button type="button" class="tab" data-panel="settingsPanel">Settings</button>
-        <button type="button" class="tab" data-panel="livePanel" title="Watch and control a running worker browser">Live browser</button>
       </nav>
 
       <section class="panel active" id="listingsPanel">
@@ -390,15 +390,35 @@
           <form class="task-queue-form">
             <label class="settings-field">Kind
               <select name="kind" disabled>
-                <option value="goofish_search">Goofish search</option>
-                <option value="facebook_homepage">Facebook homepage</option>
-                <option value="facebook_search">Facebook search</option>
+                <option value="search">Search</option>
+                <option value="homepage">Homepage</option>
+              </select>
+            </label>
+            <label class="settings-field">Site
+              <select name="marketplace" disabled>
+                <option value="goofish">Goofish</option>
+                <option value="facebook">Facebook</option>
               </select>
             </label>
             <label class="settings-field task-query-field">Search keywords<input type="text" name="query" required maxlength="300" placeholder="e.g. Pentax 67" disabled></label>
             <label class="settings-field">Max listings<input type="number" name="maxItems" min="1" step="1" inputmode="numeric" disabled></label>
             <label class="settings-field"><span id="taskScheduleLabel">Schedule</span>
               <select name="frequency" aria-labelledby="taskScheduleLabel" disabled></select>
+            </label>
+            <label class="settings-field" data-custom-interval hidden>Repeat every
+              <input type="number" name="intervalValue" min="1" step="1" disabled>
+            </label>
+            <label class="settings-field" data-custom-unit hidden>Interval unit
+              <select name="intervalUnit" disabled>
+                <option value="60">Minutes</option>
+                <option value="3600">Hours</option>
+                <option value="86400">Days</option>
+                <option value="604800">Weeks</option>
+                <option value="1">Seconds</option>
+              </select>
+            </label>
+            <label class="settings-field"><span data-run-at-label>Run at</span>
+              <input type="datetime-local" name="runAt" disabled>
             </label>
             <button type="submit" disabled>Queue task</button>
             <button type="button" class="secondary" data-task-cancel-edit hidden>Cancel edit</button>
@@ -438,9 +458,9 @@
         <div id="settingsContent" class="settings-content"></div>
       </section>
 
-      <!-- the live browser page, embedded so switching tabs needs no reload; loaded on first open -->
+      <!-- the Browsers management & live viewer page, embedded so switching tabs needs no reload; loaded on first open -->
       <section class="panel" id="livePanel">
-        <iframe id="liveFrame" class="live-frame" title="Live browser"></iframe>
+        <iframe id="liveFrame" class="live-frame" title="Browsers"></iframe>
       </section>
     </section>
   </div>
@@ -717,6 +737,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=listing-photos-1-20261204"></script>
+  <script type="module" src="/app/app.js?v=worker-time-rules-20261205"></script>
 </body>
 </html>

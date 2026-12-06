@@ -17,14 +17,18 @@ const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 function summarizeState(state) {
   const cookies = Array.isArray(state?.cookies) ? state.cookies : [];
   const now = Date.now() / 1000;
+  const active = (c) => Boolean(c?.value) && (c.expires === -1 || c.expires > now);
   const fb = cookies.filter((c) => /(^|\.)facebook\.com$/.test(String(c.domain || '').replace(/^\./, '')));
   const cUser = fb.find((c) => c.name === 'c_user' && c.value);
+  const gf = cookies.filter((c) => /(^|\.)(goofish|taobao)\.com$/.test(String(c.domain || '').replace(/^\./, '')));
+  const gfAuth = gf.find((c) => ['unb', 'cookie2', '_nk_', 'tracknick'].includes(c.name) && active(c));
   return {
     cookieCount: cookies.length,
     domains: [...new Set(cookies.map((c) => String(c.domain || '').replace(/^\./, '')))].sort().slice(0, 30),
     origins: (state?.origins || []).length,
     facebookLoggedIn: Boolean(cUser && (cUser.expires === -1 || cUser.expires > now)),
     facebookSessionExpires: cUser && cUser.expires > 0 ? new Date(cUser.expires * 1000).toISOString() : null,
+    goofishLoggedIn: Boolean(gfAuth),
   };
 }
 

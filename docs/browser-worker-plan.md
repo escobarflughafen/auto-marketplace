@@ -1,6 +1,6 @@
 # Plan: an always-on (warm) browser worker
 
-Status: proposal, 2026-12-04. Builds on `413eb74` (unified browser boot, egress guard,
+Status: accepted 2026-12-05; implementation not started, step 1 is next (see "Phases"). Proposal dated 2026-12-04. Builds on `413eb74` (unified browser boot, egress guard,
 Live browser) and reviews it against the remote worker work (`scripts/remote-worker-*.js`,
 `docs/remote-worker-*.md`, `docs/multiple-worker-browser-model-proposal.md`).
 
@@ -30,25 +30,56 @@ change how they get their browser.
 for that profile arrives, stays warm while there is work, stops after an idle timeout, and is
 recycled regularly. Jobs reach it through a queue. Do not run a browser around the clock.
 
-## Shape
+## Layers
+
+Three layers, each with one job. Decided 2026-12-05, after the task queue
+(`marketplace-task-store.js`), the long-poll claim and remote Facebook/Goofish tasks landed.
+
+| Layer | Owns | Does not own |
+|---|---|---|
+| **Task** | What to do: kind, input, result, attempts, events. Data in the task queue. | Any process or browser |
+| **Worker** (scheduling and orchestration) | Claiming tasks (long poll), leases, retries, backoff while blocked, drain/resume, per-site pacing, sending results through the outbox | Chromium. It hands each task to a browser host |
+| **Browser host** (infrastructure) | One profile, one Chromium, its tabs: launch on demand, idle stop, recycle (crash, N jobs), keep a sign-in or challenge page open for the operator, pause for Live control, health | Choosing or retrying work. It runs the job it is given and reports |
 
 ```
- dashboard / scheduler / CLI ──enqueue──▶ browser_jobs (SQLite / Postgres)
-                                              │ claim (lease)
-                                              ▼
-                     browser host (one process per profile, owns the profile lease)
-                       ├─ launchWorkerBrowser()  (egress guard, identity, CDP port)
-                       ├─ runs 1 job at a time, a fresh page per job
-                       ├─ pause gate: the operator takes control → queue paused
-                       └─ events → listing_events / worker events
-                                              ▲
-                       Live browser attaches over CDP (as today)
+ dashboard ──queue──▶ marketplace_tasks ◀──claim (long poll, lease)── worker
+                                                                        │ host.run(job)
+                                                                        ▼
+                                              browser host (one per profile)
+                                                ├─ launchWorkerBrowser() (egress guard, CDP port)
+                                                ├─ one job at a time, one kept tab
+                                                ├─ pause gate: Live "Take control"
+                                                └─ health(): state, jobs, last error
+                                                        ▲
+                                     Live browser attaches over CDP (later: through the host API)
 ```
 
-### Browser host process (`scripts/marketplace-browser-host.js`)
+The worker talks to a host through one interface, so a host can live in the worker's
+process (step 1), in its own process next to it (step 4), or on another machine (step 5),
+and the worker does not change:
 
-It generalises `live-operator-browser.js`, which already is a long-lived browser with an idle
-timeout. It does the following:
+- `run(job)`: run a job in the browser; jobs are `{ kind, ... }` handled by the site code
+  (`collect_search_results`, `resolve_backlog_listing`; later `capture_page`,
+  `check_profile_session`).
+- `pause()` / `resume()`: hold jobs while an operator drives the browser.
+- `health()`: `{ profile, site, state, jobs, launchedAt, lastJobAt, lastError }`.
+- `profileBusy()`: another process holds the profile.
+- `close()`.
+
+Why this split:
+
+- A worker restart or deploy no longer kills the signed-in browser (once hosts run apart).
+- Live attaches to, and pauses, the host, so it works for any worker, not only children of
+  the dashboard ("no worker attached to pause" goes away).
+- The host owns its profile, so two browsers on one profile cannot happen by construction.
+- One worker can drive several hosts (Goofish and Facebook); parallelism is more hosts.
+- Remote devices run a host with their own profile and sign in locally; cookies never
+  leave the server's `secrets/`, and Live can relay a remote host through the host API.
+
+### Browser host (`scripts/marketplace-browser-host.js`)
+
+It generalises the worker's persistent executor (`goofish-task-executor.js`: lazy launch,
+idle close, one kept tab, crash release) and `live-operator-browser.js`. It does the following:
 
 - **Owns one profile.** It takes the profile lease before launching (see "Leases"). A
   second host or a CLI on the same profile is refused with a clear error. Today such a
@@ -69,7 +100,12 @@ timeout. It does the following:
 - **Heartbeat:** write the host state and the current job every 5s. The dashboard shows it
   next to the worker list, and the lease is renewed from the same tick.
 
-### Jobs (`browser_jobs`)
+### Jobs are tasks
+
+There is no separate `browser_jobs` table. The task queue built for the Tasks page already
+has what it needed: leases with renew and expiry, retries, deferral that costs no attempt,
+a preferred profile with first refusal, one task per profile, schedules, and a long-poll
+claim. A worker claims a task and passes it to its host as a job.
 
 Use the **task envelope from `remote-worker-contracts.js`** (`normalizeTaskEnvelope`,
 `ALLOWED_TASK_TYPES`, `DISALLOWED_PAYLOAD_KEYS`). It already lists `resolve_backlog_listing`,
@@ -84,22 +120,14 @@ Use the **task envelope from `remote-worker-contracts.js`** (`normalizeTaskEnvel
 | `collect_search_results` | One explorer or feed cycle in the warm browser | the collector loop body |
 | `profile_onboarding_step` | Later; it needs an operator | onboarder |
 
-Table: `id, profile_id, task_type, payload_json, priority, status (queued|leased|running|succeeded|failed|cancelled), attempts, max_attempts, not_before, lease_owner, lease_expires_at, created_at, updated_at, result_json, error`.
+Rules (status today):
 
-It goes through `marketplace-homepage-db.js` and the Postgres store together. Keep them in
-parity, and add both to `postgres-cutover-inventory.js`.
-
-Rules:
-
-- **Claim:** take the oldest queued job for this profile whose `not_before` has passed and
-  set a 120s lease. Renew the lease on the heartbeat. An expired lease goes back to `queued`,
-  with `attempts + 1`.
-- **Retry:** use backoff (30s, 2m, 10m). Some failures are not retried and go to `failed`
-  straight away: sold or removed listings, the egress guard blocking the URL, and an invalid
-  envelope.
-- **Dedupe:** one active `resolve_backlog_listing` per listing id. Enqueuing a listing that
-  is already queued or running returns the existing job.
-- **Cancel:** this is a flag that the host checks between steps.
+- **Claim:** done. The oldest due task the worker can run, preferred profile first; a 180s
+  lease renewed every 30s; an expired lease is queued again 30s later as a failed attempt.
+- **Retry:** done as a flat 30s; graded backoff (30s, 2m, 10m) is still to do. Sold or
+  removed listings finish as bypassed, not failed.
+- **Dedupe:** done for resolves (`active_key`, one active task per listing).
+- **Cancel:** to do; a flag the host checks between steps.
 
 ### Operator control = pause the queue
 
@@ -180,7 +208,7 @@ to, and how this plan uses it.
 | Piece | Where | Use here |
 |---|---|---|
 | Task envelope and payload deny-list | `remote-worker-contracts.js` | The job format, local and remote alike |
-| Claims with leases, renew and complete | host `/api/v2/remote-workers/sessions/:id/claims`, `leases/:id/renew` and `/complete` | The same semantics as `browser_jobs`. A remote host claims over HTTP, a local host in-process |
+| Claims with leases, renew and complete | host `/api/v2/remote-workers/sessions/:id/claims`, `leases/:id/renew` and `/complete` | The same semantics as the task queue. A remote worker claims over HTTP, a local one in-process |
 | Durable outbox with ACKs | `remote-worker-local-store.js`, `worker-local-outbox.js` | Remote hosts ship job events and artifacts the same way |
 | Command polling (`drain`, `shutdown`) | runtime `pollCommands` | Host drain on deploy, and "pause queue" for remote hosts |
 | Heartbeat with backpressure (pending artifact bytes) | runtime `claimWork` | Hosts stop claiming when their spool is full |
@@ -209,11 +237,11 @@ to, and how this plan uses it.
 **The browser host is the executor the remote runtime lacks.** Build it once and run it in
 two places:
 
-- **On the server:** the dashboard starts a host per profile. It claims from `browser_jobs`
-  directly.
-- **On another machine:** `remote-worker-runtime.js --worker-type browser_host` starts the
-  same host module. It claims `resolve_backlog_listing` and `capture_page` through the
-  existing claims API, and ships events and artifacts through the existing outbox.
+- **On the server:** a worker next to the dashboard drives a host per profile and claims
+  from the task queue directly.
+- **On another machine:** `remote-worker-runtime.js` drives the same host module. It claims
+  tasks through the task API (long poll) and ships results, events and artifacts through
+  the existing outbox.
 
 The work-claiming code is the only thing that differs. The queue, envelope, leases and events
 are the same, so the scheduler does not care where a job runs.
@@ -235,15 +263,17 @@ profile with its own sign-in, rather than a copied one.
 
 ## Phases
 
-| Phase | Deliverable | Done when |
-|---|---|---|
-| 0 | **T4**: non-root container, Chrome sandbox on | Staging runs workers and the Live browser without `--no-sandbox` |
-| 1 | Profile leases (local) | Two project scripts cannot open one profile; a rejection is visible in the UI and audit log |
-| 2 | Browser host and `browser_jobs`, with `resolve_backlog_listing`, `capture_page` and `check_profile_session` | "Resolve now" on 3 listings runs in a warm browser; the host stops after the idle timeout; it recycles after N jobs |
-| 3 | Pause and attach | Take control pauses the queue; the Live page and bookmarks use the host; `launchWorkerBrowser({attach})` used by collectors |
-| 4 | The resolver loop becomes a scheduler | The backlog resolves through jobs with retry and backoff; the old direct resolver stays behind a flag for one release |
-| 5 | Remote browser host | A second machine claims `resolve_backlog_listing` via `/api/v2/remote-workers`, with its own profile; artifacts arrive through the manifest flow |
-| 6 | Remote live view (optional) | The operator can see and drive a remote host's page through a relay on the host API |
+Re-ordered 2026-12-05 for the three layers; the queue phase is already done by the task store.
+
+| Step | Deliverable | Done when | Status |
+|---|---|---|---|
+| 0 | **T4**: non-root container, Chrome sandbox on | Staging runs workers and the Live browser without `--no-sandbox` | to do (do before step 4) |
+| 1 | **Browser host, in process.** `marketplace-browser-host.js` owns launch, idle stop, recycle after N jobs, operator-stop keep-open, pause and health; the worker's task adapter runs jobs through it | Worker behaviour unchanged; host lifecycle covered by fake-browser tests; heartbeat reports host health | next |
+| 2 | Profile leases | A host takes a dashboard-issued lease on its profile and renews it; a second host is refused and the refusal is visible | to do |
+| 3 | Pause and attach through the host | Take control pauses the host's jobs for any worker; Live finds hosts through the dashboard, not `/proc` | to do |
+| 4 | Host as its own process | Staging runs the host as its own compose service; a deploy recreates the worker and the signed-in browser survives | to do |
+| 5 | Remote hosts and Live relay | A remote device runs host + thin worker with its own profile; Live streams it through the host API | to do |
+| 6 | Older collectors onto hosts | Dashboard-started collector/resolver runs use a host; their own launches are removed after one release behind a flag | to do |
 
 ## Tests (node:test, no real browser)
 
@@ -258,11 +288,11 @@ profile with its own sign-in, rather than a copied one.
 
 ## Open decisions
 
-1. **Where the queue lives:** a new `browser_jobs` table, or the remote claims tables
-   generalised. Recommendation: one table, and the remote claims API reads from it.
-2. **Whether hosts run inside the dashboard process or as child processes.** Recommendation:
-   child processes, as the operator browser does now, so a Chrome crash cannot take the API
-   down.
+1. ~~**Where the queue lives.**~~ Decided: the task queue (`marketplace_tasks`). Workers
+   claim tasks and hand them to hosts as jobs.
+2. **Where a host runs.** In the worker's process first (step 1), then its own process or
+   container (step 4), so a Chrome crash or a worker deploy does not take the other down.
+   Never inside the dashboard's API process.
 3. **Whether long collector loops become jobs too,** or only attach. Recommendation: attach
    first, and decide after Phase 4.
 4. **Whether a remote device ever gets a copied profile,** or only its own sign-in.

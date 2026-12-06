@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <meta name="color-scheme" content="light">
-  <title>Live Browser · Marketplace Monitor</title>
+  <title>Browsers · Marketplace Monitor</title>
   <script>
     // same theme bootstrap as the dashboard (index.html), so both pages always match
     (() => {
@@ -22,7 +22,7 @@
       document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', colorScheme);
     })();
   </script>
-  <link rel="stylesheet" href="/app/styles.css?v=listing-photos-1-20261204">
+  <link rel="stylesheet" href="/app/styles.css?v=mobile-overflow-20261205">
   <link rel="stylesheet" href="/app/terminal.css?v=ui-consistency-20261204">
   <style>
     /* Live-browser-only layout. Colours, type and controls come from styles.css; the sizes
@@ -38,8 +38,8 @@
        (the dashboard, when embedded). Only the picture keeps it, and only while you are in
        control, because then the wheel scrolls the remote browser. */
     .live-app [hidden] { display: none !important; }
-    html.live-page .shell { max-width: none; min-height: 0; height: 100%; display: flex; flex-direction: column; padding-bottom: 0; }
-    html.live-page .workspace-surface { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+    html.live-page .shell { max-width: none; min-height: 0; height: 100%; display: flex; flex-direction: column; padding: 12px 16px; }
+    html.live-page .workspace-surface { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
     /* side panes slide: their column animates to 0 when collapsed; drag the bar between a
        pane and the picture to resize it (double-click the bar or use ◧ / ◨ to collapse) */
     .live-app { --live-left: 280px; --live-right: 420px; flex: 1 1 auto; min-height: 0; display: grid;
@@ -82,17 +82,45 @@
     .live-primary:not(:disabled):hover { background: var(--accent); color: #fff; filter: brightness(1.12); }
     .live-rec-btn:not(.danger) { background: var(--panel); color: var(--bad); border: 1px solid var(--bad); }
     .live-rec-btn:not(.danger):not(:disabled):hover { background: var(--bad); color: #fff; }
+    .live-open { padding: 8px 10px; border: 2px solid var(--line); border-radius: var(--radius-panel); background: var(--accent-soft); }
     .live-hint { font: 12px/1.45 var(--mono); color: var(--muted); }
-    .live-bookmarks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-    .live-bookmark { display: flex; gap: 4px; align-items: center; }
-    .live-bookmark > button.go { flex: 1 1 auto; min-width: 0; display: flex; justify-content: space-between; gap: 6px; padding: 5px 8px; text-align: left; font-size: 12.5px; }
+    .live-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .live-card-head h2 { margin: 0; }
+    .live-card-head button { padding: 3px 8px; font-size: 12px; }
+    .live-instances { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+    .live-instance { display: flex; flex-direction: column; gap: 4px; padding: 7px 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--panel); cursor: pointer; }
+    .live-instance.active { border-color: var(--line); background: var(--accent-soft); }
+    .live-instance-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .live-instance-name { font-weight: 700; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .live-instance-meta { font: 11.5px/1.35 var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .live-instance-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+    .live-instance-actions button { padding: 3px 7px; font-size: 11.5px; }
+    .live-instance-empty { padding: 6px 2px; font: 12px/1.4 var(--mono); color: var(--muted); }
+    .live-profiles { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+    .live-profile-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--panel); }
+    .live-profile-name { font: 12px/1.35 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
+    .live-profile-row button { flex: 0 0 auto; padding: 2px 7px; font-size: 11.5px; }
+    .live-rec-id-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--accent-soft); font: 12px/1.4 var(--mono); }
+    .live-rec-id-bar code { font-weight: 700; color: var(--ink); user-select: all; }
+    .live-rec-id-bar button { padding: 2px 7px; font-size: 11.5px; }
+    .live-rec-id-sub { display: block; font: 11px/1.35 var(--mono); color: var(--muted); user-select: all; }
+    .live-auth-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .live-bookmarks { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .live-bookmark { display: inline-flex; gap: 4px; align-items: center; max-width: 100%; }
+    .live-bookmark > button.go { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; text-align: left; font-size: 12px; max-width: 240px; }
     .live-bookmark > button.go span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .live-bookmark > button.go small { flex: 0 0 auto; color: var(--muted); font-weight: 400; font-size: 11px; }
-    .live-bookmark form { flex: 1 1 auto; display: flex; gap: 4px; min-width: 0; }
-    .live-bookmark form input { flex: 1 1 auto; min-width: 0; width: auto; padding: 4px 6px; font-size: 12.5px; background: var(--field-bg); color: var(--ink); }
+    .live-bookmark form { display: inline-flex; gap: 4px; min-width: 0; }
+    .live-bookmark form input { width: 150px; min-width: 0; padding: 4px 6px; font-size: 12px; background: var(--field-bg); color: var(--ink); }
     .live-bookmark form button { padding: 4px 8px; font-size: 12px; }
     .live-bookmark > button.remove { flex: 0 0 auto; padding: 4px 7px; min-width: 0; }
-    .live-bookmarks .group { margin-top: 4px; font-size: 11px; font-weight: 700; color: var(--muted); }
+    .live-bookmarks .group { flex: 1 0 100%; margin-top: 2px; font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .live-bookmark-bar { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; background: var(--fill); border-bottom: 1px solid var(--line); max-height: 220px; overflow: auto; }
+    .live-bookmark-bar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .live-bookmark-bar-head h2 { margin: 0; font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .live-bookmark-bar-actions { display: flex; gap: 6px; align-items: center; }
+    .live-bookmark-bar-actions button { padding: 3px 8px; font-size: 12px; }
+    #bookmarksToggle[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--line); }
     .live-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--muted); }
     .live-collected { margin: 0; padding: 0 0 0 18px; font: 12px/1.5 var(--mono); color: var(--muted); }
     .live-collected li.ok { color: var(--ink); }
@@ -161,6 +189,11 @@
     html.embedded .workspace-surface { margin-top: 0; border: 0; }
     @media (max-width: 1400px) { .live-app { --live-left: 240px; --live-right: 340px; } }
     /* narrow windows: one column, the page scrolls again, the picture keeps a usable height */
+    @media (max-width: 640px) {
+      html.live-page .shell { padding: 6px; }
+      .live-navbar { flex-wrap: wrap; }
+      .live-navbar input[type="text"] { min-width: 140px; }
+    }
     @media (max-width: 1000px) {
       html.live-page body { overflow: auto; }
       html.live-page .shell { height: auto; }
@@ -197,34 +230,44 @@
         <a class="tab" data-route="/listings" href="/#/listings">Listings</a>
         <a class="tab" data-route="/history" href="/#/history">Trade &amp; Match</a>
         <a class="tab" data-route="/review" href="/#/review">Review</a>
+        <a class="tab" data-route="/tasks" href="/#/tasks">Tasks</a>
         <a class="tab" data-route="/workers" href="/#/workers">Workers</a>
+        <a class="tab active" href="/app/live.html" aria-current="page">Browsers</a>
         <a class="tab" data-route="/settings" href="/#/settings">Settings</a>
-        <a class="tab active" href="/app/live.html" aria-current="page">Live browser</a>
       </nav>
 
       <div class="live-app" id="liveApp">
-        <aside class="live-side live-left" id="leftPanel" aria-label="Browser and collecting">
+        <aside class="live-side live-left" id="leftPanel" aria-label="Browsers and collecting">
           <section class="live-card">
-            <h2>Browser</h2>
+            <div class="live-card-head">
+              <h2>Browsers <span class="live-count" id="browserCount"></span></h2>
+              <button type="button" class="secondary" id="openToggleBtn" hidden>＋ Open</button>
+            </div>
+            <div class="live-row" id="profileFilterBar" hidden>
+              <span class="live-hint" id="profileFilterText">Filtered to task profile</span>
+              <button type="button" class="secondary" id="clearProfileFilter" style="flex:0 0 auto;padding:3px 7px;font-size:11.5px">Show all</button>
+            </div>
+            <ul class="live-instances" id="browserList" aria-label="Running browser instances"><li class="live-instance-empty">Looking for running browsers…</li></ul>
             <label class="live-field" for="browserSel">Running <select id="browserSel"></select></label>
             <label class="live-field" for="pageSel">Page <select id="pageSel"></select></label>
             <div class="live-control-row">
               <button type="button" class="danger live-strong" id="controlBtn" aria-pressed="false" title="Send your clicks, scrolling and typing to this browser">● Take control</button>
               <button type="button" class="secondary" id="closeBrowserBtn" hidden title="Close this browser and give the profile back to the workers">Close browser</button>
             </div>
-            <form class="live-card live-open" id="openForm" hidden style="padding:0;border:0">
+            <form class="live-card live-open" id="openForm" hidden>
               <label class="live-field" for="openProfile">Profile <select id="openProfile"></select></label>
+              <label class="live-field" for="openNewProfile">Or new profile <input type="text" id="openNewProfile" placeholder="leave blank to use selected" spellcheck="false" maxlength="120"></label>
               <label class="live-field" for="openUrl">Start at <input type="text" id="openUrl" value="https://www.facebook.com/marketplace/" spellcheck="false"></label>
               <div class="live-row"><button type="submit" class="live-primary live-strong" id="openBtn">Open browser</button><button type="button" class="secondary" id="openCancel" style="flex:0 0 auto">Cancel</button></div>
               <span class="live-hint" id="openHint">Uses the workers' profile, so a login you do here is kept for them. It closes by itself after 10 minutes unused.</span>
             </form>
           </section>
 
-          <section class="live-card" id="bookmarkCard">
-            <h2>Bookmarks</h2>
-            <ul class="live-bookmarks" id="bookmarkList"><li class="live-hint">–</li></ul>
-            <div class="live-row"><button type="button" class="secondary" id="bookmarkAdd" title="Save the page on screen as a bookmark for everyone using this dashboard">☆ Bookmark this page</button></div>
-            <span class="live-hint" id="bookmarkHint" hidden></span>
+          <section class="live-card" id="profilesCard">
+            <div class="live-card-head">
+              <h2>Profiles <span class="live-count" id="profileCount"></span></h2>
+            </div>
+            <ul class="live-profiles" id="profileList" aria-label="Browser profiles"><li class="live-instance-empty">Loading profiles…</li></ul>
           </section>
 
           <section class="live-card" id="collectBar">
@@ -266,8 +309,20 @@
             <button type="button" class="secondary" id="navReload" aria-label="Reload" title="Reload">⟳</button>
             <input type="text" id="urlBox" aria-label="Address" spellcheck="false" autocomplete="off">
             <button type="button" class="live-primary" id="navGo">Open</button>
+            <button type="button" class="secondary" id="bookmarksToggle" aria-expanded="false" aria-controls="bookmarkBar" title="Show or hide Bookmarks bar">☆ Bookmarks</button>
             <button type="button" class="secondary live-toggle" id="rightToggle" aria-pressed="true" aria-controls="rightPanel" title="Show or hide the panel on the right">◨</button>
           </div>
+          <section class="live-bookmark-bar" id="bookmarkBar" aria-label="Bookmarks" hidden>
+            <div class="live-bookmark-bar-head">
+              <h2>Bookmarks</h2>
+              <div class="live-bookmark-bar-actions">
+                <button type="button" class="secondary" id="bookmarkAdd" title="Save the page on screen as a bookmark for everyone using this dashboard">☆ Bookmark this page</button>
+                <button type="button" class="secondary" id="bookmarksClose" aria-label="Close bookmarks bar">×</button>
+              </div>
+            </div>
+            <ul class="live-bookmarks" id="bookmarkList"><li class="live-hint">–</li></ul>
+            <span class="live-hint" id="bookmarkHint" hidden></span>
+          </section>
           <div class="live-stage" id="stage" tabindex="0" aria-label="Live picture of the browser">
             <img id="screen" alt="">
             <div class="live-msg" id="msg">Looking for running browsers…</div>
@@ -318,28 +373,39 @@
                 <button type="button" class="live-rec-btn live-strong" id="recBtn" title="Keep every page, click and key as a reference for building workers">● Start recording</button>
                 <button type="button" class="secondary" id="recSnapBtn" hidden title="Save this page into the recording now">Snapshot now</button>
               </div>
+              <div class="live-rec-id-bar" id="recFinishedBar" hidden>
+                <span>Saved ID:</span>
+                <code id="recFinishedId"></code>
+                <button type="button" class="secondary" id="recCopyIdBtn">Copy ID</button>
+                <a id="recFinishedLink" href="#" target="_blank" rel="noopener">View ↗</a>
+              </div>
               <span class="live-hint" id="recHint">Each recording keeps every page visited (picture, HTML, text) and every click and key with the element it hit. Never what you type into password, email/phone or code fields.</span>
             </section>
-            <table class="live-rec-table"><thead><tr><th>Started</th><th>Label</th><th>Pages</th><th></th></tr></thead><tbody id="recList"><tr><td colspan="4">–</td></tr></tbody></table>
+            <table class="live-rec-table"><thead><tr><th>Started</th><th>Label / ID</th><th>Pages</th><th></th></tr></thead><tbody id="recList"><tr><td colspan="4">–</td></tr></tbody></table>
           </div>
 
           <div class="live-subpanel" id="signinPanel" role="tabpanel" aria-labelledby="signinTab" hidden>
             <section class="live-card">
-              <span class="status" id="authChip" title="Whether this browser is signed in to Facebook">Facebook: –</span>
-              <label class="live-field" for="sessionName">Save this browser's sign-in as <input type="text" id="sessionName" placeholder="session name" maxlength="64"></label>
-              <div class="live-row"><button type="button" class="secondary" id="sessionSave" title="Keep this browser's sign-in (cookies) so it can be put back later">Save session</button></div>
-              <label class="live-field" for="sessionSel">Saved sessions <select id="sessionSel"></select></label>
-              <div class="live-row">
-                <button type="button" class="secondary" id="sessionRestore" title="Put the chosen saved sign-in into this browser">Restore</button>
-                <button type="button" class="secondary" id="sessionDelete" title="Delete the chosen saved session">Delete</button>
+              <span class="live-hint">Checks this browser profile's live sign-in cookies and saves or restores full cookie &amp; storage snapshots on the server.</span>
+              <div class="live-auth-row">
+                <span class="status" id="authChip" title="Whether this browser profile has an active Facebook login cookie">Facebook: –</span>
+                <span class="status" id="goofishAuthChip" title="Whether this browser profile has an active Goofish/Taobao login cookie">Goofish: –</span>
               </div>
-              <span class="live-hint" id="sessionHint">Saved sessions work like a password and stay on the server.</span>
+              <span class="live-hint" id="authDetail">Select a running browser to inspect its cookies.</span>
+              <label class="live-field" for="sessionName">Save this profile's cookies as <input type="text" id="sessionName" placeholder="session name" maxlength="64"></label>
+              <div class="live-row"><button type="button" class="secondary" id="sessionSave" title="Keep this browser's cookies and site storage so it can be restored later">Save snapshot</button></div>
+              <label class="live-field" for="sessionSel">Saved snapshots <select id="sessionSel"></select></label>
+              <div class="live-row">
+                <button type="button" class="secondary" id="sessionRestore" title="Load the chosen saved cookies into this running browser">Restore</button>
+                <button type="button" class="secondary" id="sessionDelete" title="Delete the chosen saved snapshot">Delete</button>
+              </div>
+              <span class="live-hint" id="sessionHint">Saved snapshots work like a password and stay on the server under secrets/sessions/.</span>
             </section>
           </div>
         </aside>
       </div>
     </section>
   </div>
-  <script src="/app/live.js?v=resolve-follow-20261204"></script>
+  <script src="/app/live.js?v=bookmarks-feeds-only-20261205"></script>
 </body>
 </html>

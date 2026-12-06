@@ -55,3 +55,34 @@ services:
       - ./profiles-staging:/app/profiles
       - ./secrets-staging:/app/secrets
     command: ["npm", "run", "marketplace:home:serve", "--", "--host", "0.0.0.0", "--port", "21435"]
+
+  # The staging task worker. It shares the dashboard's network and process namespaces, so
+  # the Live browser reaches its Chromium on 127.0.0.1 exactly like a worker the dashboard
+  # started itself; its DevTools port stays on loopback. scripts/ is the deploy folder's,
+  # so a deploy plus `docker compose up -d --force-recreate --no-deps` loads new code.
+  auto-browser-staging-worker:
+    build: .
+    container_name: marketplace-remote-worker-staging-01
+    network_mode: "service:auto-browser-staging"
+    pid: "service:auto-browser-staging"
+    depends_on:
+      - auto-browser-staging
+    init: true
+    restart: unless-stopped
+    shm_size: "1gb"
+    environment:
+      AUTO_BROWSER_CREDENTIALS_PATH: /app/secrets/credentials.json
+      MARKETPLACE_REMOTE_WORKER_TOKEN: ${MARKETPLACE_STAGING_WORKER_TOKEN:-}
+      MARKETPLACE_LIVE_VIEW: ${MARKETPLACE_STAGING_LIVE_VIEW:-1}
+      REMOTE_WORKER_GOOFISH_PROFILE: /app/profiles/goofish-search-explorer
+    volumes:
+      - ./artifacts-staging:/app/artifacts
+      - ./profiles-staging:/app/profiles
+      - ./secrets-staging:/app/secrets:ro
+      - ./scripts:/app/scripts:ro
+    command: ["node", "scripts/remote-worker-runtime.js",
+      "--host-url", "http://127.0.0.1:21435",
+      "--local-db", "/app/artifacts/remote-workers/generic-staging-remote-worker-01/worker.db",
+      "--worker-id", "generic-staging-remote-worker-01",
+      "--worker-type", "worker_endpoint", "--strategy", "endpoint", "--source-id", "staging-e2e",
+      "--events-file", "/app/artifacts/remote-workers/generic-staging-remote-worker-01/emissions.ndjson"]

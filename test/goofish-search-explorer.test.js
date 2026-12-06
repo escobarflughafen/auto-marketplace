@@ -1,4 +1,8 @@
 const test = require('node:test');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const assert = require('node:assert/strict');
 
 const {
@@ -9,6 +13,7 @@ const {
   goofishItemIdFromUrl,
   goofishListingId,
   parseArgs,
+  runGoofishSearchTask,
   shouldRetryGoofishSearchViaHomepage,
 } = require('../scripts/collect-goofish-search-explorer');
 
@@ -168,6 +173,35 @@ test('search pages keep real results and drop the 猜你喜欢 recommendations',
   assert.deepEqual(searchResultItemsFromDom(undefined).items, []);
 });
 
+test('Goofish collection leaves its operator page open and removes the response listener', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goofish-operator-page-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const args = parseArgs([
+    '--query', 'camera', '--direct-search', '--max-pages', '1', '--db-path', path.join(dir, 'marketplace.db'),
+    '--log-file', path.join(dir, 'collector.log'), '--snapshot-file', path.join(dir, 'snapshot.json'),
+  ]);
+  let currentUrl;
+  let closed = false;
+  const page = Object.assign(new EventEmitter(), {
+    goto: async (url) => { currentUrl = url; },
+    url: () => currentUrl,
+    isClosed: () => closed,
+    close: async () => { closed = true; },
+    waitForSelector: async () => {},
+    waitForTimeout: async () => {},
+    mouse: { wheel: async () => {} },
+    evaluate: async (_fn, pattern) => pattern
+      ? { items: [], noResults: true }
+      : { url: currentUrl, text: '登录后可以更懂你', hasLoginInput: true },
+  });
+  const context = { pages: () => [page], newPage: async () => page };
+
+  const { cycleSummary } = await runGoofishSearchTask(context, args);
+  assert.equal(cycleSummary.collectionStats.stopReason, 'no_results_signed_out');
+  assert.equal(page.isClosed(), false, 'the operator can still inspect the search tab');
+  assert.equal(page.listenerCount('response'), 0);
+});
+
 test('persistent Goofish executor reuses its profile browser and recovers after a crash', async () => {
   const { createGoofishTaskExecutor } = require('../scripts/goofish-task-executor');
   const contexts = [];
@@ -184,7 +218,7 @@ test('persistent Goofish executor reuses its profile browser and recovers after 
     runTask: async (context, options) => {
       calls.push([context, options.query]);
       return { cycleSummary: { collectionStats: {
-        stopReason: options.query === 'crash' ? 'browser_crashed' : 'max_pages',
+        stopReason: { crash: 'browser_crashed', signin: 'no_results_signed_out' }[options.query] || 'max_pages',
       } } };
     },
   });
@@ -198,6 +232,11 @@ test('persistent Goofish executor reuses its profile browser and recovers after 
     assert.deepEqual(closed, [contexts[0]]);
     await worker.run(['--query', 'Nikon']);
     assert.equal(contexts.length, 2);
+    // A sign-in page stays open for the operator to clear in the Live browser.
+    await assert.rejects(worker.run(['--query', 'signin']), /no_results_signed_out/);
+    assert.deepEqual(closed, [contexts[0]]);
+    await worker.run(['--query', 'Fuji']);
+    assert.equal(contexts.length, 2, 'the same browser serves the next task');
   } finally {
     await worker.close();
   }
@@ -208,7 +247,7 @@ test('the browser executor resolves listings in one kept tab and closes the extr
   const { createMarketplaceBrowserTaskExecutor } = require('../scripts/goofish-task-executor');
   const makePage = (name) => ({
     name, closed: false, isClosed() { return this.closed; }, async close() { this.closed = true; },
-    async screenshot(options) { assert.equal(options.type, 'jpeg'); return Buffer.from(`shot of ${name}`); },
+    async screenshot(options) { assert.equal(options.type, 'jpeg'); assert.equal(options.quality, 60); return Buffer.from(`shot of ${name}`); },
   });
   const pages = [makePage('first')];
   const context = {
@@ -227,12 +266,12 @@ test('the browser executor resolves listings in one kept tab and closes the extr
     },
   });
   try {
-    const first = await worker.resolve({ listing_id: 'one' });
+    const first = await worker.resolve({ listing_id: 'one', href: 'https://www.goofish.com/item?id=100000001' });
     assert.equal(first.title, 'one');
     assert.deepEqual(first.screenshot, { contentType: 'image/jpeg', data: Buffer.from('shot of first').toString('base64') },
       'the page picture travels with the detail');
-    await worker.resolve({ listing_id: 'popup' });
-    await worker.resolve({ listing_id: 'two' });
+    await worker.resolve({ listing_id: 'popup', href: 'https://www.goofish.com/item?id=100000002' });
+    await worker.resolve({ listing_id: 'two', href: 'https://www.goofish.com/item?id=100000003' });
     assert.deepEqual(used, ['first', 'first', 'first'], 'every listing opens in the same tab');
     assert.deepEqual(context.pages().map((page) => page.name), ['first'], 'the listing stays on screen; extras are closed');
   } finally {
