@@ -4258,3 +4258,7 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   .hero h1,
   :root[data-theme="classic"] .hero h1 { font-size: 15px; }
 }
+:root[data-theme="terminal"] .hero {
+  padding-top: 0;
+  padding-bottom: 0;
+}
