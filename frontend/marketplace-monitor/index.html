@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=slim-header-2-20261206">
+  <link rel="stylesheet" href="/app/styles.css?v=add-urls-20261206">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -128,19 +128,27 @@
       </div>
       </section>
       <section class="listing-view" id="resolveQueueView">
+        <form class="card add-urls-card" id="addUrlsForm">
+          <label class="settings-field add-urls-field">Add URLs
+            <textarea id="addUrlsInput" rows="4" spellcheck="false" autocomplete="off" placeholder="One per line: Facebook or Goofish listing pages (resolved), plain search pages (searched), or the Marketplace feed (collected)"></textarea>
+          </label>
+          <div class="add-urls-actions">
+            <button type="submit" id="addUrlsButton">Add for the workers</button>
+            <label class="inline-control"><input id="addUrlsForce" type="checkbox"> Resolve again if resolved in the last day</label>
+            <span class="process-meta">Each URL becomes a task (up to 200 at once); follow them on the <a href="#/tasks" id="addUrlsTasksLink">Tasks</a> page.</span>
+          </div>
+          <div id="addUrlsResult" class="add-urls-result" role="status"></div>
+        </form>
         <div class="resolve-toolbar">
-          <input id="manualListingUrl" class="manual-listing-url" type="url" placeholder="Paste Facebook Marketplace URL">
-          <label class="inline-control manual-listing-fetch"><input id="manualListingFetchNow" type="checkbox"> Fetch</label>
-          <button type="button" class="secondary" id="manualListingAddButton">Add URL</button>
           <button type="button" class="secondary" id="queueSelectedButton" disabled hidden>Add Selected</button>
-          <button type="button" class="secondary" id="resolveQueuedButton" disabled>Process Queue</button>
+          <button type="button" class="secondary" id="resolveQueuedButton" disabled>Resolve queued</button>
           <button type="button" class="secondary" id="clearResolveQueueButton" disabled>Clear</button>
           <label class="inline-control resolve-hide-control">
             <input id="hideQueuedResolveCheckbox" type="checkbox" checked>
             Hide queued
           </label>
-          <button type="button" class="secondary" id="resolveSelectedButton" disabled hidden>Process Selected</button>
-          <button type="button" class="secondary" id="resolveCurrentButton">Process View</button>
+          <button type="button" class="secondary" id="resolveSelectedButton" disabled hidden>Resolve selected</button>
+          <button type="button" class="secondary" id="resolveCurrentButton">Resolve view</button>
           <div class="process-meta" id="listingResolveMeta">Resolve queue is ready.</div>
         </div>
         <div class="resolve-queue-panel" id="resolveQueuePanel"></div>
@@ -763,6 +771,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=no-poll-flash-20261206"></script></script>
+  <script type="module" src="/app/app.js?v=add-urls-20261206"></script>
 </body>
 </html>

@@ -108,7 +108,8 @@ const {
   validateArtifactManifest,
 } = require('./remote-worker-contracts');
 const { buildDetailEventContent } = require('./marketplace-listing-events');
-const { INACTIVE_STATUSES, classifyListingUrl, detailMediaItems, sharedListingContent, storeListingDetail } = require('./marketplace-sites');
+const { INACTIVE_STATUSES, classifyListingUrl, detailMediaItems, sharedListingContent, siteById, storeListingDetail } = require('./marketplace-sites');
+const { planUrlIntake } = require('./marketplace-url-intake');
 const { createMarketplaceHomepageListingsPostgresStore } = require('./marketplace-homepage-listings-postgres-store');
 const { createMarketplaceListingMediaPostgresStore } = require('./marketplace-listing-media-postgres-store');
 const { previousLocalBrowserProfileId } = require('./marketplace-task-profile');
@@ -2678,19 +2679,6 @@ function getBacklogListingIdsByQuery(db, options = {}) {
   return db.prepare(query.sql).all(...query.params).map((row) => row.listing_id);
 }
 
-function writeResolveBatchFile(listingIds, metadata = {}) {
-  fs.mkdirSync(RESOLVE_BATCH_DIR, { recursive: true });
-  const createdAt = new Date().toISOString();
-  const safeStamp = createdAt.replace(/[^0-9A-Za-z]/g, '');
-  const filePath = path.join(RESOLVE_BATCH_DIR, `resolve-${safeStamp}-${cryptoRandomSuffix()}.json`);
-  fs.writeFileSync(filePath, JSON.stringify({
-    createdAt,
-    listingIds,
-    metadata,
-  }, null, 2));
-  return filePath;
-}
-
 function cryptoRandomSuffix() {
   return Math.random().toString(36).slice(2, 10);
 }
@@ -2745,99 +2733,6 @@ async function getBacklogListingIdsByQueryAsync(db, options = {}) {
   });
   const { rows } = await db.pool.query(query.sql, query.params);
   return rows.map((row) => row.listing_id);
-}
-
-async function resolveListingsFromViewer(db, body = {}) {
-  const mode = String(body.mode || '').trim();
-  const requestedIds = normalizeListingIds(body.listingIds || body.listingId);
-  const excludeListingIds = normalizeListingIds(body.excludeListingIds || body.excludeListingId);
-  const sort = String(body.sort || '').trim();
-  const sortDirection = String(body.sortDirection || body.sortDir || '').trim();
-  const query = String(body.query || body.q || '').trim();
-  let listingIds = [];
-
-  if (mode === 'listing' || mode === 'selected') {
-    listingIds = await getBacklogListingIdsByIdsAsync(db, requestedIds);
-  } else if (mode === 'update') {
-    listingIds = await getListingIdsByIdsAsync(db, requestedIds);
-  } else if (mode === 'query') {
-    listingIds = await getBacklogListingIdsByQueryAsync(db, { query, sort, sortDirection, excludeListingIds });
-  } else {
-    const error = new Error('Expected resolve mode to be listing, selected, update, or query');
-    error.statusCode = 400;
-    throw error;
-  }
-
-  if (listingIds.length === 0) {
-    const error = new Error(mode === 'update'
-      ? 'No listing rows matched the update request'
-      : 'No pending, error, or processing backlog rows matched the resolve request');
-    error.statusCode = 400;
-    throw error;
-  }
-
-  const filePath = writeResolveBatchFile(listingIds, {
-    mode,
-    query,
-    sort,
-    sortDirection,
-    requestedCount: mode === 'query' ? null : requestedIds.length,
-    excludedCount: excludeListingIds.length,
-  });
-  const args = [
-    '--use-credentials',
-    '--drain',
-    '--status-filter', 'all',
-    '--listing-id-file', filePath,
-    '--limit', String(listingIds.length),
-    '--batch-size', mode === 'listing' ? '1' : '3',
-    ...normalizeScreenshotRuntimeArgs(body.runtimeArgs),
-  ];
-
-  const started = startManagedWorkflow(db, mode === 'listing' || mode === 'update' ? 'backlog-resolve' : 'backlog-worker', args, {
-    allowInternalArgs: true,
-  });
-  return {
-    process: started,
-    listingIds,
-    listingCount: listingIds.length,
-    batchFile: filePath,
-  };
-}
-
-async function resolveQueuedListingsFromViewer(db, body = {}) {
-  refreshResolveQueueRunStatuses(db);
-  const queuedItems = listResolveQueueItems(db, { statuses: ['queued'], limit: 500 });
-  const queuedIds = queuedItems.map((item) => item.listing_id);
-  if (queuedIds.length === 0) {
-    const error = new Error('Resolve queue is empty');
-    error.statusCode = 400;
-    throw error;
-  }
-
-  const result = await resolveListingsFromViewer(db, {
-    mode: 'selected',
-    listingIds: queuedIds,
-    runtimeArgs: body.runtimeArgs,
-  });
-  const dispatchedIds = new Set(result.listingIds);
-  const skippedIds = queuedIds.filter((listingId) => !dispatchedIds.has(listingId));
-  if (skippedIds.length > 0) {
-    clearResolveQueueItems(db, skippedIds, {
-      actor: 'system',
-    });
-  }
-  markResolveQueueDispatched(db, result.listingIds, result.process?.id || '', {
-    actor: 'viewer',
-  });
-  return {
-    ...result,
-    queue: {
-      items: listResolveQueueItems(db),
-      counts: getResolveQueueCounts(db),
-      events: listResolveQueueEvents(db, { limit: 20 }),
-    },
-  };
 }
 
 function startManagedWorkflow(db, workflowId, extraArgs = [], options = {}) {
@@ -3593,14 +3488,7 @@ async function addManualListingLink(db, body = {}) {
   }, {
     linkedAt,
   });
-  let fetch = null;
-  if (body.fetchNow) {
-    fetch = await resolveListingsFromViewer(db, {
-      mode: 'listing',
-      listingId,
-      runtimeArgs: body.runtimeArgs,
-    });
-  }
+  const fetch = null; // a resolve task is queued by the route when asked
   return {
     listing: listingResult.row,
     link,
@@ -3646,14 +3534,7 @@ async function addManualBacklogListing(db, body = {}) {
       sourceKeyword,
     },
   });
-  let fetch = null;
-  if (body.fetchNow) {
-    fetch = await resolveListingsFromViewer(db, {
-      mode: 'listing',
-      listingId,
-      runtimeArgs: body.runtimeArgs,
-    });
-  }
+  const fetch = null; // a resolve task is queued by the route when asked
   return {
     listing: listingResult.row,
     outcome: listingResult.outcome,
@@ -5029,6 +4910,129 @@ function createServer(options) {
     });
     return taskStore;
   }
+  // ---- resolving listings and Add URLs: everything becomes a task for the workers
+  const RESOLVE_BATCH_MAX = 200;
+  const RECENT_RESOLVE_MS = 24 * 3_600_000;
+  const getListing = (listingId) => (db.pool ? db.stores.listings.getHomepageListing(listingId) : getHomepageListing(db, listingId));
+
+  // One listing to resolve, as a task: preferring the browser that saw it, and never two
+  // active resolves of one listing.
+  async function submitListingResolveTask(listing, { batch = '' } = {}) {
+    const listingId = listing.listing_id;
+    const kind = classifyListingUrl(listing.href);
+    if (kind.type !== 'detail' || kind.listingId !== listingId || !['goofish', 'facebook'].includes(kind.site)) {
+      throw Object.assign(new Error('No resolver is available for this marketplace listing.'), { statusCode: 400 });
+    }
+    const previous = db.pool
+      ? await db.stores.workerEvents.getLatestListingEvent(listingId, { eventType: 'listing_observed' })
+      : getLatestListingEvent(db, listingId, { eventType: 'listing_observed' });
+    const provenance = previous?.content || parseSafeJsonObject(previous?.content_json);
+    return (await getTaskStore()).submit({
+      taskId: crypto.randomUUID(),
+      taskSource: 'marketplace-workflow',
+      taskType: 'resolve_backlog_listing',
+      workerType: 'resolver',
+      strategy: `${kind.site}_detail`,
+      entityType: 'listing',
+      entityId: listingId,
+      payload: {
+        workflowLabel: `Resolve ${kind.site === 'facebook' ? 'Facebook' : 'Goofish'} listing`,
+        listingTitle: String(listing.card_title || listing.detail_title || '').slice(0, 500),
+        listing: { listing_id: listingId, source: listing.source, href: kind.href, card_title: String(listing.card_title || '').slice(0, 500) },
+        ...(batch ? { batch: String(batch).slice(0, 80) } : {}),
+      },
+    }, {
+      activeKey: `listing-resolution:${listingId}`,
+      preferredProfile: provenance.taskBrowserProfileId
+        || previousLocalBrowserProfileId(previous?.worker_id, path.resolve('profiles')),
+      preferredWorker: previous?.worker_id || null,
+    });
+  }
+
+  // Many listings: skip ones resolved in the last day unless forced, and cap the batch.
+  async function submitResolveTasks(listingIds, { force = false, batch = '' } = {}) {
+    const ids = normalizeListingIds(listingIds);
+    if (ids.length > RESOLVE_BATCH_MAX) {
+      throw Object.assign(new Error(`At most ${RESOLVE_BATCH_MAX} listings can be resolved at once (${ids.length} asked). Narrow the query or select fewer.`), { statusCode: 400 });
+    }
+    const tasks = [];
+    const skipped = [];
+    for (const listingId of ids) {
+      const listing = await getListing(listingId);
+      if (!listing) { skipped.push({ listingId, reason: 'Listing no longer exists.' }); continue; }
+      const completedAt = Date.parse(listing.detail_completed_at || '');
+      if (!force && Number.isFinite(completedAt) && Date.now() - completedAt < RECENT_RESOLVE_MS) {
+        skipped.push({ listingId, reason: 'Resolved in the last 24 hours.' });
+        continue;
+      }
+      try {
+        tasks.push(await submitListingResolveTask(listing, { batch }));
+      } catch (error) {
+        skipped.push({ listingId, reason: error.message });
+      }
+    }
+    return { tasks, skipped, listingCount: tasks.length };
+  }
+
+  // A listing row for a pasted listing URL, made the way manual capture makes one.
+  async function ensureListingForUrl(entry) {
+    const existing = await getListing(entry.listingId);
+    if (existing) return existing;
+    const seenAt = new Date().toISOString();
+    const source = siteById(entry.site)?.manualSource || 'manual';
+    const card = { listingId: entry.listingId, href: entry.href, title: '', text: 'Added by URL', source, sourceKeyword: 'manual_url' };
+    const upserted = db.pool
+      ? await db.stores.listings.upsertHomepageListingWithStatus(card, { source, sourceKeyword: 'manual_url', seenAt })
+      : upsertHomepageListingWithStatus(db, card, { source, sourceKeyword: 'manual_url', seenAt });
+    const event = {
+      listingId: entry.listingId,
+      eventType: 'listing_observed',
+      eventAt: seenAt,
+      workerId: 'manual',
+      sourceUrl: entry.href,
+      status: upserted.outcome || 'new',
+      content: { listingId: entry.listingId, href: entry.href, source, sourceKeyword: 'manual_url', outcome: upserted.outcome || 'new', site: entry.site, origin: 'add_urls' },
+    };
+    if (db.pool) await db.stores.workerEvents.appendListingEvent(event);
+    else appendListingEvent(db, event);
+    return upserted.row || await getListing(entry.listingId);
+  }
+
+  async function addUrls(body = {}) {
+    const plan = planUrlIntake(body.urls ?? body.url ?? '');
+    if (!plan.entries.length) throw Object.assign(new Error('Paste at least one URL.'), { statusCode: 400 });
+    const batch = String(body.batch || `Added ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`);
+    const store = await getTaskStore();
+    const results = [];
+    for (const entry of plan.entries) {
+      try {
+        if (entry.action === 'resolve') {
+          const listing = await ensureListingForUrl(entry);
+          const { tasks, skipped } = await submitResolveTasks([entry.listingId], { force: body.force === true, batch });
+          results.push(tasks[0]
+            ? { ...entry, task: { taskId: tasks[0].task.taskId, ref: tasks[0].ref, status: tasks[0].status }, title: listing?.card_title || listing?.detail_title || '' }
+            : { ...entry, action: 'skipped', reason: skipped[0]?.reason || 'Not queued.' });
+        } else if (entry.action === 'collect') {
+          const task = buildMarketplaceTask(crypto.randomUUID(), {
+            kind: entry.strategy,
+            query: entry.query,
+            ...(Number.isInteger(body.maxItems) ? { maxItems: body.maxItems } : {}),
+          });
+          task.payload.batch = batch.slice(0, 80);
+          const submitted = await store.submit(task);
+          results.push({ ...entry, task: { taskId: submitted.task.taskId, ref: submitted.ref, status: submitted.status } });
+        } else {
+          results.push(entry);
+        }
+      } catch (error) {
+        results.push({ ...entry, action: 'rejected', reason: error.message });
+      }
+    }
+    const counts = {};
+    for (const entry of results) counts[entry.action] = (counts[entry.action] || 0) + 1;
+    return { batch, results, counts, truncated: plan.truncated };
+  }
+
   const taskApi = createMarketplaceTaskApi({
     getStore: getTaskStore,
     getWorker: (sessionId) => remoteWorkerStore.getRemoteWorkerSession(sessionId),
@@ -5558,7 +5562,10 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const result = await addManualListingLink(db, body);
+        const result = await addManualListingLink(db, { ...body, fetchNow: false });
+        if (body.fetchNow && result.listing?.listing_id) {
+          result.fetch = await submitResolveTasks([result.listing.listing_id], { force: true, batch: 'Linked listing' });
+        }
         writeJson(response, 201, {
           ...purchaseHistoryPayload(db, access, body.documentId || body.document_id || ''),
           listingLink: result,
@@ -5742,6 +5749,19 @@ function createServer(options) {
       return;
     }
 
+    if (requestUrl.pathname === '/api/url-intake' && request.method === 'POST') {
+      if (!access.canWrite) {
+        writeAuthError(response, access);
+        return;
+      }
+      try {
+        writeJson(response, 202, await addUrls(await readRequestJson(request, { maxBytes: 256 * 1024 })));
+      } catch (error) {
+        writeJson(response, error.statusCode || 500, { error: error.message });
+      }
+      return;
+    }
+
     if (requestUrl.pathname === '/api/listings/manual' && request.method === 'POST') {
       if (!access.canWrite) {
         writeAuthError(response, access);
@@ -5749,7 +5769,11 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const result = await addManualBacklogListing(db, body);
+        // "Fetch now" queues a resolve task for the workers
+        const result = await addManualBacklogListing(db, { ...body, fetchNow: false });
+        if (body.fetchNow && result.listing?.listing_id) {
+          result.fetch = await submitResolveTasks([result.listing.listing_id], { force: true, batch: 'Added URL' });
+        }
         writeJson(response, 201, {
           manualListing: result,
           backlog: {
@@ -5821,44 +5845,35 @@ function createServer(options) {
         const listingId = body?.listingId;
         const singleListing = ['listing', 'update'].includes(body?.mode) && typeof listingId === 'string' && listingId;
         if (singleListing) {
-          const listing = db.pool ? await db.stores.listings.getHomepageListing(listingId) : getHomepageListing(db, listingId);
+          const listing = await getListing(listingId);
           if (!listing) {
             writeJson(response, 404, { error: 'Listing no longer exists.' });
             return;
           }
-          const kind = classifyListingUrl(listing.href);
-          if (kind.type !== 'detail' || kind.listingId !== listingId || !['goofish', 'facebook'].includes(kind.site)) {
-            writeJson(response, 400, { error: 'No resolver is available for this marketplace listing.' });
-            return;
-          }
-          const previous = db.pool
-            ? await db.stores.workerEvents.getLatestListingEvent(listingId, { eventType: 'listing_observed' })
-            : getLatestListingEvent(db, listingId, { eventType: 'listing_observed' });
-          const provenance = previous?.content || parseSafeJsonObject(previous?.content_json);
-          const task = await (await getTaskStore()).submit({
-            taskId: crypto.randomUUID(),
-            taskSource: 'marketplace-workflow',
-            taskType: 'resolve_backlog_listing',
-            workerType: 'resolver',
-            strategy: `${kind.site}_detail`,
-            entityType: 'listing',
-            entityId: listingId,
-            payload: {
-              workflowLabel: `Resolve ${kind.site === 'facebook' ? 'Facebook' : 'Goofish'} listing`,
-              listingTitle: String(listing.card_title || listing.detail_title || '').slice(0, 500),
-              listing: { listing_id: listingId, source: listing.source, href: kind.href, card_title: String(listing.card_title || '').slice(0, 500) },
-            },
-          }, {
-            activeKey: `listing-resolution:${listingId}`,
-            preferredProfile: provenance.taskBrowserProfileId
-              || previousLocalBrowserProfileId(previous?.worker_id, path.resolve('profiles')),
-            preferredWorker: previous?.worker_id || null,
-          });
+          const task = await submitListingResolveTask(listing);
           writeJson(response, 202, { task, listingCount: 1 });
           return;
         }
-        const result = await resolveListingsFromViewer(db, body);
-        writeJson(response, 201, result);
+        // several listings (selected rows, or the backlog rows of the current query): one task each
+        const mode = String(body?.mode || '');
+        let ids;
+        if (mode === 'selected') ids = await getBacklogListingIdsByIdsAsync(db, normalizeListingIds(body.listingIds || body.listingId));
+        else if (mode === 'update') ids = normalizeListingIds(body.listingIds || body.listingId);
+        else if (mode === 'query') {
+          ids = await getBacklogListingIdsByQueryAsync(db, {
+            query: String(body.query || body.q || '').trim(),
+            sort: String(body.sort || '').trim(),
+            sortDirection: String(body.sortDirection || body.sortDir || '').trim(),
+            excludeListingIds: normalizeListingIds(body.excludeListingIds || body.excludeListingId),
+          });
+        } else {
+          throw Object.assign(new Error('Expected resolve mode to be listing, selected, update, or query'), { statusCode: 400 });
+        }
+        if (!ids.length) {
+          throw Object.assign(new Error('No pending, error, or processing backlog rows matched the resolve request'), { statusCode: 400 });
+        }
+        const result = await submitResolveTasks(ids, { force: true, batch: mode === 'query' ? 'Resolve view' : 'Resolve selected' });
+        writeJson(response, 202, result);
       } catch (error) {
         writeJson(response, error.statusCode || 500, { error: error.message });
       }
@@ -5948,9 +5963,21 @@ function createServer(options) {
         return;
       }
       try {
-        const body = await readRequestJson(request);
-        const result = await resolveQueuedListingsFromViewer(db, body);
-        writeJson(response, 201, result);
+        await readRequestJson(request);
+        // the queued listings become resolve tasks for the workers, and leave the queue
+        const queued = await listResolveQueueItemsAsync(db, { statuses: ['queued'], limit: RESOLVE_BATCH_MAX });
+        const ids = queued.map((item) => item.listing_id).filter(Boolean);
+        if (!ids.length) throw Object.assign(new Error('Resolve queue is empty'), { statusCode: 400 });
+        const result = await submitResolveTasks(ids, { force: true, batch: 'Resolve queue' });
+        await clearResolveQueueItemsAsync(db, ids, { actor: 'system' });
+        writeJson(response, 202, {
+          ...result,
+          queue: {
+            items: await listResolveQueueItemsAsync(db),
+            counts: await getResolveQueueCountsAsync(db),
+            events: await listResolveQueueEventsAsync(db, { limit: 30 }),
+          },
+        });
       } catch (error) {
         writeJson(response, error.statusCode || 500, { error: error.message });
       }

@@ -781,6 +781,11 @@ export function createListingsViewer(config = {}) {
     manualListingUrl: document.getElementById('manualListingUrl'),
     manualListingFetchNow: document.getElementById('manualListingFetchNow'),
     manualListingAddButton: document.getElementById('manualListingAddButton'),
+    addUrlsForm: document.getElementById('addUrlsForm'),
+    addUrlsInput: document.getElementById('addUrlsInput'),
+    addUrlsForce: document.getElementById('addUrlsForce'),
+    addUrlsButton: document.getElementById('addUrlsButton'),
+    addUrlsResult: document.getElementById('addUrlsResult'),
     manualListingAddBacklogButton: document.getElementById('manualListingAddBacklogButton'),
     manualListingDialog: document.getElementById('manualListingDialog'),
     manualListingForm: document.getElementById('manualListingForm'),
@@ -1911,9 +1916,7 @@ export function createListingsViewer(config = {}) {
         watchResolveTask(result.task.task?.taskId, payload.listingId);
         return result;
       }
-      const processId = result.process?.id || '';
-      renderResolveControls(`${result.listingCount} listing(s) sent to detail worker${processId ? ' ' + processId : ''}.`);
-      watchResolveProcess(processId);
+      renderResolveControls(resolveTasksMessage(result));
       state.table?.deselectRow?.();
       return result;
     } catch (error) {
@@ -1923,6 +1926,69 @@ export function createListingsViewer(config = {}) {
     } finally {
       state.resolving = false;
       renderResolveControls();
+    }
+  }
+
+  function resolveTasksMessage(result = {}) {
+    const queued = result.tasks?.length || 0;
+    const skipped = result.skipped || [];
+    const parts = [`${queued} resolve task${queued === 1 ? '' : 's'} queued for the workers`];
+    if (skipped.length) {
+      const reasons = {};
+      for (const item of skipped) reasons[item.reason] = (reasons[item.reason] || 0) + 1;
+      parts.push(`${skipped.length} skipped (${Object.entries(reasons).map(([reason, n]) => `${n}: ${reason}`).join('; ')})`);
+    }
+    return `${parts.join(' · ')}.`;
+  }
+
+  const ADD_URL_ACTIONS = {
+    resolve: 'Resolve queued',
+    collect: 'Collect queued',
+    skipped: 'Skipped',
+    duplicate: 'Repeated',
+    rejected: 'Not added',
+  };
+
+  function renderAddUrlsResult(result) {
+    if (!els.addUrlsResult) return;
+    const counts = result.counts || {};
+    const added = (counts.resolve || 0) + (counts.collect || 0);
+    const summary = [`${added} added`];
+    for (const action of ['skipped', 'duplicate', 'rejected']) if (counts[action]) summary.push(`${counts[action]} ${ADD_URL_ACTIONS[action].toLowerCase()}`);
+    if (result.truncated) summary.push(`${result.truncated} over the 200 limit were not read`);
+    const rows = (result.results || []).map((entry) => {
+      const what = entry.task
+        ? `${entry.task.ref} · ${entry.action === 'resolve' ? `resolve ${entry.title || entry.listingId}` : entry.query ? `${entry.site} search “${entry.query}”` : 'Facebook feed'}`
+        : entry.reason || '';
+      return `<li class="add-urls-${escapeHtml(entry.action)}"><span class="status">${escapeHtml(ADD_URL_ACTIONS[entry.action] || entry.action)}</span> `
+        + `<span class="add-urls-what">${escapeHtml(what)}</span><br><code>${escapeHtml(entry.url)}</code></li>`;
+    }).join('');
+    els.addUrlsResult.innerHTML = `<p class="process-meta">${escapeHtml(summary.join(' · '))} — batch “${escapeHtml(result.batch || '')}”.</p><ul class="add-urls-list">${rows}</ul>`;
+  }
+
+  async function addUrlsForWorkers() {
+    const urls = String(els.addUrlsInput?.value || '').trim();
+    if (!urls) {
+      if (els.addUrlsResult) els.addUrlsResult.textContent = 'Paste at least one URL.';
+      return;
+    }
+    if (els.addUrlsButton) els.addUrlsButton.disabled = true;
+    if (els.addUrlsResult) els.addUrlsResult.textContent = 'Adding…';
+    try {
+      const result = await fetchJson('/api/url-intake', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ urls, force: Boolean(els.addUrlsForce?.checked) }),
+      });
+      renderAddUrlsResult(result);
+      // keep the lines that were not added, so they can be fixed and sent again
+      const kept = (result.results || []).filter((entry) => entry.action === 'rejected').map((entry) => entry.url);
+      if (els.addUrlsInput) els.addUrlsInput.value = kept.join('\n');
+      await loadRows();
+    } catch (error) {
+      if (els.addUrlsResult) els.addUrlsResult.textContent = error.message || 'The URLs could not be added.';
+    } finally {
+      if (els.addUrlsButton) els.addUrlsButton.disabled = false;
     }
   }
 
@@ -1945,9 +2011,10 @@ export function createListingsViewer(config = {}) {
         }),
       });
       const listingId = result.manualListing?.listing?.listing_id || '';
-      const processId = result.manualListing?.fetch?.process?.id || '';
-      renderResolveControls(processId
-        ? `Added ${listingId} and started fetch ${processId}.`
+      const fetchTask = result.manualListing?.fetch?.tasks?.[0];
+      const processId = fetchTask?.ref || '';
+      renderResolveControls(fetchTask
+        ? `Added ${listingId}; resolve task ${fetchTask.ref} queued.`
         : `Added ${listingId || 'listing'} to backlog.`);
       if (els.manualListingUrl && options.clearToolbar !== false) els.manualListingUrl.value = '';
       if (els.manualListingFetchNow && options.clearToolbar !== false) els.manualListingFetchNow.checked = false;
@@ -1955,7 +2022,7 @@ export function createListingsViewer(config = {}) {
       if (els.manualListingDialogFetchNow) els.manualListingDialogFetchNow.checked = false;
       if (els.manualListingDialogStatus) {
         els.manualListingDialogStatus.textContent = processId
-          ? `Fetch started: ${processId}.`
+          ? `Resolve task ${processId} queued.`
           : 'Added to backlog.';
       }
       els.manualListingDialog?.close();
@@ -2236,9 +2303,7 @@ export function createListingsViewer(config = {}) {
         body: JSON.stringify({ runtimeArgs: runtimeArgs() }),
       });
       applyResolveQueuePayload(result.queue || {});
-      const processId = result.process?.id || '';
-      renderResolveControls(`${result.listingCount} queued listing(s) sent to detail worker${processId ? ' ' + processId : ''}.`);
-      watchResolveProcess(processId);
+      renderResolveControls(resolveTasksMessage(result));
       await loadRows();
     } catch (error) {
       renderResolveControls(`Queued detail worker start issue: ${error.message}`);
@@ -2588,6 +2653,16 @@ export function createListingsViewer(config = {}) {
       }).catch((error) => {
         alert(error.message || 'Listing URL could not be added.');
       });
+    });
+    els.addUrlsForm?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void addUrlsForWorkers();
+    });
+    els.addUrlsInput?.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        void addUrlsForWorkers();
+      }
     });
     els.resolveSelectedButton.addEventListener('click', resolveSelected);
     els.resolveCurrentButton.addEventListener('click', resolveCurrentView);
