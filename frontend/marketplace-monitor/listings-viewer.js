@@ -495,12 +495,19 @@ function queryWithTitleKeyword(query, keyword, { append = false } = {}) {
   return [...parts, clause].join(' | ');
 }
 
+// The stage queryWithPriceRange writes: where [currency == "X" and ]price >= a and price <= b
+const PRICE_RANGE_STAGE = /^where\s+(?:currency\s*==\s*(?:"[^"]*"|'[^']*'|\w+)\s+and\s+)?price\s*>=\s*-?\d+(?:\.\d+)?\s+and\s+price\s*<=\s*-?\d+(?:\.\d+)?$/i;
+
 function queryWithPriceRange(query, min, max, currency) {
   const currencyFilter = currency ? `currency == ${quoteQueryValue(currency)} and ` : '';
   const rangeClause = `where ${currencyFilter}price >= ${formatQueryNumber(min)} and price <= ${formatQueryNumber(max)}`;
   const text = String(query || '').trim();
   if (!text) return `listings | ${rangeClause}`;
-  const parts = text.split('|').map((part) => part.trim()).filter(Boolean);
+  // a range picked earlier from the price chart is replaced, not stacked: the new range
+  // is picked from the chart of the current results, so it already lies inside the old one
+  const parts = text.split('|').map((part) => part.trim()).filter(Boolean)
+    .filter((part) => !PRICE_RANGE_STAGE.test(part));
+  if (!parts.length) return `listings | ${rangeClause}`;
   if (parts.length === 1 && !/^(listings|where|sort|order|take|limit|skip|offset|summarize|count)\b/i.test(parts[0])) {
     return `listings | where text contains ${quoteQueryValue(parts[0])} and ${rangeClause.slice(6)}`;
   }

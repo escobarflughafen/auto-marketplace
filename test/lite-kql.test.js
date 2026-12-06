@@ -120,3 +120,31 @@ test('buildPostgresLiteListingsStatsQueries groups native prices by currency in 
   assert.doesNotMatch(stats.priceCounts.sql, /LIMIT \?/);
   assert.deepEqual(stats.priceCounts.params, [2000, '%pentax%', '%pentax%', 'queued-a']);
 });
+
+test('repeated and overlapping number filters fold into one range per field', () => {
+  const show = (node) => (node.type === 'and' ? `${show(node.left)} & ${show(node.right)}`
+    : node.type === 'or' ? `(${show(node.left)} | ${show(node.right)})`
+      : `${node.field} ${node.operator} ${node.values.map((value) => value.value).join('..')}`);
+  const plan = (query) => planLiteKql(parseLiteKql(query));
+
+  // what the price chart used to produce after three drill-downs
+  const stacked = plan('listings | where currency == "CAD" and price >= 1 and price <= 2750.83 | where currency == "CAD" and price >= 1 and price <= 442.5 | where currency == "CAD" and price >= 11.67 and price <= 22.33');
+  assert.equal(show(stacked.expression), 'price between 11.67..22.33 & currency == CAD');
+  assert.deepEqual(stacked.diagnostics, []);
+
+  assert.equal(show(plan('listings | where price > 10 and price >= 10 and price < 50').expression), 'price > 10 & price < 50', 'strict bounds stay strict');
+  assert.equal(show(plan('listings | where price >= 5 | where price between 20 .. 8').expression), 'price between 8..20');
+  assert.equal(show(plan('listings | where price >= 100').expression), 'price >= 100');
+  assert.equal(show(plan('listings | where rank >= 3 and price <= 9 and rank <= 7').expression), 'rank between 3..7 & price <= 9');
+  // OR branches are not merged across
+  assert.equal(show(plan('listings | where price <= 10 or price >= 100').expression), '(price <= 10 | price >= 100)');
+
+  // the SQL mentions the price expression once instead of eight times, on both dialects
+  const once = buildLiteListingsQuery({ query: 'listings | where currency == "CAD" and price >= 11.67 and price <= 22.33' });
+  const many = buildLiteListingsQuery({ query: 'listings | where currency == "CAD" and price >= 1 and price <= 2750.83 | where currency == "CAD" and price >= 11.67 and price <= 22.33' });
+  assert.equal(many.sql, once.sql);
+  assert.deepEqual(many.params, once.params);
+  const pg = buildPostgresLiteCountQuery({ query: 'listings | where price >= 1 and price <= 500 | where price >= 10 and price <= 50' });
+  assert.match(pg.sql, /BETWEEN \$\d+ AND \$\d+/);
+  assert.equal(pg.sql.split('BETWEEN').length, 2);
+});
