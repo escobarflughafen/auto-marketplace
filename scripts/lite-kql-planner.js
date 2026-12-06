@@ -83,10 +83,83 @@ function rebuildAnd(items) {
   return items.reduce((left, right) => (left ? { type: 'and', left, right } : right), null);
 }
 
+const RANGE_OPERATORS = new Set(['>=', '>', '<=', '<', 'between']);
+
+function numberOf(value) {
+  const parsed = Number.parseFloat(String(value?.value ?? value ?? '').replace(/,/g, ''));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function conditionKey(node) {
+  return JSON.stringify([node.field, node.operator, (node.values || []).map((value) => [value?.type, value?.value])]);
+}
+
+// Within one AND list: drop repeated conditions, and fold the bounds on each number field
+// into its tightest range, so "where price >= 1 and price <= 500 | where price >= 10 and
+// price <= 50" plans as one "price between 10 .. 50". Each mention of a computed field
+// (price is a long SQL expression) costs a full evaluation per row, so this matters.
+function mergeAndConditions(items) {
+  const seen = new Set();
+  const ranges = new Map();
+  const out = [];
+  for (const node of items) {
+    if (node?.type !== 'condition' || node.invalid || !node.fieldMeta) {
+      out.push(node);
+      continue;
+    }
+    const key = conditionKey(node);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const field = node.fieldMeta;
+    const values = (node.values || []).map(numberOf);
+    if (field.type !== 'number' || field.eventRun || !RANGE_OPERATORS.has(node.operator) || values.some((value) => value === null)) {
+      out.push(node);
+      continue;
+    }
+    let range = ranges.get(node.field);
+    if (!range) {
+      range = { field: node.field, fieldMeta: field, lower: null, upper: null, slot: out.length };
+      ranges.set(node.field, range);
+      out.push(range);
+    }
+    const tighten = (side, value, inclusive) => {
+      const current = range[side];
+      const better = !current
+        || (side === 'lower' ? value > current.value : value < current.value)
+        || (value === current.value && !inclusive && current.inclusive);
+      if (better) range[side] = { value, inclusive };
+    };
+    if (node.operator === 'between') {
+      tighten('lower', Math.min(values[0], values[1]), true);
+      tighten('upper', Math.max(values[0], values[1]), true);
+    } else if (node.operator === '>=' || node.operator === '>') {
+      tighten('lower', values[0], node.operator === '>=');
+    } else {
+      tighten('upper', values[0], node.operator === '<=');
+    }
+  }
+  const number = (value) => ({ type: 'number', value, raw: String(value) });
+  const conditionFor = (range, operator, values) => ({
+    type: 'condition', field: range.field, fieldMeta: range.fieldMeta, operator, values,
+    cost: conditionCost(range.fieldMeta, operator),
+  });
+  return out.flatMap((node) => {
+    if (!node || node.type === 'condition' || !('slot' in node)) return [node];
+    const { lower, upper, fieldMeta } = node;
+    if (lower?.inclusive && upper?.inclusive && operatorAllowed(fieldMeta, 'between')) {
+      return [conditionFor(node, 'between', [number(lower.value), number(upper.value)])];
+    }
+    return [
+      ...(lower ? [conditionFor(node, lower.inclusive ? '>=' : '>', [number(lower.value)])] : []),
+      ...(upper ? [conditionFor(node, upper.inclusive ? '<=' : '<', [number(upper.value)])] : []),
+    ];
+  });
+}
+
 function optimizeExpression(node) {
   if (!node) return null;
   if (node.type === 'and') {
-    return rebuildAnd(flattenAnd(node).sort((a, b) => (a.cost || 100) - (b.cost || 100)));
+    return rebuildAnd(mergeAndConditions(flattenAnd(node)).sort((a, b) => (a.cost || 100) - (b.cost || 100)));
   }
   if (node.type === 'or') {
     return {

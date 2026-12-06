@@ -212,7 +212,7 @@ test('listBacklogCandidates builds PostgreSQL filters and bounded limits', async
     assert.match(sql, /lower\(source_keyword\) LIKE \$2/);
     assert.match(sql, /listing_id IN \(\$3, \$4\)/);
     assert.match(sql, /last_seen_at >= \$5/);
-    assert.match(sql, /LIMIT \$6/);
+    assert.match(sql, /LIMIT \$6 OFFSET \$7/);
     assert.deepEqual(params, [
       'search',
       '%pentax%',
@@ -220,6 +220,7 @@ test('listBacklogCandidates builds PostgreSQL filters and bounded limits', async
       'listing-b',
       '2026-05-01T00:00:00.000Z',
       200,
+      0,
     ]);
     return [listingRow({ listing_id: 'listing-a', detail_attempts: '1' })];
   });
@@ -496,4 +497,19 @@ test('recoverStaleProcessingHomepageListings emits interrupted events and releas
   assert.equal(events[0].eventType, 'detail_capture_interrupted');
   assert.equal(events[0].status, 'interrupted');
   assert.equal(events[0].content.recovery.reason, 'alpha_stale_claim_recovery');
+});
+
+test('countBacklogCandidates counts with the same PostgreSQL filters, and listBacklogCandidates pages', async () => {
+  const seen = [];
+  const pool = createFakePool((sql, params) => {
+    seen.push({ sql, params });
+    return /COUNT\(\*\)/.test(sql) ? [{ total: 7 }] : [];
+  });
+  const store = createMarketplaceHomepageListingsPostgresStore({ pool });
+  assert.equal(await store.countBacklogCandidates({ statusFilter: 'pending', sourceFilter: 'search' }), 7);
+  assert.match(seen[0].sql, /SELECT COUNT\(\*\)::int AS total[\s\S]*detail_status = 'pending'[\s\S]*source = \$1/);
+  assert.deepEqual(seen[0].params, ['search']);
+  await store.listBacklogCandidates({ statusFilter: 'pending', limit: 25, offset: 50 });
+  assert.match(seen[1].sql, /LIMIT \$1 OFFSET \$2/);
+  assert.deepEqual(seen[1].params, [25, 50]);
 });

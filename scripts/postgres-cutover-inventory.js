@@ -41,6 +41,7 @@ const COVERED_POSTGRES_EXPORTS = new Set([
   'getHomepageListing',
   'getHomepageListingCounts',
   'listBacklogCandidates',
+  'countBacklogCandidates',
   'claimNextPendingHomepageListing',
   'markHomepageListingFailed',
   'releaseHomepageListingClaim',

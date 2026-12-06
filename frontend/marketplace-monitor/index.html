@@ -26,8 +26,8 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=no-poll-flash-20261206">
-  <link rel="stylesheet" href="/app/terminal.css?v=ui-consistency-20261204">
+  <link rel="stylesheet" href="/app/styles.css?v=add-urls-20261206">
+  <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
   <div class="shell">
@@ -35,7 +35,7 @@
       <button type="button" class="hero-brand hero-home-button" id="homeRouteButton" aria-label="Go to listings">
         <span class="route-badge route-badge-market">M</span>
         <div>
-          <h1>Marketplace<br>Monitor</h1>
+          <h1>Marketplace Monitor</h1>
         </div>
       </button>
     </section>
@@ -128,22 +128,56 @@
       </div>
       </section>
       <section class="listing-view" id="resolveQueueView">
+        <form class="card add-urls-card" id="addUrlsForm">
+          <label class="settings-field add-urls-field">Add URLs
+            <textarea id="addUrlsInput" rows="4" spellcheck="false" autocomplete="off" placeholder="One per line: Facebook or Goofish listing pages (resolved), plain search pages (searched), or the Marketplace feed (collected)"></textarea>
+          </label>
+          <div class="add-urls-actions">
+            <button type="submit" id="addUrlsButton">Add for the workers</button>
+            <label class="inline-control"><input id="addUrlsForce" type="checkbox"> Resolve again if resolved in the last day</label>
+            <span class="process-meta">Each URL becomes a task (up to 200 at once); follow them on the <a href="#/tasks" id="addUrlsTasksLink">Tasks</a> page.</span>
+          </div>
+          <div id="addUrlsResult" class="add-urls-result" role="status"></div>
+        </form>
         <div class="resolve-toolbar">
-          <input id="manualListingUrl" class="manual-listing-url" type="url" placeholder="Paste Facebook Marketplace URL">
-          <label class="inline-control manual-listing-fetch"><input id="manualListingFetchNow" type="checkbox"> Fetch</label>
-          <button type="button" class="secondary" id="manualListingAddButton">Add URL</button>
           <button type="button" class="secondary" id="queueSelectedButton" disabled hidden>Add Selected</button>
-          <button type="button" class="secondary" id="resolveQueuedButton" disabled>Process Queue</button>
-          <button type="button" class="secondary" id="clearResolveQueueButton" disabled>Clear</button>
+          <button type="button" class="secondary" id="resolveQueuedButton" disabled hidden>Resolve queued</button>
+          <button type="button" class="secondary" id="clearResolveQueueButton" disabled hidden>Clear</button>
           <label class="inline-control resolve-hide-control">
             <input id="hideQueuedResolveCheckbox" type="checkbox" checked>
-            Hide queued
+            Hide listings being resolved
           </label>
-          <button type="button" class="secondary" id="resolveSelectedButton" disabled hidden>Process Selected</button>
-          <button type="button" class="secondary" id="resolveCurrentButton">Process View</button>
+          <button type="button" class="secondary" id="resolveSelectedButton" disabled hidden>Resolve selected</button>
+          <button type="button" class="secondary" id="resolveCurrentButton">Resolve view</button>
           <div class="process-meta" id="listingResolveMeta">Resolve queue is ready.</div>
         </div>
         <div class="resolve-queue-panel" id="resolveQueuePanel"></div>
+        <section class="card resolve-tasks-card">
+          <div class="resolve-queue-header">
+            <div><div class="label">Resolve tasks</div>
+            <div class="process-meta">Every listing sent to the workers to resolve, newest first. Click a listing to open it; the Tasks page shows each task's attempts.</div></div>
+          </div>
+          <form class="task-run-filters" id="resolveTaskFilters" role="search">
+            <label class="settings-field task-run-search">Search<input type="search" name="q" maxlength="200" placeholder="Listing title, ID, error, worker or FD-…" autocomplete="off"></label>
+            <label class="settings-field">Status<select name="status">
+              <option value="">Any</option>
+              <option value="active">In progress (any)</option>
+              <option value="queued">Queued</option>
+              <option value="running">Running</option>
+              <option value="succeeded">Completed</option>
+              <option value="failed">Failed</option>
+              <option value="cancelled">Cancelled</option>
+            </select></label>
+            <label class="settings-field">Site<select name="site">
+              <option value="">Any</option>
+              <option value="facebook">Facebook</option>
+              <option value="goofish">Goofish</option>
+            </select></label>
+            <button type="reset" class="secondary">Clear</button>
+            <span class="process-meta task-run-count" id="resolveTaskCount" role="status"></span>
+          </form>
+          <div class="utility-table" id="resolveTasksTable" aria-label="Resolve tasks"></div>
+        </section>
       </section>
       <section class="listing-view" id="resolveQueueAuditView">
         <div class="resolve-queue-panel" id="resolveQueueAuditPanel"></div>
@@ -169,6 +203,7 @@
               <option value="homepage">Homepage</option>
               <option value="search">Search</option>
               <option value="manual">Manual</option>
+              <option value="goofish">Goofish</option>
               <option value="ebay">eBay</option>
             </select>
           </label>
@@ -192,19 +227,10 @@
               <option value="first_seen">First seen</option>
             </select>
           </label>
-          <label class="inline-control">
-            Limit
-            <select id="backlogLimit">
-              <option value="25">25</option>
-              <option value="50" selected>50</option>
-              <option value="100">100</option>
-              <option value="200">200</option>
-            </select>
-          </label>
           <button type="button" class="secondary" id="refreshBacklogButton">Refresh</button>
-          <button type="button" class="secondary" id="manualListingAddBacklogButton">Add URL</button>
-          <button type="button" class="secondary" id="queueBacklogSelectedButton" disabled>Add Selected</button>
-          <button type="button" class="secondary" id="queueBacklogVisibleButton" disabled>Add Visible</button>
+          <button type="button" class="secondary" id="manualListingAddBacklogButton">Add URLs…</button>
+          <button type="button" class="secondary" id="queueBacklogSelectedButton" disabled>Resolve selected</button>
+          <button type="button" class="secondary" id="queueBacklogVisibleButton" disabled>Resolve this page</button>
         </div>
         <div class="backlog-advanced">
           <label class="inline-control">
@@ -224,30 +250,8 @@
             <input id="backlogRetryDelaySeconds" type="number" min="0" value="300">
           </label>
         </div>
-        <div class="results-meta" id="backlogMeta">Backlog queue not loaded yet.</div>
-        <div class="tablewrap backlog-tablewrap" tabindex="0">
-          <table class="backlog-table">
-            <thead>
-              <tr>
-                <th><input id="selectAllBacklogRows" type="checkbox" aria-label="Select all backlog rows"></th>
-                <th>#</th>
-                <th>Status</th>
-                <th>ID</th>
-                <th>Rank</th>
-                <th>Attempts</th>
-                <th>Source</th>
-                <th>Keyword</th>
-                <th>Last seen</th>
-                <th>Started</th>
-                <th>Completed</th>
-                <th>Title</th>
-              </tr>
-            </thead>
-            <tbody id="backlogTableBody">
-              <tr><td colspan="12" class="empty-state">Backlog preview appears here.</td></tr>
-            </tbody>
-          </table>
-        </div>
+        <div class="results-meta" id="backlogMeta">Listings not yet resolved. Select rows and resolve them, or resolve the whole page; each becomes a task for the workers.</div>
+        <div class="utility-table" id="backlogTable" aria-label="Backlog"></div>
       </section>
       </section>
 
@@ -763,6 +767,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=no-poll-flash-20261206"></script></script>
+  <script type="module" src="/app/app.js?v=backlog-table-20261206"></script>
 </body>
 </html>

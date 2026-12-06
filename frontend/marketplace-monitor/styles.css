@@ -4224,3 +4224,72 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .tabulator .tabulator-alert {
   display: none !important;
 }
+
+/* Slim head bar: one line, body-size bold title, small badge (all themes) */
+.hero {
+  min-height: 0;
+  margin-bottom: 8px;
+}
+.hero-brand {
+  gap: 0.5rem;
+  padding: 7px 10px 7px 0;
+}
+.hero .route-badge {
+  width: 22px;
+  height: 22px;
+  font-size: 12px;
+}
+.hero h1,
+:root[data-theme="classic"] .hero h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:root[data-theme="classic"] .hero-brand {
+  display: grid;
+  padding: 7px 0;
+}
+@media (max-width: 800px) {
+  .hero h1,
+  :root[data-theme="classic"] .hero h1 { font-size: 15px; }
+}
+
+/* Add URLs (Listings > Resolve Queue): paste URLs, each becomes a task */
+.add-urls-card {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.add-urls-field textarea {
+  width: 100%;
+  min-height: 88px;
+  font: 12.5px/1.4 var(--mono);
+  resize: vertical;
+}
+.add-urls-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+}
+.add-urls-actions button { min-height: 36px; }
+.add-urls-result:empty { display: none; }
+.add-urls-list {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+  max-height: 320px;
+  overflow: auto;
+}
+.add-urls-list li { font-size: 12.5px; line-height: 1.35; }
+.add-urls-list code { color: var(--muted); word-break: break-all; }
+.add-urls-list .add-urls-resolve .status,
+.add-urls-list .add-urls-collect .status { color: var(--good, #1f7a3a); border-color: currentColor; }
+.add-urls-list .add-urls-rejected .status { color: var(--bad, #b42318); border-color: currentColor; }

@@ -88,7 +88,7 @@
 
 /* the hero becomes a status strip rather than a masthead */
 :root[data-theme="terminal"] .hero {
-  padding: 6px 12px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--line);
   gap: 10px;
 }

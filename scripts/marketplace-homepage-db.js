@@ -1463,8 +1463,19 @@ function listBacklogCandidates(db, options = {}) {
       ${parts.extraWhereSql}
     ORDER BY
       ${parts.orderSql}
-    LIMIT ?
-  `).all(...parts.params, limit);
+    LIMIT ? OFFSET ?
+  `).all(...parts.params, limit, Math.max(0, Number.parseInt(options.offset, 10) || 0));
+}
+
+// How many listings the backlog controls match, for the Backlog tab's pager.
+function countBacklogCandidates(db, options = {}) {
+  const parts = buildBacklogCandidateQueryParts(options);
+  return db.prepare(`
+    SELECT COUNT(*) AS total
+    FROM homepage_listings
+    WHERE ${parts.statusWhereSql}
+      ${parts.extraWhereSql}
+  `).get(...parts.params).total;
 }
 
 function claimNextPendingHomepageListing(db, options = {}) {
@@ -5537,6 +5548,7 @@ module.exports = {
   getHomepageListing,
   upsertListingMediaForListing,
   listListingMedia,
+  countBacklogCandidates,
   listBacklogCandidates,
   claimNextPendingHomepageListing,
   markHomepageListingProcessed,
