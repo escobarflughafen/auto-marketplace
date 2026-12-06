@@ -22,7 +22,7 @@
       document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', colorScheme);
     })();
   </script>
-  <link rel="stylesheet" href="/app/styles.css?v=browsers-fullwidth-20261205">
+  <link rel="stylesheet" href="/app/styles.css?v=mobile-overflow-20261205">
   <link rel="stylesheet" href="/app/terminal.css?v=ui-consistency-20261204">
   <style>
     /* Live-browser-only layout. Colours, type and controls come from styles.css; the sizes
@@ -39,7 +39,7 @@
        control, because then the wheel scrolls the remote browser. */
     .live-app [hidden] { display: none !important; }
     html.live-page .shell { max-width: none; min-height: 0; height: 100%; display: flex; flex-direction: column; padding: 12px 16px; }
-    html.live-page .workspace-surface { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; border-radius: 8px; overflow: hidden; }
+    html.live-page .workspace-surface { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
     /* side panes slide: their column animates to 0 when collapsed; drag the bar between a
        pane and the picture to resize it (double-click the bar or use ◧ / ◨ to collapse) */
     .live-app { --live-left: 280px; --live-right: 420px; flex: 1 1 auto; min-height: 0; display: grid;
@@ -82,14 +82,14 @@
     .live-primary:not(:disabled):hover { background: var(--accent); color: #fff; filter: brightness(1.12); }
     .live-rec-btn:not(.danger) { background: var(--panel); color: var(--bad); border: 1px solid var(--bad); }
     .live-rec-btn:not(.danger):not(:disabled):hover { background: var(--bad); color: #fff; }
-    .live-open { padding: 8px 10px; border: 1px solid var(--accent); border-radius: 6px; background: var(--fill); box-shadow: inset 3px 0 0 var(--accent); }
+    .live-open { padding: 8px 10px; border: 2px solid var(--line); border-radius: var(--radius-panel); background: var(--accent-soft); }
     .live-hint { font: 12px/1.45 var(--mono); color: var(--muted); }
     .live-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
     .live-card-head h2 { margin: 0; }
     .live-card-head button { padding: 3px 8px; font-size: 12px; }
     .live-instances { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
-    .live-instance { display: flex; flex-direction: column; gap: 4px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); cursor: pointer; }
-    .live-instance.active { border-color: var(--accent); box-shadow: inset 2px 0 0 var(--accent); }
+    .live-instance { display: flex; flex-direction: column; gap: 4px; padding: 7px 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--panel); cursor: pointer; }
+    .live-instance.active { border-color: var(--line); background: var(--accent-soft); }
     .live-instance-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
     .live-instance-name { font-weight: 700; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .live-instance-meta { font: 11.5px/1.35 var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -97,24 +97,30 @@
     .live-instance-actions button { padding: 3px 7px; font-size: 11.5px; }
     .live-instance-empty { padding: 6px 2px; font: 12px/1.4 var(--mono); color: var(--muted); }
     .live-profiles { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-    .live-profile-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--panel); }
+    .live-profile-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--panel); }
     .live-profile-name { font: 12px/1.35 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
     .live-profile-row button { flex: 0 0 auto; padding: 2px 7px; font-size: 11.5px; }
-    .live-rec-id-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--fill); font: 12px/1.4 var(--mono); }
+    .live-rec-id-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--accent-soft); font: 12px/1.4 var(--mono); }
     .live-rec-id-bar code { font-weight: 700; color: var(--ink); user-select: all; }
     .live-rec-id-bar button { padding: 2px 7px; font-size: 11.5px; }
     .live-rec-id-sub { display: block; font: 11px/1.35 var(--mono); color: var(--muted); user-select: all; }
     .live-auth-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-    .live-bookmarks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-    .live-bookmark { display: flex; gap: 4px; align-items: center; }
-    .live-bookmark > button.go { flex: 1 1 auto; min-width: 0; display: flex; justify-content: space-between; gap: 6px; padding: 5px 8px; text-align: left; font-size: 12.5px; }
+    .live-bookmarks { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .live-bookmark { display: inline-flex; gap: 4px; align-items: center; max-width: 100%; }
+    .live-bookmark > button.go { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; text-align: left; font-size: 12px; max-width: 240px; }
     .live-bookmark > button.go span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .live-bookmark > button.go small { flex: 0 0 auto; color: var(--muted); font-weight: 400; font-size: 11px; }
-    .live-bookmark form { flex: 1 1 auto; display: flex; gap: 4px; min-width: 0; }
-    .live-bookmark form input { flex: 1 1 auto; min-width: 0; width: auto; padding: 4px 6px; font-size: 12.5px; background: var(--field-bg); color: var(--ink); }
+    .live-bookmark form { display: inline-flex; gap: 4px; min-width: 0; }
+    .live-bookmark form input { width: 150px; min-width: 0; padding: 4px 6px; font-size: 12px; background: var(--field-bg); color: var(--ink); }
     .live-bookmark form button { padding: 4px 8px; font-size: 12px; }
     .live-bookmark > button.remove { flex: 0 0 auto; padding: 4px 7px; min-width: 0; }
-    .live-bookmarks .group { margin-top: 4px; font-size: 11px; font-weight: 700; color: var(--muted); }
+    .live-bookmarks .group { flex: 1 0 100%; margin-top: 2px; font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .live-bookmark-bar { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; background: var(--fill); border-bottom: 1px solid var(--line); max-height: 220px; overflow: auto; }
+    .live-bookmark-bar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .live-bookmark-bar-head h2 { margin: 0; font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .live-bookmark-bar-actions { display: flex; gap: 6px; align-items: center; }
+    .live-bookmark-bar-actions button { padding: 3px 8px; font-size: 12px; }
+    #bookmarksToggle[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--line); }
     .live-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--muted); }
     .live-collected { margin: 0; padding: 0 0 0 18px; font: 12px/1.5 var(--mono); color: var(--muted); }
     .live-collected li.ok { color: var(--ink); }
@@ -183,6 +189,11 @@
     html.embedded .workspace-surface { margin-top: 0; border: 0; }
     @media (max-width: 1400px) { .live-app { --live-left: 240px; --live-right: 340px; } }
     /* narrow windows: one column, the page scrolls again, the picture keeps a usable height */
+    @media (max-width: 640px) {
+      html.live-page .shell { padding: 6px; }
+      .live-navbar { flex-wrap: wrap; }
+      .live-navbar input[type="text"] { min-width: 140px; }
+    }
     @media (max-width: 1000px) {
       html.live-page body { overflow: auto; }
       html.live-page .shell { height: auto; }
@@ -259,13 +270,6 @@
             <ul class="live-profiles" id="profileList" aria-label="Browser profiles"><li class="live-instance-empty">Loading profiles…</li></ul>
           </section>
 
-          <section class="live-card" id="bookmarkCard">
-            <h2>Bookmarks</h2>
-            <ul class="live-bookmarks" id="bookmarkList"><li class="live-hint">–</li></ul>
-            <div class="live-row"><button type="button" class="secondary" id="bookmarkAdd" title="Save the page on screen as a bookmark for everyone using this dashboard">☆ Bookmark this page</button></div>
-            <span class="live-hint" id="bookmarkHint" hidden></span>
-          </section>
-
           <section class="live-card" id="collectBar">
             <h2>Collect</h2>
             <span class="status" id="pageKind">page: –</span>
@@ -305,8 +309,20 @@
             <button type="button" class="secondary" id="navReload" aria-label="Reload" title="Reload">⟳</button>
             <input type="text" id="urlBox" aria-label="Address" spellcheck="false" autocomplete="off">
             <button type="button" class="live-primary" id="navGo">Open</button>
+            <button type="button" class="secondary" id="bookmarksToggle" aria-expanded="false" aria-controls="bookmarkBar" title="Show or hide Bookmarks bar">☆ Bookmarks</button>
             <button type="button" class="secondary live-toggle" id="rightToggle" aria-pressed="true" aria-controls="rightPanel" title="Show or hide the panel on the right">◨</button>
           </div>
+          <section class="live-bookmark-bar" id="bookmarkBar" aria-label="Bookmarks" hidden>
+            <div class="live-bookmark-bar-head">
+              <h2>Bookmarks</h2>
+              <div class="live-bookmark-bar-actions">
+                <button type="button" class="secondary" id="bookmarkAdd" title="Save the page on screen as a bookmark for everyone using this dashboard">☆ Bookmark this page</button>
+                <button type="button" class="secondary" id="bookmarksClose" aria-label="Close bookmarks bar">×</button>
+              </div>
+            </div>
+            <ul class="live-bookmarks" id="bookmarkList"><li class="live-hint">–</li></ul>
+            <span class="live-hint" id="bookmarkHint" hidden></span>
+          </section>
           <div class="live-stage" id="stage" tabindex="0" aria-label="Live picture of the browser">
             <img id="screen" alt="">
             <div class="live-msg" id="msg">Looking for running browsers…</div>
@@ -390,6 +406,6 @@
       </div>
     </section>
   </div>
-  <script src="/app/live.js?v=unified-edit-scroll-20261205"></script>
+  <script src="/app/live.js?v=bookmarks-feeds-only-20261205"></script>
 </body>
 </html>

@@ -855,6 +855,45 @@ test('Facebook feed and search tasks run in the Facebook browser, and idle claim
   assert.deepEqual(timeouts, [[20_000, 30_000], [0, 10_000]]);
 });
 
+test('a Goofish host takes public Facebook searches, but not the Facebook feed', async (t) => {
+  const root = createTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = new RemoteWorkerRuntime({
+    localDbPath: path.join(root, 'worker.db'), workerId: 'worker', workerToken: 'test-token', hostUrl: 'http://127.0.0.1',
+  });
+  t.after(() => runtime.close());
+  const jobs = [];
+  const entry = runtime.addBrowserHost({
+    profileId: 'goofish-profile',
+    site: 'goofish',
+    host: {
+      profileBusy: () => false,
+      run: async (job) => {
+        jobs.push(job);
+        return { cycleSummary: { totalCollected: 0, collectionStats: { stopReason: 'max_items' } } };
+      },
+    },
+  });
+  const search = {
+    taskType: 'collect_search_results', strategy: 'facebook_search',
+    payload: { adapterArgs: ['--keyword-targets', '[{"keyword":"pentax 67 105"}]'] },
+  };
+  const output = await runtime.executeLeasedBrowserTask(search, 'lease-1');
+  assert.equal(output.profileId, 'goofish-profile');
+  assert.equal(jobs[0].site, 'facebook', 'the host is told to use the Facebook collector');
+  assert.equal(jobs[0].args[jobs[0].args.indexOf('--worker-id') + 1], 'leased-facebook:lease-1');
+  await assert.rejects(runtime.executeLeasedBrowserTask({ ...search, strategy: 'facebook_homepage' }, 'lease-2'),
+    /cannot run facebook_homepage/);
+
+  // signed out of Goofish, the host still claims while Facebook is not blocked on it
+  runtime.rememberHostReadiness('goofish-profile', 'goofish', 'blocked');
+  assert.equal(runtime.hasClaimableHost(), true);
+  assert.deepEqual(runtime.hostHealthReport()[0].siteReadiness, { goofish: 'blocked' });
+  runtime.rememberHostReadiness('goofish-profile', 'facebook', 'blocked');
+  assert.equal(runtime.hasClaimableHost(), false);
+  assert.equal(runtime.hostSiteReadiness(entry, 'facebook'), 'blocked');
+});
+
 test('one runtime can manage two browser hosts with independent per-profile readiness and heartbeat health', async (t) => {
   const parsed = parseArgs([
     '--host-url', 'http://127.0.0.1',

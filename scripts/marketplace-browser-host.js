@@ -16,6 +16,7 @@ function createMarketplaceBrowserHost({
   idleMs = Number(process.env.MARKETPLACE_BROWSER_HOST_IDLE_SECONDS || 600) * 1000,
   maxJobs = 200,
   maxAgeMs = 120 * 60 * 1000,
+  closeTimeoutMs = 15_000,
   launch = launchWorkerBrowser,
   profileInUse = chromiumProfileInUse,
   lockOwner = foreignProfileLock,
@@ -49,7 +50,22 @@ function createMarketplaceBrowserHost({
     waitingForOperator = false;
     if (current) {
       state = 'draining';
-      closing = Promise.resolve().then(() => current.close()).finally(() => {
+      let timer;
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => {
+          warn(`Browser host close timed out after ${closeTimeoutMs}ms for ${profileId}; forcing release.`);
+          try { current.context?.browser?.()?.process?.()?.kill?.('SIGKILL'); } catch {}
+          resolve();
+        }, closeTimeoutMs);
+        timer.unref?.();
+      });
+      closing = Promise.race([
+        Promise.resolve().then(() => current.close()).catch((error) => {
+          lastError = { code: error?.code || '', message: error?.message || String(error) };
+        }),
+        timeout,
+      ]).finally(() => {
+        clearTimeout(timer);
         state = pause && !stopped ? 'paused' : 'stopped';
       });
     }

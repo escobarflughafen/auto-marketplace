@@ -86,9 +86,56 @@ const SCHEMA = [
     error TEXT,
     UNIQUE (task_id, attempt)
   )`,
+  `CREATE TABLE IF NOT EXISTS marketplace_worker_policies (
+    worker_id TEXT NOT NULL,
+    site TEXT NOT NULL DEFAULT 'all',
+    cooldown_min_ms INTEGER NOT NULL DEFAULT 0 CHECK (cooldown_min_ms >= 0),
+    cooldown_max_ms INTEGER NOT NULL DEFAULT 0 CHECK (cooldown_max_ms >= 0),
+    blackout_json TEXT,
+    cooldown_until TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (worker_id, site)
+  )`,
 ];
 
 function iso(ms) { return new Date(ms).toISOString(); }
+
+function parseClockMinutes(value) {
+  if (typeof value !== 'string') return null;
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value.trim());
+  if (!match) return null;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+function parseTimeRule(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const mode = raw.mode === 'working' ? 'working' : 'blackout';
+  const list = Array.isArray(raw.windows)
+    ? raw.windows
+    : (raw.start && raw.end ? [{ start: raw.start, end: raw.end }] : []);
+  const windows = [];
+  for (const entry of list) {
+    const startMin = parseClockMinutes(entry?.start);
+    const endMin = parseClockMinutes(entry?.end);
+    if (startMin == null || endMin == null || startMin === endMin) continue;
+    windows.push({ start: entry.start.trim(), end: entry.end.trim(), startMin, endMin });
+  }
+  if (!windows.length) return null;
+  const utcOffsetMinutes = Number.isFinite(Number(raw.utcOffsetMinutes)) ? Math.trunc(Number(raw.utcOffsetMinutes)) : 0;
+  return { mode, utcOffsetMinutes, windows };
+}
+
+function isBlockedByTimeRule(ms, rawRule) {
+  if (!Number.isFinite(ms)) return false;
+  const rule = parseTimeRule(rawRule);
+  if (!rule) return false;
+  const local = new Date(ms + rule.utcOffsetMinutes * 60_000);
+  const curMin = local.getUTCHours() * 60 + local.getUTCMinutes();
+  const inAnyWindow = rule.windows.some(({ startMin, endMin }) => (
+    startMin < endMin ? (curMin >= startMin && curMin < endMin) : (curMin >= startMin || curMin < endMin)
+  ));
+  return rule.mode === 'working' ? !inAnyWindow : inAnyWindow;
+}
 
 // A host's readiness is its standing on its own site. Signed-in work needs a ready (or
 // not yet checked) host; public pages only need a host that is not paused.
@@ -122,8 +169,11 @@ function hostFromRow(row) {
 }
 
 // The strategies a host can take now, given its readiness.
+// A browser that is running a job, held for an operator, or shutting down takes nothing new.
+const BUSY_BROWSER_STATES = new Set(['busy', 'paused', 'draining']);
+
 function claimableCapabilities(host) {
-  if (PAUSED_READINESS.has(host.readiness)) return [];
+  if (PAUSED_READINESS.has(host.readiness) || BUSY_BROWSER_STATES.has(host.health?.state)) return [];
   const all = [...(SIGNED_IN_READINESS.has(host.readiness) ? host.capabilities || [] : []), ...(host.publicCapabilities || [])];
   const seen = new Set();
   return all.filter(({ workerType, strategy }) => {
@@ -197,13 +247,55 @@ function taskFromRow(row) {
   };
 }
 
+const POLICY_SITES = new Set(['all', 'goofish', 'facebook']);
+function normalizePolicySite(value) {
+  const site = String(value || 'all').trim().toLowerCase();
+  if (!POLICY_SITES.has(site)) throw new Error(`Unsupported policy site: ${site}`);
+  return site;
+}
+
+function strategySite(strategy) {
+  const s = String(strategy || '');
+  if (s.startsWith('goofish_')) return 'goofish';
+  if (s.startsWith('facebook_')) return 'facebook';
+  return '';
+}
+
+function policyFromRow(row, nowMs) {
+  if (!row) return null;
+  let rawRule = null;
+  if (row.blackout_json) {
+    try { rawRule = JSON.parse(row.blackout_json); } catch (_) { rawRule = null; }
+  }
+  const parsed = parseTimeRule(rawRule);
+  const timeRule = parsed
+    ? { mode: parsed.mode, utcOffsetMinutes: parsed.utcOffsetMinutes, windows: parsed.windows.map(({ start, end }) => ({ start, end })) }
+    : null;
+  const cooldownMinSeconds = Math.max(0, Math.round(Number(row.cooldown_min_ms || 0) / 1000));
+  const cooldownMaxSeconds = Math.max(cooldownMinSeconds, Math.round(Number(row.cooldown_max_ms || 0) / 1000));
+  const cooldownUntil = row.cooldown_until || null;
+  const activeCooldown = Boolean(cooldownUntil && Date.parse(cooldownUntil) > nowMs);
+  const activeTimeBlock = Boolean(parsed && isBlockedByTimeRule(nowMs, parsed));
+  return {
+    workerId: row.worker_id,
+    site: row.site || 'all',
+    cooldownMinSeconds,
+    cooldownMaxSeconds,
+    timeRule,
+    cooldownUntil: activeCooldown ? cooldownUntil : null,
+    activeCooldown,
+    activeTimeBlock,
+    updatedAt: row.updated_at || null,
+  };
+}
+
 function conflict(message, code) {
   return Object.assign(new Error(message), { statusCode: 409, code });
 }
 
 // Use an owned SQLite connection. Serial transactions on this connection can
 // await the same SQL helpers as PostgreSQL without interleaving with app writes.
-async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryMs = 30_000, projectTaskResults }) {
+async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryMs = 30_000, rng = Math.random, projectTaskResults }) {
   const sqlite = pool ? null : new DatabaseSync(dbPath);
   const postgres = Boolean(pool);
   if (sqlite) sqlite.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
@@ -349,6 +441,8 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       row.preferred_profile && host.profileId === row.preferred_profile ? 0 : 1,
       String(row.strategy || '').startsWith(`${host.site}_`) && SIGNED_IN_READINESS.has(host.readiness) ? 0 : 1,
       host.readiness === 'ready' ? 0 : host.readiness === 'unknown' ? 1 : 2,
+      // an open, idle browser starts the job at once; a stopped one has to launch first
+      host.health?.state === 'idle' ? 0 : 1,
       host.position ?? 0,
     ];
     return [...candidates].sort((left, right) => {
@@ -407,12 +501,72 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     return normalized;
   }
 
+  async function releaseSessionLeasesInTx(query, sessionId, nowMs, reason) {
+    const now = iso(nowMs);
+    const rows = await query(`
+      UPDATE marketplace_tasks SET
+        status = 'queued', deferred_attempts = deferred_attempts + 1,
+        ready_at = ?, lease_owner = NULL, lease_profile = NULL, lease_expires_at = NULL, last_error = ?
+      WHERE lease_owner = ? AND status IN ('leased', 'running')
+      RETURNING id, lease_id
+    `, now, reason, sessionId);
+    for (const { lease_id: leaseId } of rows) {
+      if (leaseId) {
+        await query(
+          "UPDATE marketplace_task_attempts SET ended_at = ?, outcome = 'deferred', error = ? WHERE lease_id = ? AND ended_at IS NULL",
+          now, reason, leaseId,
+        );
+      }
+    }
+    return rows.length;
+  }
+
+  function releaseSessionLeases(sessionId, { reason = 'Worker restarted before finishing' } = {}) {
+    if (!sessionId) throw new Error('A worker session is required');
+    return transaction(async (query) => {
+      if (postgres) await query("SELECT pg_advisory_xact_lock(hashtext('marketplace_task_session:' || ?))", sessionId);
+      return releaseSessionLeasesInTx(query, sessionId, clock(), reason);
+    }).then((count) => {
+      if (count > 0) work.emit('work');
+      return count;
+    });
+  }
+
   function reportHosts({ sessionId, workerId = '', hosts = [], ttlMs = 30_000 }) {
     if (!sessionId) throw new Error('A worker session is required');
     if (!Array.isArray(hosts) || !hosts.length) return Promise.resolve([]);
     return transaction(async (query) => {
       const nowMs = clock();
       return upsertHosts(query, { sessionId, workerId, hosts, nowMs, ttlMs });
+    });
+  }
+
+  function listActiveTasksBySession() {
+    return transaction(async (query) => {
+      const now = iso(clock());
+      const rows = await query(`
+        SELECT task.id, task.envelope_json, task.status, task.lease_owner, task.lease_profile,
+          task.lease_expires_at, attempt.started_at
+        FROM marketplace_tasks AS task
+        LEFT JOIN marketplace_task_attempts AS attempt
+          ON attempt.task_id = task.id AND attempt.attempt = task.attempt
+        WHERE task.status IN (${LEASED}) AND task.lease_owner IS NOT NULL AND task.lease_expires_at > ?
+      `, now);
+      const out = new Map();
+      for (const row of rows) {
+        const envelope = JSON.parse(row.envelope_json);
+        out.set(row.lease_owner, {
+          taskId: row.id,
+          ref: taskRef(envelope.strategy, row.id),
+          label: taskLabel(envelope),
+          strategy: envelope.strategy || '',
+          status: row.status,
+          startedAt: row.started_at || null,
+          expiresAt: row.lease_expires_at || null,
+          browserProfileId: row.lease_profile || '',
+        });
+      }
+      return out;
     });
   }
 
@@ -438,7 +592,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     });
   }
 
-  function claim({ sessionId, capabilities, leaseMs = 180_000, worker = null, hosts = null }) {
+  function claim({ sessionId, capabilities, leaseMs = 180_000, worker = null, hosts = null, releaseOrphaned = false }) {
     if (!sessionId) throw new Error('A worker session is required');
     positiveInteger(leaseMs, 'leaseMs');
     const hostList = Array.isArray(hosts)
@@ -474,8 +628,23 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         ? await upsertHosts(query, { sessionId, workerId, hosts: hostList, nowMs })
         : [];
       await reapExpired(query, nowMs);
+      if (releaseOrphaned) {
+        await releaseSessionLeasesInTx(query, sessionId, nowMs, 'Worker restarted before finishing');
+      }
       const [busy] = await query(`SELECT id FROM marketplace_tasks WHERE lease_owner = ? AND status IN (${LEASED})`, sessionId);
       if (busy) return null;
+
+      let allSitesBlocked = false;
+      const blockedSites = [];
+      if (workerId) {
+        const policyRows = await query('SELECT * FROM marketplace_worker_policies WHERE worker_id = ?', workerId);
+        for (const policyRow of policyRows) {
+          const policy = policyFromRow(policyRow, nowMs);
+          if (!policy || (!policy.activeTimeBlock && !policy.activeCooldown)) continue;
+          if (policy.site === 'all') allSitesBlocked = true;
+          else if (POLICY_SITES.has(policy.site)) blockedSites.push(policy.site);
+        }
+      }
 
       let eligibleHosts = [];
       let claimCapabilities = [];
@@ -515,11 +684,19 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       const ownProfileClause = eligibleProfiles.length
         ? `task.preferred_profile IN (${eligibleProfiles.map(() => '?').join(', ')})`
         : '0 = 1';
+      let pacingClause = '';
+      if (allSitesBlocked) {
+        pacingClause = `AND (task.schedule_id IS NULL OR task.worker_type <> 'collector' OR task.envelope_json LIKE '%"manualTrigger":true%')`;
+      } else if (blockedSites.length) {
+        const siteChecks = blockedSites.map((site) => `task.strategy LIKE '${site}_%'`).join(' OR ');
+        pacingClause = `AND (task.schedule_id IS NULL OR task.worker_type <> 'collector' OR task.envelope_json LIKE '%"manualTrigger":true%' OR NOT (${siteChecks}))`;
+      }
       const lock = postgres ? 'FOR UPDATE SKIP LOCKED' : '';
       const [row] = await query(`
         SELECT task.id, task.worker_type, task.strategy, task.preferred_profile FROM marketplace_tasks AS task
         WHERE task.status = 'queued' AND task.ready_at <= ?
           AND (${terms})
+          ${pacingClause}
           AND (
             ${ownProfileClause}
             OR (task.preferred_profile IS NULL AND task.preferred_worker = ?)
@@ -693,7 +870,8 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         const [active] = await query(`SELECT id FROM marketplace_tasks WHERE schedule_id = ? AND status IN (${ACTIVE})`, id);
         if (active) throw conflict('This schedule already has a run queued or in progress.', 'schedule_run_active');
         const now = iso(clock());
-        const task = { ...JSON.parse(row.envelope_json), taskId: randomUUID(), createdAt: now };
+        const stored = JSON.parse(row.envelope_json);
+        const task = { ...stored, taskId: randomUUID(), createdAt: now, payload: { ...(stored.payload || {}), manualTrigger: true } };
         return insertTask(query, task, { scheduleId: id, maxAttempts: row.max_attempts }, now);
       }).then(announceWork);
     },
@@ -836,7 +1014,9 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     },
     materializeDue,
     reportHosts,
+    releaseSessionLeases,
     listHosts,
+    listActiveTasksBySession,
     claim,
     start(lease) {
       return withLease(lease, (query, _now, key) => query(
@@ -896,10 +1076,43 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         if (rows[0]) {
           if (success && (observations.length || detail || JSON.parse(rows[0].envelope_json).taskType === 'resolve_backlog_listing')) {
             if (!projectTaskResults) throw new Error('Task result projection is not configured.');
-            await projectTaskResults(client, taskFromRow(rows[0]), worker, observations, detail);
+            const projected = await projectTaskResults(client, taskFromRow(rows[0]), worker, observations, detail);
+            if (projected && typeof projected === 'object' && !Array.isArray(projected)) {
+              const merged = { ...(result && typeof result === 'object' ? result : {}), ...projected };
+              const mergedJson = JSON.stringify(merged);
+              await query('UPDATE marketplace_tasks SET result_json = ? WHERE id = ?', mergedJson, lease.taskId);
+              rows[0].result_json = mergedJson;
+            }
           }
           await query('UPDATE marketplace_task_attempts SET ended_at = ?, outcome = ?, error = ? WHERE lease_id = ?',
             iso(now), success ? 'succeeded' : 'failed', error, lease.leaseId);
+          const finishedEnvelope = JSON.parse(rows[0].envelope_json);
+          if (rows[0].schedule_id != null && rows[0].worker_type === 'collector' && !finishedEnvelope?.payload?.manualTrigger) {
+            const finishedWorkerId = worker?.worker_id
+              || (await query('SELECT worker_id FROM marketplace_task_workers WHERE session_id = ? LIMIT 1', lease.sessionId))[0]?.worker_id
+              || (await query('SELECT worker_id FROM marketplace_task_hosts WHERE session_id = ? LIMIT 1', lease.sessionId))[0]?.worker_id
+              || '';
+            if (finishedWorkerId) {
+              const finishedSite = strategySite(rows[0].strategy);
+              const scopes = finishedSite ? ['all', finishedSite] : ['all'];
+              const placeholders = scopes.map(() => '?').join(', ');
+              const policyRows = await query(
+                `SELECT site, cooldown_min_ms, cooldown_max_ms FROM marketplace_worker_policies WHERE worker_id = ? AND site IN (${placeholders})`,
+                finishedWorkerId, ...scopes,
+              );
+              for (const policyRow of policyRows) {
+                const maxMs = Math.max(0, Number(policyRow?.cooldown_max_ms || 0));
+                if (maxMs <= 0) continue;
+                const minMs = Math.min(maxMs, Math.max(0, Number(policyRow?.cooldown_min_ms || 0)));
+                const span = maxMs - minMs;
+                const delayMs = minMs + (span > 0 ? Math.floor(Math.min(0.999999, Math.max(0, rng())) * (span + 1)) : 0);
+                await query(
+                  'UPDATE marketplace_worker_policies SET cooldown_until = ?, updated_at = ? WHERE worker_id = ? AND site = ?',
+                  iso(now + delayMs), iso(now), finishedWorkerId, policyRow.site,
+                );
+              }
+            }
+          }
         } else if (success) {
           // A lost HTTP response can cause the worker to resend a committed finish.
           return query(`
@@ -925,6 +1138,64 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         return taskFromRow(row);
       });
     },
+    getWorkerPolicy(workerId, site = 'all') {
+      if (!workerId) return Promise.resolve(null);
+      const scope = normalizePolicySite(site);
+      return transaction(async (query) => {
+        const [row] = await query('SELECT * FROM marketplace_worker_policies WHERE worker_id = ? AND site = ?', String(workerId), scope);
+        return policyFromRow(row, clock());
+      });
+    },
+    listWorkerPolicies() {
+      return transaction(async (query) => {
+        const nowMs = clock();
+        const rows = await query('SELECT * FROM marketplace_worker_policies ORDER BY worker_id, site');
+        const map = new Map();
+        for (const row of rows) {
+          const policy = policyFromRow(row, nowMs);
+          if (!policy) continue;
+          if (!map.has(policy.workerId)) map.set(policy.workerId, {});
+          map.get(policy.workerId)[policy.site] = policy;
+        }
+        return map;
+      });
+    },
+    setWorkerPolicy(workerId, { site = 'all', cooldownMinSeconds = 0, cooldownMaxSeconds = 0, timeRule = null, blackout = null } = {}) {
+      const id = String(workerId || '').trim();
+      if (!id) throw new Error('A worker ID is required');
+      const scope = normalizePolicySite(site);
+      const minMs = Math.max(0, Math.round(Number(cooldownMinSeconds || 0) * 1000));
+      const maxMs = Math.max(minMs, Math.round(Number(cooldownMaxSeconds || 0) * 1000));
+      const parsedRule = parseTimeRule(timeRule ?? blackout);
+      const ruleJson = parsedRule
+        ? JSON.stringify({
+          mode: parsedRule.mode,
+          utcOffsetMinutes: parsedRule.utcOffsetMinutes,
+          windows: parsedRule.windows.map(({ start, end }) => ({ start, end })),
+        })
+        : null;
+      return transaction(async (query) => {
+        const nowMs = clock();
+        const now = iso(nowMs);
+        const [existing] = await query('SELECT cooldown_until FROM marketplace_worker_policies WHERE worker_id = ? AND site = ?', id, scope);
+        const cooldownUntil = maxMs > 0 ? (existing?.cooldown_until || null) : null;
+        const [saved] = await query(`
+          INSERT INTO marketplace_worker_policies (worker_id, site, cooldown_min_ms, cooldown_max_ms, blackout_json, cooldown_until, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (worker_id, site) DO UPDATE SET
+            cooldown_min_ms = excluded.cooldown_min_ms,
+            cooldown_max_ms = excluded.cooldown_max_ms,
+            blackout_json = excluded.blackout_json,
+            cooldown_until = excluded.cooldown_until,
+            updated_at = excluded.updated_at
+          RETURNING *
+        `, id, scope, minMs, maxMs, ruleJson, cooldownUntil, now);
+        return policyFromRow(saved, nowMs);
+      }).then((saved) => {
+        if (saved && !saved.activeTimeBlock && !saved.activeCooldown) setImmediate(() => work.emit('work'));
+        return saved;
+      });
+    },
     async close() {
       await pending;
       sqlite?.close();
@@ -932,4 +1203,4 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
   };
 }
 
-module.exports = { openMarketplaceTaskStore, scheduleRef, taskLabel, taskRef };
+module.exports = { isBlockedByTimeRule, openMarketplaceTaskStore, scheduleRef, taskLabel, taskRef };

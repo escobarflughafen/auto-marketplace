@@ -229,6 +229,14 @@ test('pickSearchCardTitle skips freshness and price lines', () => {
   assert.equal(title, 'Leica M6 Classic 0.72 Black');
 });
 
+test('pickSearchCardTitle skips prices in any currency, as signed-out searches show them', () => {
+  assert.equal(pickSearchCardTitle(['US$ 120', 'US$ 140', 'Pentax ME Super 35mm Film Camera', 'CASan Francisco']),
+    'Pentax ME Super 35mm Film Camera');
+  assert.equal(pickSearchCardTitle(['€ 1,600', 'Pentax 645NII']), 'Pentax 645NII');
+  assert.equal(pickSearchCardTitle(['Free', 'Box of film canisters']), 'Box of film canisters');
+  assert.equal(pickSearchCardTitle(['$5 Pentax lens cap']), '$5 Pentax lens cap', 'a title that starts with a price stays');
+});
+
 test('filterBagKeywordsFromItems keeps titles within configured length', () => {
   const keywords = filterBagKeywordsFromItems([
     { title: 'Nikon D850 body' },

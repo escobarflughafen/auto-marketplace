@@ -486,6 +486,12 @@ function taskSite(task) {
   return String(task?.strategy || '').startsWith('facebook') ? 'facebook' : 'goofish';
 }
 
+// Public Facebook pages (a listing, a search) open signed out, so a host for another site
+// can take them; its Facebook readiness is then tracked apart from its own site's.
+function runsPublicFacebook(entry) {
+  return entry.jobKinds.includes('resolve_backlog_listing') || entry.jobKinds.includes('collect_search_results');
+}
+
 class RemoteWorkerRuntime {
   constructor(options = {}) {
     this.options = {
@@ -504,6 +510,8 @@ class RemoteWorkerRuntime {
     this.shutdownRequested = false;
     this.shutdownSignal = new AbortController();
     this.drainRequested = getState(this.db, 'workerControl', {}).drained === true;
+    this.activeTaskAttempt = null;
+    this.cleanedOrphanedLeases = false;
     this.browserHosts = new Map();
     if (Array.isArray(options.browserHosts)) {
       for (const spec of options.browserHosts) {
@@ -549,6 +557,11 @@ class RemoteWorkerRuntime {
   requestShutdown() {
     this.shutdownRequested = true;
     this.shutdownSignal.abort();
+    const attempt = this.activeTaskAttempt;
+    if (attempt && this.sessionId) {
+      this.activeTaskAttempt = null;
+      void this.taskLease(attempt, 'defer', { reason: 'draining' }).catch(() => null);
+    }
   }
 
   close() {
@@ -606,7 +619,7 @@ class RemoteWorkerRuntime {
     return registered;
   }
 
-  async sendHeartbeat(runtimeState = 'working') {
+  async sendHeartbeat(runtimeState = 'working', extra = {}) {
     const hosts = this.hasBrowserHosts ? this.hostHealthReport() : null;
     if (runtimeState === 'idle' && hosts?.length) {
       const states = new Set(hosts.map((host) => host.readiness));
@@ -624,6 +637,7 @@ class RemoteWorkerRuntime {
       pendingArtifactCount: pendingArtifacts.count,
       pendingArtifactBytes: pendingArtifacts.bytes,
       ...(hosts ? { hosts } : {}),
+      ...extra,
     });
   }
 
@@ -1193,7 +1207,7 @@ class RemoteWorkerRuntime {
         ? { profileId: entry.profileId, site: entry.site, ...rawHealth }
         : { profileId: entry.profileId, site: entry.site, state: 'stopped' };
       const siteReadiness = { [entry.site]: readiness };
-      if (entry.site !== 'facebook' && entry.jobKinds.includes('resolve_backlog_listing')) {
+      if (entry.site !== 'facebook' && runsPublicFacebook(entry)) {
         const fbReadiness = this.hostSiteReadiness(entry, 'facebook');
         if (fbReadiness !== 'unknown') siteReadiness.facebook = fbReadiness;
       }
@@ -1212,7 +1226,7 @@ class RemoteWorkerRuntime {
     for (const entry of this.browserHosts.values()) {
       const own = this.hostSiteReadiness(entry, entry.site);
       if (['ready', 'unknown'].includes(own)) return true;
-      if (own === 'blocked' && entry.site !== 'facebook' && entry.jobKinds.includes('resolve_backlog_listing')
+      if (own === 'blocked' && entry.site !== 'facebook' && runsPublicFacebook(entry)
         && this.hostSiteReadiness(entry, 'facebook') !== 'blocked') {
         return true;
       }
@@ -1224,7 +1238,8 @@ class RemoteWorkerRuntime {
     const site = taskSite(task);
     const canRun = (entry) => {
       if (!entry.jobKinds.includes(task.taskType)) return false;
-      if (task.taskType === 'collect_search_results') return entry.site === site;
+      // Facebook search works signed out, so any profile can run it (not the feed).
+      if (task.taskType === 'collect_search_results') return entry.site === site || task.strategy === 'facebook_search';
       if (task.taskType === 'resolve_backlog_listing') return entry.site === site || site === 'facebook';
       return false;
     };
@@ -1237,11 +1252,13 @@ class RemoteWorkerRuntime {
     const rank = (entry) => {
       const own = this.hostSiteReadiness(entry, entry.site);
       const forTaskSite = this.hostSiteReadiness(entry, site);
-      const busy = own === 'profile_busy' || own === 'draining';
+      const state = entry.host?.health?.()?.state;
+      const busy = own === 'profile_busy' || own === 'draining' || ['busy', 'paused', 'draining'].includes(state);
       return [
         busy ? 1 : 0,
         entry.site === site && ['ready', 'unknown'].includes(own) ? 0 : 1,
         forTaskSite === 'ready' ? 0 : forTaskSite === 'unknown' ? 1 : 2,
+        state === 'idle' ? 0 : 1,
       ];
     };
     return [...candidates].sort((left, right) => {
@@ -1326,7 +1343,7 @@ class RemoteWorkerRuntime {
       '--snapshot-file', paths.snapshotFile,
       '--once',
     ];
-    const { cycleSummary } = await entry.host.run({ kind: task.taskType, args });
+    const { cycleSummary } = await entry.host.run({ kind: task.taskType, site: taskSite(task), args });
     const { listingEvents } = readCollectorRunEvents(paths.adapterDbPath, adapterRunId);
     const observations = listingEvents.map((event) => ({
       listingId: event.listingId,
@@ -1361,6 +1378,7 @@ class RemoteWorkerRuntime {
     }
     const entry = this.selectHostForTask(task, attempt.browserProfileId || '');
     const site = taskSite(task);
+    this.activeTaskAttempt = attempt;
     let renewal;
     let leaseLost = false;
     const timer = setInterval(() => {
@@ -1393,6 +1411,7 @@ class RemoteWorkerRuntime {
       setState(this.db, 'goofishTaskCompletion', completion);
       return await this.publishTaskCompletion(completion);
     } finally {
+      if (this.activeTaskAttempt === attempt) this.activeTaskAttempt = null;
       clearInterval(timer);
       await renewal;
     }
@@ -1433,6 +1452,11 @@ class RemoteWorkerRuntime {
     await this.syncPendingCommandAcks();
     const pendingTask = this.hasBrowserHosts && getState(this.db, 'goofishTaskCompletion');
     if (pendingTask?.attempt && pendingTask.output) await this.publishTaskCompletion(pendingTask);
+    if (this.hasBrowserHosts && !this.cleanedOrphanedLeases && !this.activeTaskAttempt) {
+      this.cleanedOrphanedLeases = true;
+      await this.sendHeartbeat(this.shutdownRequested ? 'stopping'
+        : this.drainRequested ? 'draining' : 'idle', { releaseOrphaned: true }).catch(() => null);
+    }
     const currentHosts = this.hostCapabilitiesList();
     if (this.hasBrowserHosts && (!this.savedSession.resumeControl
       || JSON.stringify(this.savedSession.hosts || []) !== JSON.stringify(currentHosts))) {

@@ -114,6 +114,25 @@ function listingLink(listingId, text) {
   return link;
 }
 
+function taskResultLabel(run, { detailed = false } = {}) {
+  if (run.lastError) return run.lastError;
+  const res = run.result;
+  if (Number.isInteger(res?.count)) {
+    const parts = [`${res.count} listings`];
+    const hasBreakdown = Number.isInteger(res.newCount) || Number.isInteger(res.updatedCount) || Number.isInteger(res.unchangedCount);
+    if (hasBreakdown) {
+      const details = [];
+      if (Number.isInteger(res.newCount)) details.push(`${res.newCount} new`);
+      if (Number.isInteger(res.updatedCount)) details.push(`${res.updatedCount} updated`);
+      if (Number.isInteger(res.unchangedCount)) details.push(`${res.unchangedCount} same`);
+      if (details.length) parts.push(detailed ? details.join(' · ') : `(${details.join(', ')})`);
+    }
+    if (detailed && res.stopReason) parts.push(`stop: ${res.stopReason}`);
+    return detailed ? parts.join(' · ') : parts.join(' ');
+  }
+  return res?.availability || '—';
+}
+
 function taskLiveLink(profileId) {
   const url = new URL('/app/live.html', location.origin);
   const params = new URLSearchParams(location.search);
@@ -408,7 +427,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
           ? (run.attempt > 0 ? `Retry after ${dateLabel(run.readyAt)}`
             : Date.parse(run.readyAt) > Date.now() ? `Scheduled for ${dateLabel(run.readyAt)}` : `Next available ${marketplace} worker`)
           : (worker?.workerId || run.workerId || (run.attempt ? `Attempt ${run.attempt}` : '—')),
-        result: run.lastError || (Number.isInteger(run.result?.count) ? `${run.result.count} listings` : run.result?.availability || '—'),
+        result: taskResultLabel(run),
         actions: [
           ...(run.browserProfileId ? [{ profileId: run.browserProfileId }] : []),
           ...(ACTIVE_STATES.has(run.status) && canWrite
@@ -567,7 +586,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       ['Started', dateLabel(run.startedAt)],
       ['Ended', dateLabel(run.endedAt)],
       ['Schedule', run.scheduleId ? (lastPayload?.schedules || []).find((schedule) => schedule.id === run.scheduleId)?.ref || 'deleted or unknown' : 'none (queued once)'],
-      ['Result', run.lastError || (Number.isInteger(run.result?.count) ? `${run.result.count} listings` : run.result?.availability || '—')],
+      ['Result', taskResultLabel(run, { detailed: true })],
       ['Task ID', run.task.taskId],
     ];
     for (const [term, value] of facts) meta.append(el('dt', '', term), el('dd', '', value));

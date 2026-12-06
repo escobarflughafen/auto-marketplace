@@ -180,31 +180,19 @@
 
         const actions = document.createElement('div');
         actions.className = 'live-instance-actions';
-        const ctrlBtn = document.createElement('button');
-        ctrlBtn.type = 'button';
-        ctrlBtn.className = 'secondary';
-        ctrlBtn.dataset.action = 'control';
         const closeBtn = document.createElement('button');
         closeBtn.type = 'button';
         closeBtn.className = 'secondary';
         closeBtn.dataset.action = 'close';
         closeBtn.textContent = 'Close';
-        actions.append(ctrlBtn, closeBtn);
+        actions.append(closeBtn);
 
         li.append(head, meta, actions);
         li.addEventListener('click', async (event) => {
           const btn = event.target.closest('button[data-action]');
           if (btn) {
             event.stopPropagation();
-            if (btn.dataset.action === 'control') {
-              if (state.browserId !== b.id) {
-                if (state.control) await setControl(false);
-                state.browserId = b.id; state.targetId = ''; state.streamKey = ''; state.collectedRun = '';
-                await refresh();
-                loadCollected();
-              }
-              await setControl(!(state.browserId === b.id && state.control));
-            } else if (btn.dataset.action === 'close') {
+            if (btn.dataset.action === 'close') {
               if (state.browserId === b.id && state.control) await setControl(false);
               try { await api(`/api/live-browsers/${encodeURIComponent(b.id)}/close`, { method: 'POST' }); }
               catch (error) { state.lastInput = { type: `close failed: ${error.message}`, ms: 0 }; }
@@ -227,7 +215,7 @@
       const nameEl = li.querySelector('.live-instance-name');
       const badgeEl = li.querySelector('.status');
       const metaEl = li.querySelector('.live-instance-meta');
-      const ctrlBtn = li.querySelector('button[data-action="control"]');
+      const actionsEl = li.querySelector('.live-instance-actions');
       const closeBtn = li.querySelector('button[data-action="close"]');
       setText(nameEl, b.id);
       if (nameEl.title !== b.id) nameEl.title = b.id;
@@ -238,10 +226,9 @@
       const pageSummary = `${b.pages.length} page${b.pages.length === 1 ? '' : 's'}${activePage ? ` · ${(activePage.title || activePage.url || '').slice(0, 48)}` : ''}`;
       setText(metaEl, pageSummary);
       if (metaEl.title !== (activePage?.url || '')) metaEl.title = activePage?.url || '';
-      const controllingThis = isSelected && state.control;
-      ctrlBtn.disabled = !state.canControl;
-      setText(ctrlBtn, controllingThis ? 'Release' : 'Take control');
-      closeBtn.hidden = !(b.operator && state.canControl);
+      const canClose = Boolean(b.operator && state.canControl);
+      closeBtn.hidden = !canClose;
+      actionsEl.hidden = !canClose;
     });
   }
 
@@ -560,7 +547,20 @@
     state.lastInput = { type: what, ms: state.lastInput?.ms || 0 };
     $('stage').focus({ preventScroll: true });
   }
-  const openBookmark = (url) => openInLiveBrowser(url, bookmarkHint, 'opened bookmark');
+  function setBookmarkBar(open) {
+    const bar = $('bookmarkBar');
+    const toggle = $('bookmarksToggle');
+    if (!bar) return;
+    bar.hidden = !open;
+    if (toggle) toggle.setAttribute('aria-expanded', String(Boolean(open)));
+  }
+  $('bookmarksToggle')?.addEventListener('click', () => setBookmarkBar($('bookmarkBar')?.hidden));
+  $('bookmarksClose')?.addEventListener('click', () => setBookmarkBar(false));
+
+  const openBookmark = async (url) => {
+    await openInLiveBrowser(url, bookmarkHint, 'opened bookmark');
+    if ($('bookmarkHint').hidden) setBookmarkBar(false);
+  };
 
   function bookmarkItem(b, canEdit) {
     const li = document.createElement('li');
@@ -606,7 +606,9 @@
     let data;
     try { data = await api('/api/live-bookmarks'); } catch (error) { bookmarkHint(error.message); return; }
     const list = $('bookmarkList'); list.textContent = '';
-    for (const b of data.builtIn) list.append(bookmarkItem(b, state.canControl));
+    for (const b of (data.builtIn || []).filter((entry) => !entry.needsQuery)) {
+      list.append(bookmarkItem(b, state.canControl));
+    }
     if (data.saved.length) {
       const head = document.createElement('li'); head.className = 'group'; head.textContent = 'Saved'; list.append(head);
       for (const b of data.saved) list.append(bookmarkItem(b, state.canControl));

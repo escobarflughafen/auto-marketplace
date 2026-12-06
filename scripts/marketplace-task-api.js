@@ -57,6 +57,44 @@ function intervalMs(body, start) {
   return duration;
 }
 
+function normalizeTimeRule(value) {
+  if (value == null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw badRequest('Invalid time window policy.');
+  }
+  const clockRe = /^([01]\d|2[0-3]):([0-5]\d)$/;
+  // Support legacy single-window { start, end, utcOffsetMinutes } as a blackout rule.
+  const rawMode = value.mode == null ? 'blackout' : String(value.mode).trim().toLowerCase();
+  if (!['blackout', 'working'].includes(rawMode)) {
+    throw badRequest('Time rule mode must be blackout or working.');
+  }
+  const rawWindows = Array.isArray(value.windows)
+    ? value.windows
+    : (value.start != null || value.end != null ? [{ start: value.start, end: value.end }] : []);
+  const windows = [];
+  for (const entry of rawWindows) {
+    if (!entry || typeof entry !== 'object') throw badRequest('Invalid time window entry.');
+    const start = typeof entry.start === 'string' ? entry.start.trim() : '';
+    const end = typeof entry.end === 'string' ? entry.end.trim() : '';
+    if (!start && !end) continue;
+    if (!clockRe.test(start) || !clockRe.test(end)) {
+      throw badRequest('Enter window start and end times in HH:MM format.');
+    }
+    if (start === end) {
+      throw badRequest('Window start and end times must differ.');
+    }
+    windows.push({ start, end });
+  }
+  if (!windows.length) return null;
+  if (windows.length > 12) throw badRequest('At most 12 time windows are allowed per policy.');
+  const rawOffset = value.utcOffsetMinutes;
+  const utcOffsetMinutes = rawOffset == null ? 0 : Number(rawOffset);
+  if (!Number.isInteger(utcOffsetMinutes) || utcOffsetMinutes < -720 || utcOffsetMinutes > 840) {
+    throw badRequest('Invalid timezone offset.');
+  }
+  return { mode: rawMode, windows, utcOffsetMinutes };
+}
+
 const VALID_READINESS = new Set(['ready', 'unknown', 'blocked', 'draining', 'profile_busy']);
 
 // Derive each host's capabilities from registration. Supports the per-host list and,
@@ -74,7 +112,11 @@ function registeredHostsFromCapabilities(capabilities) {
       const siteCapabilities = site === 'goofish'
         ? [...(canCollect ? [GOOFISH_SEARCH] : []), ...(canResolve ? [GOOFISH_RESOLVE] : [])]
         : [...(canResolve ? [FACEBOOK_RESOLVE] : []), ...(canCollect ? [FACEBOOK_HOMEPAGE, FACEBOOK_SEARCH] : [])];
-      const publicCapabilities = site === 'goofish' && canResolve ? [FACEBOOK_RESOLVE] : [];
+      // Facebook listings and searches open signed out, so a profile for any other site can
+      // run them in its browser (a Facebook profile already has them as its own work).
+      const publicCapabilities = site !== 'facebook'
+        ? [...(canResolve ? [FACEBOOK_RESOLVE] : []), ...(canCollect ? [FACEBOOK_SEARCH] : [])]
+        : [];
       if (!siteCapabilities.length && !publicCapabilities.length) continue;
       hosts.push({
         profileId: String(entry.profileId || ''),
@@ -126,7 +168,7 @@ function mergeReportedHosts(worker, capabilities, body = {}) {
       : reported ? 'unknown' : fallbackReadiness;
     const facebookBlocked = report?.siteReadiness?.facebook === 'blocked';
     const publicCapabilities = facebookBlocked
-      ? host.publicCapabilities.filter((cap) => cap.strategy !== 'facebook_detail')
+      ? host.publicCapabilities.filter((cap) => !cap.strategy.startsWith('facebook_'))
       : host.publicCapabilities;
     const health = report?.health && typeof report.health === 'object'
       ? report.health
@@ -162,6 +204,11 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
       : [];
     if (!hosts.length) return null;
     const store = await getStore();
+    if (body?.releaseOrphaned === true) {
+      await store.releaseSessionLeases(sessionId, {
+        reason: typeof body.reason === 'string' && body.reason ? body.reason : 'Worker restarted before finishing',
+      });
+    }
     return store.reportHosts({ sessionId, workerId: worker.worker_id, hosts });
   }
 
@@ -202,6 +249,11 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
           return true;
         }
         const store = await getStore();
+        if (body.releaseOrphaned === true) {
+          await store.releaseSessionLeases(sessionId, {
+            reason: typeof body.reason === 'string' && body.reason ? body.reason : 'Worker restarted before finishing',
+          });
+        }
         const reported = await store.reportHosts({ sessionId, workerId: worker.worker_id, hosts });
         writeJson(response, 200, { ok: true, hosts: reported });
         return true;
@@ -226,6 +278,7 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
               sessionId,
               worker: { id: worker.worker_id },
               hosts,
+              releaseOrphaned: body.releaseOrphaned === true,
             });
           };
           let attempt = await claimOnce();
@@ -350,4 +403,4 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
   return handler;
 }
 
-module.exports = { createMarketplaceTaskApi };
+module.exports = { createMarketplaceTaskApi, normalizeTimeRule };

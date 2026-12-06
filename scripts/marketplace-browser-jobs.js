@@ -15,6 +15,7 @@ function createMarketplaceTaskBrowser({
   runTask = COLLECTORS[site]?.runTask,
   parseArgs = COLLECTORS[site]?.parseArgs,
   capture,
+  collectors = COLLECTORS,
   ...options
 }) {
   const adapter = siteById(site);
@@ -25,12 +26,18 @@ function createMarketplaceTaskBrowser({
     locale: adapter.locale,
     prepareJob(job) {
       if (job?.kind === 'collect_search_results') {
-        const args = parseArgs(job.args);
+        // A collect for another site (a public Facebook search on a Goofish profile) uses
+        // that site's collector; it runs signed out there and stops if the site needs a sign-in.
+        const jobSite = job.site || site;
+        const collector = jobSite === site ? { runTask, parseArgs } : collectors[jobSite];
+        if (!collector) throw new Error('Unsupported marketplace browser job.');
+        const label = siteById(jobSite)?.label || jobSite;
+        const args = collector.parseArgs(job.args);
         return async (context) => {
-          const result = await runTask(context, args);
+          const result = await collector.runTask(context, args);
           const reason = result.cycleSummary.collectionStats.stopReason;
           if (String(reason).split(',').some((part) => BLOCKED_STOP_REASONS.has(part))) {
-            throw Object.assign(new Error(`${adapter.label} collect stopped: ${reason}`), { collectorStopReason: reason });
+            throw Object.assign(new Error(`${label} collect stopped: ${reason}`), { collectorStopReason: reason });
           }
           return result;
         };

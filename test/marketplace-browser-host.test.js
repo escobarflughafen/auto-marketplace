@@ -175,3 +175,56 @@ test('the same browser host runs prepared jobs without site-specific launch logi
   assert.equal((await host.run({ ...job, marketplace: 'facebook' })).marketplace, 'facebook');
   assert.equal(launches, 1);
 });
+
+test('a Goofish host runs a public Facebook search with the Facebook collector', async (t) => {
+  const ran = [];
+  const { host } = setup(t, {
+    runTask: async () => { ran.push('goofish'); return successfulSearch; },
+    collectors: {
+      facebook: {
+        parseArgs: (args) => args,
+        runTask: async (_context, args) => {
+          ran.push(['facebook', args]);
+          return { cycleSummary: { collectionStats: { stopReason: args.includes('wall') ? 'auth_required' : 'max_items' } } };
+        },
+      },
+    },
+  });
+  assert.deepEqual(await host.run({ ...search, site: 'facebook' }), successfulSearch);
+  await host.run(search);
+  assert.deepEqual(ran, [['facebook', search.args], 'goofish']);
+  // a sign-in wall on Facebook stops the job and names the site
+  await assert.rejects(host.run({ kind: 'collect_search_results', site: 'facebook', args: ['wall'] }),
+    (error) => /Facebook Marketplace collect stopped: auth_required/.test(error.message) && error.collectorStopReason === 'auth_required');
+  await assert.rejects(host.run({ ...search, site: 'ebay' }), /Unsupported marketplace browser job/);
+});
+
+test('a hung browser close times out during recycle instead of wedging the host in draining', async (t) => {
+  let launches = 0;
+  let killed = false;
+  const warnings = [];
+  const host = createMarketplaceBrowserHost({
+    profile: '/profiles/hung-close-host',
+    maxJobs: 1,
+    closeTimeoutMs: 40,
+    profileInUse: () => false,
+    warn: (message) => warnings.push(message),
+    prepareJob: () => async () => 'ok',
+    launch: async () => {
+      launches += 1;
+      const hangClose = launches === 1;
+      return {
+        context: { browser: () => ({ process: () => ({ kill: (sig) => { if (sig === 'SIGKILL') killed = true; } }) }) },
+        close: () => (hangClose ? new Promise(() => {}) : Promise.resolve()),
+      };
+    },
+  });
+  t.after(() => host.close());
+  assert.equal(await host.run({ kind: 'collect_search_results' }), 'ok');
+  // Second job hits maxJobs=1 recycle; first browser's close() hangs forever but times out in 40ms.
+  assert.equal(await host.run({ kind: 'collect_search_results' }), 'ok');
+  assert.equal(launches, 2);
+  assert.equal(killed, true);
+  assert.equal(host.health().state, 'idle');
+  assert.ok(warnings.some((line) => /close timed out/i.test(line)));
+});

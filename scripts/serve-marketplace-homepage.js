@@ -112,7 +112,7 @@ const { createMarketplaceHomepageListingsPostgresStore } = require('./marketplac
 const { createMarketplaceListingMediaPostgresStore } = require('./marketplace-listing-media-postgres-store');
 const { previousLocalBrowserProfileId } = require('./marketplace-task-profile');
 const { openMarketplaceTaskStore } = require('./marketplace-task-store');
-const { createMarketplaceTaskApi } = require('./marketplace-task-api');
+const { createMarketplaceTaskApi, normalizeTimeRule } = require('./marketplace-task-api');
 const {
   parseWorkerAuthorization,
 } = require('./remote-worker-auth');
@@ -4062,7 +4062,7 @@ function projectRemoteWorkerEvent(db, session, remoteEvent, payload) {
     return;
   }
   if (remoteEvent.eventScope === 'listing') {
-    reduceCollectorListingObservedEvent(db, session, remoteEvent, payload);
+    const reduced = reduceCollectorListingObservedEvent(db, session, remoteEvent, payload);
     appendListingEvent(db, {
       eventId: remoteEvent.eventId,
       workflowRunId: session.session_id,
@@ -4075,7 +4075,7 @@ function projectRemoteWorkerEvent(db, session, remoteEvent, payload) {
       error: payload.errorMessage || payload.reason || '',
     });
     reduceBacklogListingMetadataEvent(db, session, remoteEvent, payload);
-    return;
+    return reduced;
   }
   const error = new Error(`Unsupported remote event scope: ${remoteEvent.eventScope}`);
   error.code = 'unsupported_remote_event_scope';
@@ -4386,6 +4386,7 @@ function reduceCollectorListingObservedEvent(db, session, remoteEvent, payload) 
       sourceKeyword,
     });
   }
+  return result;
 }
 
 function reduceBacklogListingMetadataEvent(db, session, remoteEvent, payload) {
@@ -6024,6 +6025,9 @@ async function projectTaskResults(client, attempt, worker, observations, detail,
   if (!site) throw workflowArgError(`No listing projection for ${strategy} tasks.`);
   const profileId = parseSafeJsonObject(worker.capabilities_json)[site.profileKey];
   const seen = new Set();
+  let newCount = 0;
+  let updatedCount = 0;
+  let unchangedCount = 0;
   for (const observation of observations) {
     const listingId = observation?.listingId;
     if (typeof listingId !== 'string' || !site.idPattern.test(listingId) || seen.has(listingId)) {
@@ -6054,12 +6058,14 @@ async function projectTaskResults(client, attempt, worker, observations, detail,
       rank: Number.isSafeInteger(observation.rank) ? observation.rank : null,
     };
     const session = { ...worker, session_id: taskId };
-    if (postgresStore) {
-      await postgresStore.projectRemoteWorkerEvent(session, event, payload, client);
-    } else {
-      projectRemoteWorkerEvent(client, session, event, payload);
-    }
+    const projected = postgresStore
+      ? await postgresStore.projectRemoteWorkerEvent(session, event, payload, client)
+      : projectRemoteWorkerEvent(client, session, event, payload);
+    if (projected?.outcome === 'new') newCount += 1;
+    else if (projected?.outcome === 'existing_updated') updatedCount += 1;
+    else if (projected?.outcome === 'existing_same') unchangedCount += 1;
   }
+  return { newCount, updatedCount, unchangedCount };
 }
 
 function createServer(options) {
@@ -6106,16 +6112,33 @@ function createServer(options) {
 
   async function attachTaskHosts(workers) {
     if (!Array.isArray(workers) || !workers.length) return workers;
-    const hosts = await (await getTaskStore()).listHosts().catch(() => []);
-    if (!hosts.length) return workers;
+    const store = await getTaskStore().catch(() => null);
+    if (!store) return workers;
+    const [hosts, activeTasks, policies] = await Promise.all([
+      store.listHosts().catch(() => []),
+      store.listActiveTasksBySession().catch(() => new Map()),
+      store.listWorkerPolicies().catch(() => new Map()),
+    ]);
+    if (!hosts.length && !activeTasks.size && !policies.size) return workers;
     const bySession = new Map();
     for (const host of hosts) {
       if (!bySession.has(host.sessionId)) bySession.set(host.sessionId, []);
       bySession.get(host.sessionId).push(host);
     }
-    return workers.map((worker) => (
-      bySession.has(worker.sessionId) ? { ...worker, hosts: bySession.get(worker.sessionId) } : worker
-    ));
+    return workers.map((worker) => {
+      const workerHosts = bySession.get(worker.sessionId);
+      const currentTask = activeTasks.get(worker.sessionId) || null;
+      const workerPolicies = policies.get(worker.workerId) || null;
+      const policy = workerPolicies?.all || null;
+      if (!workerHosts && !currentTask && !workerPolicies) return worker;
+      return {
+        ...worker,
+        ...(workerHosts ? { hosts: workerHosts } : {}),
+        ...(currentTask ? { currentTask } : {}),
+        ...(policy ? { policy } : {}),
+        ...(workerPolicies ? { policies: workerPolicies } : {}),
+      };
+    });
   }
 
   const handleRequest = async (request, response) => {
@@ -7070,6 +7093,44 @@ function createServer(options) {
           limit: requestUrl.searchParams.get('limit'),
         })),
       });
+      return;
+    }
+
+    const remoteWorkerPolicyMatch = requestUrl.pathname.match(/^\/api\/remote-workers\/([^/]+)\/policy$/);
+    if (remoteWorkerPolicyMatch && request.method === 'PATCH') {
+      if (!access.canWrite) {
+        writeAuthError(response, access);
+        return;
+      }
+      try {
+        const workerId = decodeURIComponent(remoteWorkerPolicyMatch[1]).trim();
+        if (!workerId) throw Object.assign(new Error('Worker ID is required.'), { statusCode: 400 });
+        const body = await readRequestJson(request);
+        const site = body.site == null || body.site === '' ? 'all' : String(body.site).trim().toLowerCase();
+        if (!['all', 'goofish', 'facebook'].includes(site)) {
+          throw Object.assign(new Error('Site must be all, goofish, or facebook.'), { statusCode: 400 });
+        }
+        const cooldownMinSeconds = body.cooldownMinSeconds == null || body.cooldownMinSeconds === ''
+          ? 0 : Number(body.cooldownMinSeconds);
+        const cooldownMaxSeconds = body.cooldownMaxSeconds == null || body.cooldownMaxSeconds === ''
+          ? cooldownMinSeconds : Number(body.cooldownMaxSeconds);
+        if (!Number.isInteger(cooldownMinSeconds) || cooldownMinSeconds < 0 || cooldownMinSeconds > 86400
+          || !Number.isInteger(cooldownMaxSeconds) || cooldownMaxSeconds < 0 || cooldownMaxSeconds > 86400) {
+          throw Object.assign(new Error('Cooldown min and max must be whole seconds between 0 and 86400.'), { statusCode: 400 });
+        }
+        if (cooldownMaxSeconds < cooldownMinSeconds) {
+          throw Object.assign(new Error('Cooldown max must be greater than or equal to cooldown min.'), { statusCode: 400 });
+        }
+        const timeRule = normalizeTimeRule(body.timeRule !== undefined ? body.timeRule : body.blackout);
+        const store = await getTaskStore();
+        const policy = await store.setWorkerPolicy(workerId, { site, cooldownMinSeconds, cooldownMaxSeconds, timeRule });
+        writeJson(response, 200, { policy });
+      } catch (error) {
+        writeJson(response, error.statusCode || 400, {
+          error: error.message,
+          code: error.code || 'remote_worker_policy_error',
+        });
+      }
       return;
     }
 

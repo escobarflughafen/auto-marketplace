@@ -312,6 +312,22 @@ test('listing table freezes title and opens detail from visible row content', as
     assert.equal(await siteLink.getAttribute('href', { timeout: 5_000 }),
       'https://www.facebook.com/marketplace/item/1');
     assert.equal(await siteLink.getAttribute('target'), '_blank');
+
+    // Selecting text inside item detail raises the floating title-filter helper.
+    await page.evaluate(() => {
+      const titleNode = document.getElementById('snapshotTitle')?.firstChild;
+      const range = document.createRange();
+      range.setStart(titleNode, 0);
+      range.setEnd(titleNode, Math.min(9, titleNode.textContent.length));
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    const filterBtn = page.locator('#selectionFilterHelper:not([hidden]) button[data-selection-action="replace"]');
+    await filterBtn.waitFor({ timeout: 3_000 });
+    await filterBtn.click();
+    await page.waitForFunction(() => document.getElementById('queryEditor')?.value.includes('where title contains "Pentax 67"'), { timeout: 3_000 });
   } finally {
     await browser.close();
     await mockServer.close();

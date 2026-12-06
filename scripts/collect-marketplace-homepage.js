@@ -392,7 +392,8 @@ async function readHomepageItems(page) {
   return page.evaluate(() => {
     const seenListingIds = new Set();
     const cleanLine = (line) => line.replace(/\s+/g, ' ').trim();
-    const isPriceLine = (line) => /^(?:CA\$|\$)\s*[\d,]+/i.test(line) || /^free$/i.test(line);
+    // Any currency: CA$ and $ signed in, US$ (or the visitor's own) when signed out.
+    const isPriceLine = (line) => /^(?:[A-Z]{1,3}\s?)?[$€£¥₩]\s*[\d,]+/.test(line) || /^(?:free|免费)$/i.test(line);
     const isFreshnessLine = (line) => /^(?:just listed|new listing|today|yesterday|刚刚上架|刚刚发布|listed .* ago)$/i.test(line);
     const pickTitle = (lines) => lines.find((line) => !isPriceLine(line) && !isFreshnessLine(line)) || lines[0] || '';
     const readPhotos = (anchor) => {

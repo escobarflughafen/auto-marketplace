@@ -166,6 +166,9 @@ test('Facebook feed and search tasks reach a Facebook worker at once and their l
 
   const { body: details } = await request(`/api/tasks/${claimed.attempt.task.taskId}?details=1`, 'reader');
   assert.equal(details.task.status, 'succeeded');
+  assert.equal(details.task.result.newCount, 1);
+  assert.equal(details.task.result.updatedCount, 0);
+  assert.equal(details.task.result.unchangedCount, 0);
   assert.equal(details.attempts.length, 1);
   assert.equal(details.attempts[0].workerId, 'fb');
   assert.equal(details.events.length, 1, 'the listing it found is bound to the task');
@@ -226,6 +229,66 @@ test('a signed-out Goofish worker still resolves public Facebook listings, and n
   const first = await signedOut('blocked');
   assert.equal(first.body.attempt.task.strategy, 'facebook_detail', 'the public Facebook resolve, not the Goofish search');
   assert.equal(first.body.attempt.task.payload.listing.href, href);
+});
+
+test('a signed-out Goofish host runs public Facebook searches, but not the Facebook feed', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marketplace-task-api-public-fb-search-'));
+  const server = createServer({ dbPath: path.join(dir, 'marketplace.db'), adminToken: 'admin', workerToken: 'worker' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const request = async (route, token, body) => {
+    const response = await fetch(base + route, {
+      method: body ? 'POST' : 'GET',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: body && JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+
+  assert.equal((await request('/api/tasks', 'admin', { marketplace: 'facebook', operation: 'homepage', maxItems: 20 })).status, 201);
+  const search = await request('/api/tasks', 'admin', { marketplace: 'facebook', operation: 'search', query: 'pentax 67 105', maxItems: 20 });
+  assert.equal(search.status, 201);
+  const registered = await request('/api/v2/remote-workers/sessions', 'worker', {
+    workerId: 'goofish-only', workerType: 'worker_endpoint', strategy: 'endpoint',
+    capabilities: { apiVersion: 'v2', hosts: [{ profileId: 'gf', site: 'goofish', jobKinds: ['collect_search_results', 'resolve_backlog_listing'] }] },
+  });
+  const claim = (siteReadiness) => request(`/api/v2/remote-workers/sessions/${registered.body.sessionId}/task-queue`, 'worker', {
+    workerId: 'goofish-only', hosts: [{ profileId: 'gf', site: 'goofish', readiness: 'blocked', siteReadiness }],
+  });
+
+  assert.equal((await claim({ goofish: 'blocked', facebook: 'blocked' })).body.attempt, null,
+    'a host Facebook has blocked takes no Facebook work');
+  const claimed = await claim({ goofish: 'blocked' });
+  assert.equal(claimed.body.attempt.task.taskId, search.body.task.task.taskId, 'the search, not the feed');
+  assert.equal(claimed.body.attempt.browserProfileId, 'gf');
+  assert.equal((await claim({ goofish: 'blocked' })).body.attempt, null, 'the feed still needs a Facebook profile');
+
+  // Any idle browser will do: one held for an operator takes nothing, and of two free
+  // browsers the one already open starts the search.
+  const next = await request('/api/tasks', 'admin', { marketplace: 'facebook', operation: 'search', query: 'mamiya 7', maxItems: 20 });
+  const two = await request('/api/v2/remote-workers/sessions', 'worker', {
+    workerId: 'two-profiles', workerType: 'worker_endpoint', strategy: 'endpoint',
+    capabilities: { apiVersion: 'v2', hosts: [
+      { profileId: 'cold', site: 'goofish', jobKinds: ['collect_search_results'] },
+      { profileId: 'warm', site: 'goofish', jobKinds: ['collect_search_results'] },
+    ] },
+  });
+  const claimTwo = (cold, warm) => request(`/api/v2/remote-workers/sessions/${two.body.sessionId}/task-queue`, 'worker', {
+    workerId: 'two-profiles',
+    hosts: [
+      { profileId: 'cold', site: 'goofish', readiness: 'ready', health: { state: cold } },
+      { profileId: 'warm', site: 'goofish', readiness: 'ready', health: { state: warm } },
+    ],
+  });
+  assert.equal((await claimTwo('paused', 'busy')).body.attempt, null, 'no idle browser, no claim');
+  const warm = await claimTwo('stopped', 'idle');
+  assert.equal(warm.body.attempt.task.taskId, next.body.task.task.taskId);
+  assert.equal(warm.body.attempt.browserProfileId, 'warm');
 });
 
 test('two browser hosts on one worker report per-host health separately from claims and interoperate with legacy workers', async (t) => {
@@ -310,8 +373,15 @@ test('two browser hosts on one worker report per-host health separately from cla
   const fbRoute = `/api/v2/remote-workers/sessions/${modernId}/task-queue/${fbSearch.body.task.task.taskId}`;
   const fbLease = { workerId: 'dual-worker', leaseId: claimedFb.body.attempt.leaseId };
   assert.equal((await request(`${fbRoute}/start`, 'worker', fbLease)).status, 200);
+  const runningWorkers = await request('/api/remote-workers', 'reader');
+  const runningDual = runningWorkers.body.workers.find((worker) => worker.sessionId === modernId);
+  assert.equal(runningDual.currentTask.taskId, fbSearch.body.task.task.taskId);
+  assert.equal(runningDual.currentTask.status, 'running');
+  assert.equal(runningDual.currentTask.label, 'Leica M6');
   assert.equal((await request(`${fbRoute}/sync`, 'worker', fbLease)).status, 200);
   assert.equal((await request(`${fbRoute}/finish`, 'worker', { ...fbLease, result: { count: 0 } })).status, 200);
+  const idleWorkers = await request('/api/remote-workers', 'reader');
+  assert.equal(idleWorkers.body.workers.find((worker) => worker.sessionId === modernId).currentTask, undefined);
 
   // Queue a public Facebook Resolve. With gf-profile blocked on Goofish and fb-profile busy in Live,
   // gf-profile takes the public Facebook Resolve without any rewrite rule.
@@ -367,4 +437,94 @@ test('two browser hosts on one worker report per-host health separately from cla
   assert.equal(healthReply.status, 200);
   assert.equal(healthReply.body.ok, true);
   assert.equal(healthReply.body.hosts.find((h) => h.profileId === 'gf-profile').readiness, 'ready');
+});
+
+test('worker policy API validates, persists, exposes on /api/remote-workers, and clears cooldown and working/blackout time rules', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marketplace-worker-policy-api-'));
+  const server = createServer({ dbPath: path.join(dir, 'marketplace.db'), adminToken: 'admin', readOnlyToken: 'reader', workerToken: 'worker' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const request = async (route, token, body, method = body ? 'POST' : 'GET') => {
+    const response = await fetch(base + route, {
+      method,
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: body && JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+
+  // Register a worker session so it appears in /api/remote-workers.
+  const reg = await request('/api/v2/remote-workers/sessions', 'worker', {
+    workerId: 'paced-worker-01', workerType: 'worker_endpoint', strategy: 'endpoint',
+    capabilities: { apiVersion: 'v2', hosts: [{ profileId: 'gf-1', site: 'goofish', jobKinds: ['collect_search_results'] }] },
+  });
+  assert.equal(reg.status, 201);
+
+  // Rejects invalid bounds, partial window, and unknown site/mode.
+  assert.equal((await request('/api/remote-workers/paced-worker-01/policy', 'admin', {
+    cooldownMinSeconds: 120, cooldownMaxSeconds: 60,
+  }, 'PATCH')).status, 400);
+  assert.equal((await request('/api/remote-workers/paced-worker-01/policy', 'admin', {
+    cooldownMinSeconds: 30, cooldownMaxSeconds: 90,
+    timeRule: { mode: 'blackout', windows: [{ start: '23:00', end: '' }] },
+  }, 'PATCH')).status, 400);
+  assert.equal((await request('/api/remote-workers/paced-worker-01/policy', 'admin', {
+    site: 'ebay', cooldownMinSeconds: 30, cooldownMaxSeconds: 60,
+  }, 'PATCH')).status, 400);
+
+  // Read-only token cannot edit policy.
+  assert.equal((await request('/api/remote-workers/paced-worker-01/policy', 'reader', {
+    cooldownMinSeconds: 45, cooldownMaxSeconds: 180,
+  }, 'PATCH')).status, 403);
+
+  // Admin saves multiple blackout windows on "all" scope.
+  const saved = await request('/api/remote-workers/paced-worker-01/policy', 'admin', {
+    cooldownMinSeconds: 45, cooldownMaxSeconds: 180,
+    timeRule: {
+      mode: 'blackout',
+      utcOffsetMinutes: -480,
+      windows: [{ start: '23:00', end: '07:00' }, { start: '12:00', end: '13:30' }],
+    },
+  }, 'PATCH');
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.policy.cooldownMinSeconds, 45);
+  assert.equal(saved.body.policy.cooldownMaxSeconds, 180);
+  assert.deepEqual(saved.body.policy.timeRule, {
+    mode: 'blackout',
+    utcOffsetMinutes: -480,
+    windows: [{ start: '23:00', end: '07:00' }, { start: '12:00', end: '13:30' }],
+  });
+
+  // Admin saves working-hours-only policy on "goofish" scope.
+  const gfSaved = await request('/api/remote-workers/paced-worker-01/policy', 'admin', {
+    site: 'goofish', cooldownMinSeconds: 60, cooldownMaxSeconds: 180,
+    timeRule: {
+      mode: 'working',
+      utcOffsetMinutes: -480,
+      windows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '21:00' }],
+    },
+  }, 'PATCH');
+  assert.equal(gfSaved.status, 200);
+  assert.equal(gfSaved.body.policy.site, 'goofish');
+  assert.equal(gfSaved.body.policy.timeRule.mode, 'working');
+
+  // Visible on /api/remote-workers.
+  const workers = await request('/api/remote-workers', 'reader');
+  const row = workers.body.workers.find((w) => w.workerId === 'paced-worker-01');
+  assert.equal(row.policies.all.timeRule.windows.length, 2);
+  assert.equal(row.policies.goofish.timeRule.mode, 'working');
+  assert.equal(row.policies.goofish.timeRule.windows.length, 2);
+
+  // Clear policy.
+  const cleared = await request('/api/remote-workers/paced-worker-01/policy', 'admin', {
+    cooldownMinSeconds: 0, cooldownMaxSeconds: 0, timeRule: null,
+  }, 'PATCH');
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.body.policy.cooldownMinSeconds, 0);
+  assert.equal(cleared.body.policy.timeRule, null);
 });

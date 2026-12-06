@@ -1,6 +1,6 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=dialog-backdrop-close-20261205';
-import { createListingsViewer } from './listings-viewer.js?v=resolve-feedback-2-20261205';
+import { bindTaskQueue } from './task-queue.js?v=worker-time-rules-20261205';
+import { createListingsViewer } from './listings-viewer.js?v=selection-filter-20261205';
 import {
   listingDisplayTitle,
   listingHasFetchedDetail,
@@ -265,7 +265,7 @@ function syncLivePanel(visible) {
   if (!frame) return;
   if (visible && !frame.getAttribute('src')) {
     const token = apiToken();
-    frame.src = `/app/live.html?embedded=1&v=browsers-fullwidth-20261205${token ? `&token=${encodeURIComponent(token)}` : ''}`;
+    frame.src = `/app/live.html?embedded=1&v=bookmarks-feeds-only-20261205${token ? `&token=${encodeURIComponent(token)}` : ''}`;
     return; // a fresh frame starts visible
   }
   postToLiveFrame({ type: 'marketplace-live-visibility', visible });
@@ -5045,6 +5045,9 @@ function remoteWorkerRenderSignature(workers = store.remoteWorkers) {
       state: host.health?.state || '',
       jobs: host.health?.jobs ?? 0,
     })),
+    currentTask: worker.currentTask
+      ? [worker.currentTask.taskId, worker.currentTask.status, worker.currentTask.startedAt]
+      : null,
     selected: worker.sessionId === store.selectedRemoteWorkerSessionId,
   })));
 }
@@ -5073,6 +5076,44 @@ function remoteWorkerHostSummary(hosts = []) {
   }).join('; ');
 }
 
+function remoteWorkerCurrentTaskLabel(task) {
+  if (!task) return '—';
+  const ref = task.ref ? `${task.ref} · ` : '';
+  const label = task.label || task.strategy || task.taskId;
+  return `${ref}${label} (${task.status})`;
+}
+
+function formatSinglePolicy(policy) {
+  if (!policy) return '';
+  const parts = [];
+  if (policy.cooldownMaxSeconds > 0) {
+    const range = policy.cooldownMinSeconds === policy.cooldownMaxSeconds
+      ? `${policy.cooldownMaxSeconds}s`
+      : `${policy.cooldownMinSeconds}–${policy.cooldownMaxSeconds}s`;
+    parts.push(`cooldown ${range}${policy.activeCooldown && policy.cooldownUntil ? ` (until ${formatDate(policy.cooldownUntil)})` : ''}`);
+  }
+  const rule = policy.timeRule;
+  if (rule?.windows?.length) {
+    const label = rule.mode === 'working' ? 'working' : 'blackout';
+    const windowsText = rule.windows.map((w) => `${w.start}–${w.end}`).join(', ');
+    const state = policy.activeTimeBlock ? (rule.mode === 'working' ? ' (outside hours)' : ' (active)') : '';
+    parts.push(`${label} ${windowsText}${state}`);
+  }
+  return parts.join(' · ');
+}
+
+function remoteWorkerPolicySummary(worker) {
+  const map = worker?.policies || (worker?.policy ? { all: worker.policy } : null);
+  if (!map) return '—';
+  const labels = { all: 'All', goofish: 'Goofish', facebook: 'Facebook' };
+  const entries = [];
+  for (const scope of ['all', 'goofish', 'facebook']) {
+    const text = formatSinglePolicy(map[scope]);
+    if (text) entries.push(scope === 'all' ? text : `${labels[scope]}: ${text}`);
+  }
+  return entries.length ? entries.join(' | ') : '—';
+}
+
 function remoteWorkerRows(workers = store.remoteWorkers) {
   return (workers || []).map((worker) => ({
     sessionId: worker.sessionId,
@@ -5081,6 +5122,8 @@ function remoteWorkerRows(workers = store.remoteWorkers) {
     workerType: worker.workerType || '',
     strategy: worker.strategy || '',
     tasks: remoteWorkerTasksLabel(worker),
+    currentTask: remoteWorkerCurrentTaskLabel(worker.currentTask),
+    pacing: remoteWorkerPolicySummary(worker),
     state: remoteWorkerStateLabel(worker),
     runtimeState: worker.runtimeState || '',
     livenessState: worker.livenessState || '',
@@ -5134,6 +5177,8 @@ function renderRemoteWorkerHealthTable(rows) {
       width: 104,
       formatter: (cell) => `<span class="status ${html(cell.getValue())}">${html(cell.getValue())}</span>`,
     },
+    { title: 'Current Task', field: 'currentTask', minWidth: 180, widthGrow: 2, formatter: 'plaintext' },
+    { title: 'Pacing', field: 'pacing', minWidth: 160, formatter: 'plaintext' },
     { title: 'Accepts', field: 'tasks', minWidth: 118, formatter: 'plaintext' },
     { title: 'Runtime', field: 'runtimeState', minWidth: 96, formatter: 'plaintext' },
     { title: 'Liveness', field: 'livenessState', width: 96, formatter: 'plaintext' },
@@ -5169,7 +5214,11 @@ function renderRemoteWorkerHealthTable(rows) {
 
 function remoteWorkerSelectedRows(selected) {
   if (!selected) return [];
+  const task = selected.currentTask;
+  const pacing = remoteWorkerPolicySummary(selected);
   return [
+    ...(task ? [['Current task', `${remoteWorkerCurrentTaskLabel(task)}${task.startedAt ? ` · started ${formatDate(task.startedAt)}` : ''}`]] : []),
+    ...(pacing !== '—' ? [['Pacing policy', pacing]] : []),
     ['Registered', formatDate(selected.registeredAt)],
     ['Last seen', formatDate(selected.lastSeenAt)],
     ['Latest event', formatDate(selected.latestEventAt)],
@@ -5211,8 +5260,81 @@ function renderRemoteWorkerHealthCard() {
     + '</div>'
     + '</div>'
     + `<table class="compact-kv-table" id="remoteWorkerSelectedTimes"${selectedTimes ? '' : ' hidden'}><tbody>${selectedTimes}</tbody></table>`
+    + `<form class="worker-policy-form" id="remoteWorkerPolicyForm"${selected ? '' : ' hidden'}>`
+    + '<div class="worker-policy-heading">Worker pacing &amp; schedule windows <span class="process-meta">(applies to scheduled runs; manual Resolve &amp; Run now still run immediately)</span></div>'
+    + '<div class="worker-policy-fields">'
+    + '<label class="settings-field"><span>Site</span><select name="site"><option value="all">All sites</option><option value="goofish">Goofish</option><option value="facebook">Facebook</option></select></label>'
+    + '<label class="settings-field"><span>Cooldown min (s)</span><input type="number" name="cooldownMinSeconds" min="0" max="86400" step="1" placeholder="0"></label>'
+    + '<label class="settings-field"><span>Cooldown max (s)</span><input type="number" name="cooldownMaxSeconds" min="0" max="86400" step="1" placeholder="0"></label>'
+    + '<label class="settings-field"><span>Time rule</span><select name="timeRuleMode"><option value="working">Working hours (only run during)</option><option value="blackout">Blackout windows (pause during)</option></select></label>'
+    + '</div>'
+    + '<div class="worker-policy-windows" id="remoteWorkerPolicyWindows"></div>'
+    + '<div class="worker-policy-actions">'
+    + '<button type="button" class="secondary" id="remoteWorkerPolicyAddWindowButton">+ Add window</button>'
+    + '<button type="submit">Save policy</button>'
+    + '<button type="button" class="secondary" id="remoteWorkerPolicyClearButton">Clear</button>'
+    + '</div>'
+    + '<div class="process-meta" id="remoteWorkerPolicyStatus" role="status"></div>'
+    + '</form>'
     + '<div class="tablewrap worker-table-wrap remote-worker-table-wrap" tabindex="0"><div id="remoteWorkerHealthTable" class="utility-table remote-worker-tabulator"></div></div>'
     + '</div>';
+}
+
+function renderWorkerPolicyWindowRow(start = '', end = '') {
+  const row = document.createElement('div');
+  row.className = 'worker-policy-window-row';
+  row.innerHTML = `<input type="time" data-window-start value="${html(start)}" aria-label="Window start">`
+    + '<span class="process-meta">to</span>'
+    + `<input type="time" data-window-end value="${html(end)}" aria-label="Window end">`
+    + '<button type="button" class="secondary worker-policy-remove-window" title="Remove window">Remove</button>';
+  row.querySelector('.worker-policy-remove-window')?.addEventListener('click', () => {
+    const list = row.parentElement;
+    row.remove();
+    if (list && !list.children.length) list.append(renderWorkerPolicyWindowRow());
+  });
+  return row;
+}
+
+function syncRemoteWorkerPolicyForm(selected, { force = false } = {}) {
+  const form = document.getElementById('remoteWorkerPolicyForm');
+  if (!form) return;
+  if (!selected) {
+    form.hidden = true;
+    form.dataset.workerId = '';
+    form.dataset.site = '';
+    return;
+  }
+  form.hidden = false;
+  const siteEl = form.elements.namedItem('site');
+  const site = siteEl?.value || 'all';
+  if (!force && form.dataset.workerId === selected.workerId && form.dataset.site === site) return;
+  form.dataset.workerId = selected.workerId;
+  form.dataset.site = site;
+  const policy = selected.policies?.[site] || (site === 'all' ? selected.policy : null) || null;
+  const minEl = form.elements.namedItem('cooldownMinSeconds');
+  const maxEl = form.elements.namedItem('cooldownMaxSeconds');
+  const modeEl = form.elements.namedItem('timeRuleMode');
+  const windowsEl = document.getElementById('remoteWorkerPolicyWindows');
+  if (minEl) minEl.value = policy?.cooldownMinSeconds ? String(policy.cooldownMinSeconds) : '';
+  if (maxEl) maxEl.value = policy?.cooldownMaxSeconds ? String(policy.cooldownMaxSeconds) : '';
+  if (modeEl) modeEl.value = policy?.timeRule?.mode || 'working';
+  if (windowsEl) {
+    windowsEl.replaceChildren();
+    const list = policy?.timeRule?.windows?.length ? policy.timeRule.windows : [{ start: '', end: '' }];
+    for (const win of list) windowsEl.append(renderWorkerPolicyWindowRow(win.start || '', win.end || ''));
+  }
+  const statusEl = document.getElementById('remoteWorkerPolicyStatus');
+  if (statusEl && !force) statusEl.textContent = '';
+}
+
+async function saveRemoteWorkerPolicy(workerId, body) {
+  const payload = await fetchJson(`/api/remote-workers/${encodeURIComponent(workerId)}/policy`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  await loadWorkflows({ light: true, force: true });
+  return payload;
 }
 
 async function sendRemoteWorkerCommand(sessionId, commandType) {
@@ -5473,15 +5595,92 @@ function renderWorkerFleet() {
       const command = button.dataset.command || '';
       button.disabled = command === 'resume' ? !(selected?.capabilities?.resumeControl) : !selected;
     }
+    syncRemoteWorkerPolicyForm(selected);
     renderRemoteWorkerHealthTable(remoteWorkerRows());
     return;
   }
   store.remoteWorkerTable?.destroy?.();
   store.remoteWorkerTable = null;
   fleet.innerHTML = renderRemoteWorkerHealthCard();
+  syncRemoteWorkerPolicyForm(selectedRemoteWorker(), { force: true });
   renderRemoteWorkerHealthTable(remoteWorkerRows());
   document.getElementById('remoteWorkerRefreshButton')?.addEventListener('click', async () => {
     await loadWorkflows({ light: true, force: true });
+  });
+  const policyForm = document.getElementById('remoteWorkerPolicyForm');
+  const policyStatus = document.getElementById('remoteWorkerPolicyStatus');
+  policyForm?.elements.namedItem('site')?.addEventListener('change', () => {
+    syncRemoteWorkerPolicyForm(selectedRemoteWorker(), { force: true });
+    if (policyStatus) policyStatus.textContent = '';
+  });
+  document.getElementById('remoteWorkerPolicyAddWindowButton')?.addEventListener('click', () => {
+    const list = document.getElementById('remoteWorkerPolicyWindows');
+    if (!list) return;
+    if (list.children.length >= 12) {
+      if (policyStatus) policyStatus.textContent = 'At most 12 time windows are allowed.';
+      return;
+    }
+    list.append(renderWorkerPolicyWindowRow());
+  });
+  policyForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const worker = selectedRemoteWorker();
+    if (!worker) return;
+    const site = policyForm.elements.namedItem('site')?.value || 'all';
+    const minVal = policyForm.elements.namedItem('cooldownMinSeconds')?.value?.trim() || '';
+    const maxVal = policyForm.elements.namedItem('cooldownMaxSeconds')?.value?.trim() || '';
+    const mode = policyForm.elements.namedItem('timeRuleMode')?.value || 'working';
+    const windows = [];
+    for (const row of policyForm.querySelectorAll('.worker-policy-window-row')) {
+      const start = row.querySelector('[data-window-start]')?.value?.trim() || '';
+      const end = row.querySelector('[data-window-end]')?.value?.trim() || '';
+      if (!start && !end) continue;
+      if (!start || !end) {
+        if (policyStatus) policyStatus.textContent = 'Enter both start and end times for each window, or leave both blank.';
+        return;
+      }
+      if (start === end) {
+        if (policyStatus) policyStatus.textContent = 'Window start and end times must differ.';
+        return;
+      }
+      windows.push({ start, end });
+    }
+    const cooldownMinSeconds = minVal === '' ? 0 : Number(minVal);
+    const cooldownMaxSeconds = maxVal === '' ? cooldownMinSeconds : Number(maxVal);
+    if (!Number.isInteger(cooldownMinSeconds) || cooldownMinSeconds < 0 || !Number.isInteger(cooldownMaxSeconds) || cooldownMaxSeconds < cooldownMinSeconds) {
+      if (policyStatus) policyStatus.textContent = 'Cooldown min/max must be whole seconds with max >= min.';
+      return;
+    }
+    const submitBtn = policyForm.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    if (policyStatus) policyStatus.textContent = 'Saving…';
+    try {
+      await saveRemoteWorkerPolicy(worker.workerId, {
+        site,
+        cooldownMinSeconds,
+        cooldownMaxSeconds,
+        timeRule: windows.length ? { mode, windows, utcOffsetMinutes: -new Date().getTimezoneOffset() } : null,
+      });
+      syncRemoteWorkerPolicyForm(selectedRemoteWorker(), { force: true });
+      if (policyStatus) policyStatus.textContent = `Worker policy saved (${site}).`;
+    } catch (error) {
+      if (policyStatus) policyStatus.textContent = error.message || 'Could not save worker policy.';
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+  document.getElementById('remoteWorkerPolicyClearButton')?.addEventListener('click', async () => {
+    const worker = selectedRemoteWorker();
+    if (!worker) return;
+    const site = policyForm?.elements.namedItem('site')?.value || 'all';
+    if (policyStatus) policyStatus.textContent = 'Clearing…';
+    try {
+      await saveRemoteWorkerPolicy(worker.workerId, { site, cooldownMinSeconds: 0, cooldownMaxSeconds: 0, timeRule: null });
+      syncRemoteWorkerPolicyForm(selectedRemoteWorker(), { force: true });
+      if (policyStatus) policyStatus.textContent = `Worker policy cleared (${site}).`;
+    } catch (error) {
+      if (policyStatus) policyStatus.textContent = error.message || 'Could not clear worker policy.';
+    }
   });
   for (const button of document.querySelectorAll('.remote-worker-command-button')) {
     button.addEventListener('click', async () => {

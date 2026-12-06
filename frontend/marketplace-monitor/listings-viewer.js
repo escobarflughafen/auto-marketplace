@@ -476,6 +476,25 @@ function querySourceFromText(query) {
   return QUERY_SOURCES.has(firstWord) ? firstWord : 'listings';
 }
 
+function queryWithTitleKeyword(query, keyword, { append = false } = {}) {
+  const clause = `where title contains ${quoteQueryValue(keyword)}`;
+  const text = append ? String(query || '').trim() : '';
+  if (!text) return `listings | ${clause}`;
+  const parts = text.split('|').map((part) => part.trim()).filter(Boolean);
+  if (parts.length === 1 && !/^(listings|where|sort|order|take|limit|skip|offset|summarize|count)\b/i.test(parts[0])) {
+    return `listings | where text contains ${quoteQueryValue(parts[0])} and title contains ${quoteQueryValue(keyword)}`;
+  }
+  const insertBefore = parts.findIndex((part) => /^(sort|order|take|limit|skip|offset|summarize|count)\b/i.test(part));
+  if (insertBefore >= 0) {
+    return [
+      ...parts.slice(0, insertBefore),
+      clause,
+      ...parts.slice(insertBefore),
+    ].join(' | ');
+  }
+  return [...parts, clause].join(' | ');
+}
+
 function queryWithPriceRange(query, min, max, currency) {
   const currencyFilter = currency ? `currency == ${quoteQueryValue(currency)} and ` : '';
   const rangeClause = `where ${currencyFilter}price >= ${formatQueryNumber(min)} and price <= ${formatQueryNumber(max)}`;
@@ -2643,6 +2662,89 @@ export function createListingsViewer(config = {}) {
         alert(error.message || 'Visible backlog rows could not be added.');
       });
     });
+    // Floating helper when selecting text inside an item detail view to create a title filter.
+    const selectionHelper = document.createElement('div');
+    selectionHelper.id = 'selectionFilterHelper';
+    selectionHelper.className = 'selection-filter-helper';
+    selectionHelper.setAttribute('role', 'toolbar');
+    selectionHelper.setAttribute('aria-label', 'Filter by selected text');
+    selectionHelper.hidden = true;
+    const filterTitleBtn = document.createElement('button');
+    filterTitleBtn.type = 'button';
+    filterTitleBtn.dataset.selectionAction = 'replace';
+    const appendFilterBtn = document.createElement('button');
+    appendFilterBtn.type = 'button';
+    appendFilterBtn.className = 'secondary';
+    appendFilterBtn.dataset.selectionAction = 'append';
+    appendFilterBtn.textContent = '+ Add to filter';
+    selectionHelper.append(filterTitleBtn, appendFilterBtn);
+    document.body.append(selectionHelper);
+
+    let selectedKeyword = '';
+    let selectionTimer = null;
+    const hideSelectionHelper = () => {
+      selectedKeyword = '';
+      selectionHelper.hidden = true;
+    };
+    const selectionDetailContainer = (node) => {
+      const el = node?.nodeType === 1 ? node : node?.parentElement;
+      if (!el || el.closest('input, textarea, select, button, #selectionFilterHelper')) return null;
+      return el.closest('#snapshotPanel, #recommendationDetailDialog');
+    };
+    const updateSelectionHelper = () => {
+      const sel = window.getSelection?.();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) { hideSelectionHelper(); return; }
+      const raw = sel.toString().replace(/\s+/g, ' ').trim();
+      if (!raw || raw.length > 120) { hideSelectionHelper(); return; }
+      const range = sel.getRangeAt(0);
+      const container = selectionDetailContainer(range.commonAncestorContainer);
+      if (!container || container.hidden) { hideSelectionHelper(); return; }
+      const rect = range.getBoundingClientRect();
+      if (!rect || (rect.width === 0 && rect.height === 0)) { hideSelectionHelper(); return; }
+      selectedKeyword = raw;
+      const preview = raw.length > 28 ? `${raw.slice(0, 27)}…` : raw;
+      filterTitleBtn.textContent = `Filter title: "${preview}"`;
+      filterTitleBtn.title = `Filter listings where title contains "${raw}"`;
+      appendFilterBtn.hidden = !String(state.q || '').trim();
+      const mountHost = container.tagName === 'DIALOG' ? container : document.body;
+      if (selectionHelper.parentElement !== mountHost) mountHost.append(selectionHelper);
+      selectionHelper.hidden = false;
+      const helperRect = selectionHelper.getBoundingClientRect();
+      const top = rect.top - helperRect.height - 8 >= 8
+        ? rect.top - helperRect.height - 8
+        : Math.min(window.innerHeight - helperRect.height - 8, rect.bottom + 8);
+      const left = Math.max(8, Math.min(window.innerWidth - helperRect.width - 8, rect.left + (rect.width - helperRect.width) / 2));
+      selectionHelper.style.top = `${Math.round(top)}px`;
+      selectionHelper.style.left = `${Math.round(left)}px`;
+    };
+    const scheduleSelectionHelper = () => {
+      clearTimeout(selectionTimer);
+      selectionTimer = setTimeout(updateSelectionHelper, 40);
+    };
+    document.addEventListener('selectionchange', scheduleSelectionHelper);
+    document.addEventListener('mouseup', scheduleSelectionHelper);
+    document.addEventListener('keyup', (event) => {
+      if (event.key === 'Escape') hideSelectionHelper();
+      else scheduleSelectionHelper();
+    });
+    window.addEventListener('scroll', hideSelectionHelper, true);
+    selectionHelper.addEventListener('pointerdown', (event) => event.preventDefault());
+    selectionHelper.addEventListener('click', async (event) => {
+      const btn = event.target.closest('button[data-selection-action]');
+      if (!btn || !selectedKeyword) return;
+      const keyword = selectedKeyword;
+      const append = btn.dataset.selectionAction === 'append';
+      hideSelectionHelper();
+      window.getSelection?.()?.removeAllRanges?.();
+      const recDialog = document.getElementById('recommendationDetailDialog');
+      if (recDialog?.open) recDialog.close();
+      const nextQuery = queryWithTitleKeyword(state.q, keyword, { append });
+      if (window.location.hash && !window.location.hash.startsWith('#/listings')) {
+        window.location.hash = '#/listings';
+      }
+      await applyQuery(nextQuery);
+    });
+
     document.getElementById('closeSnapshotButton').addEventListener('click', () => {
       state.selectedSnapshotListingId = '';
       renderSnapshotPanel(null);
