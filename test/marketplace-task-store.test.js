@@ -65,10 +65,9 @@ test('a restarted host recovers expired work and fences the old attempt', async 
   await fixture.close(host);
   host = await fixture.open();
   fixture.advance(30);
-  await host.materializeDue();
+  assert.equal(await host.claim(worker('two')), null);
   assert.equal((await host.get('task-retry')).status, 'running');
   fixture.advance(70);
-  await host.materializeDue();
   assert.equal(await host.claim(worker('two')), null);
   fixture.advance(20);
   const second = await host.claim(worker('two'));
@@ -83,22 +82,24 @@ test('repeating work survives a restart and never accumulates overlapping runs',
   await host.createSchedule({ id: 'explore', task: envelope('template'), intervalMs: 1000 });
   await fixture.close(host);
   host = await fixture.open();
-  const [first] = await host.materializeDue();
+  const first = await host.claim(worker('replacement'));
   assert.equal(first.scheduleId, 'explore');
-  assert.equal(first.status, 'queued');
-  fixture.advance(5000);
-  assert.deepEqual(await host.materializeDue(), []);
-  const lease = credentials(await host.claim(worker('replacement')));
+  assert.equal(first.status, 'leased');
+  const lease = credentials(first);
   await host.start(lease);
+  await host.renew(lease, 10_000);
+  fixture.advance(5000);
+  assert.equal(await host.claim(worker('other')), null);
   await host.sync(lease);
   await host.finish(lease);
-  const [second] = await host.materializeDue();
+  fixture.advance(2000);
+  const second = await host.claim(worker('replacement'));
   assert.notEqual(first.task.taskId, second.task.taskId);
   assert.equal(second.task.payload.query, 'Pentax 67');
   assert.equal((await host.cancel(second.task.taskId)).status, 'cancelled');
   await host.setScheduleEnabled('explore', false);
   fixture.advance(5000);
-  assert.deepEqual(await host.materializeDue(), []);
+  assert.equal(await host.claim(worker('replacement')), null);
 });
 
 test('Resolve prefers the collecting profile while it is ready and falls back when it is busy or stale', async (t) => {
@@ -168,7 +169,7 @@ test('schedules can be edited, run now and deleted; tasks carry short stable ref
   const env = setup(t);
   const store = await env.open();
   await store.createSchedule({ id: 'leica', task: envelope('leica', 'Leica M3'), intervalMs: 3_600_000 });
-  const [first] = await store.materializeDue();
+  const first = await store.claim(worker('one'));
   assert.match(first.ref, /^GS-[0-9A-Z]{6}$/);
   assert.equal((await store.get(first.task.taskId)).ref, first.ref, 'the same task keeps its reference');
   assert.equal(first.label, 'Leica M3');
@@ -333,11 +334,9 @@ test('worker-level cooldown and blackout pace scheduled runs per worker while ke
   assert.equal(policyA.cooldownMaxSeconds, 120);
   assert.equal(policyA.activeCooldown, false);
 
-  // Create two scheduled blueprints with no worker pinning.
+  // Create two scheduled blueprints with no worker pinning (materialized JIT on claim).
   await store.createSchedule({ id: 'sched-1', task: envelope('sched-1', 'Leica M6'), intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
   await store.createSchedule({ id: 'sched-2', task: envelope('sched-2', 'Contax G2'), intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
-  const due = await store.materializeDue();
-  assert.equal(due.length, 2);
 
   const hostA = (readiness = 'ready') => ({
     sessionId: 'sess-a',
@@ -395,13 +394,9 @@ test('worker-level cooldown and blackout pace scheduled runs per worker while ke
   });
   // Create a third due schedule: Worker A skips it during blackout, but manual Run now still runs.
   await store.createSchedule({ id: 'sched-3', task: envelope('sched-3', 'Hasselblad'), intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
-  await store.materializeDue();
   assert.equal(await store.claim(hostA()), null, 'worker-a skips scheduled work during its blackout');
 
-  // Cancel the materialized run and trigger Run now: manual trigger bypasses worker blackout.
-  const listBefore = await store.list();
-  const autoRun = listBefore.tasks.find((task) => task.scheduleId === 'sched-3');
-  await store.cancel(autoRun.task.taskId);
+  // Trigger Run now: manual trigger bypasses worker blackout.
   await store.runScheduleNow('sched-3');
   const manualRun = await store.claim(hostA());
   assert.equal(manualRun.scheduleId, 'sched-3', 'manual Run now bypasses worker blackout');
@@ -422,7 +417,6 @@ test('worker-level cooldown and blackout pace scheduled runs per worker while ke
   };
   await store.createSchedule({ id: 'sched-gf-site', task: envelope('sched-gf-site', 'Pentax'), intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
   await store.createSchedule({ id: 'sched-fb-site', task: fbEnvelope, intervalMs: 3_600_000, firstRunAt: new Date(now).toISOString() });
-  await store.materializeDue();
 
   const dualHostA = {
     sessionId: 'sess-a',

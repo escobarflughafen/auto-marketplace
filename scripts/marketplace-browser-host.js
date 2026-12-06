@@ -144,7 +144,11 @@ function createMarketplaceBrowserHost({
         await closing;
         if (stopped || pause || active || browser) return host.health();
         await launchOrAttach();
-        if (!stopped && !pause && !active && browser) {
+        if (stopped) {
+          await releaseBrowser().catch(() => {});
+          return host.health();
+        }
+        if (!pause && !active && browser) {
           state = 'idle';
           lastError = null;
           recordEvent('warm_ready');
@@ -235,6 +239,7 @@ function createMarketplaceBrowserHost({
       open();
     },
     ensureReady,
+    keepWarm: Boolean(keepWarm),
     health() {
       return {
         profileId,
@@ -253,6 +258,9 @@ function createMarketplaceBrowserHost({
     async close() {
       stopped = true;
       host.resume();
+      if (warming) {
+        await warming.catch(() => {});
+      }
       if (active) {
         state = 'draining';
         await active.catch(() => {});

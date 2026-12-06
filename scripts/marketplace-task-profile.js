@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const fs = require('node:fs');
 const { hostname } = require('node:os');
 const path = require('node:path');
 
@@ -11,4 +12,17 @@ function previousLocalBrowserProfileId(workerId, profilesRoot) {
   return profileName ? browserProfileId(path.join(profilesRoot, profileName)) : null;
 }
 
-module.exports = { browserProfileId, previousLocalBrowserProfileId };
+function inferProfileSite(name, dirPath) {
+  if (dirPath) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(dirPath, '.profile-meta.json'), 'utf8'));
+      if (raw?.site === 'goofish' || raw?.site === 'facebook' || raw?.site === 'any') return raw.site;
+    } catch {}
+  }
+  const text = String(name || '');
+  if (/(?:^|[-_\s.])(facebook|fb)(?:$|[-_\s.])/i.test(text)) return 'facebook';
+  if (/(?:^|[-_\s.])(goofish|xianyu)(?:$|[-_\s.])/i.test(text)) return 'goofish';
+  return 'goofish';
+}
+
+module.exports = { browserProfileId, inferProfileSite, previousLocalBrowserProfileId };

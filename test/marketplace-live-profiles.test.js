@@ -6,10 +6,15 @@ const path = require('node:path');
 const test = require('node:test');
 const { once } = require('node:events');
 const { createLiveViewApi } = require('../scripts/marketplace-live-view');
+const { inferProfileSite } = require('../scripts/marketplace-task-profile');
 
 test('live profiles API creates, edits, renames, lists metadata, and safely deletes browser profiles', async (t) => {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'marketplace-live-profiles-'));
-  const liveView = createLiveViewApi({ rootDir }, { MARKETPLACE_LIVE_VIEW: '1' });
+  let referencedProfile = '';
+  const liveView = createLiveViewApi({
+    rootDir,
+    profileReferenced: async (name) => (name === referencedProfile ? 'referenced by local worker local-worker-01' : null),
+  }, { MARKETPLACE_LIVE_VIEW: '1' });
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
@@ -85,9 +90,25 @@ test('live profiles API creates, edits, renames, lists metadata, and safely dele
   assert.equal(fs.existsSync(path.join(rootDir, 'profiles', 'gf-acct-2')), false);
   assert.equal(fs.existsSync(path.join(rootDir, 'profiles', 'gf-acct-secondary')), true);
 
-  // Delete profile.
+  // Referenced profiles refuse both rename and delete with 409.
+  referencedProfile = 'gf-acct-secondary';
+  assert.equal((await request('/api/live-profiles/gf-acct-secondary', 'admin', { newName: 'gf-acct-blocked' }, 'PATCH')).status, 409);
+  assert.equal((await request('/api/live-profiles/gf-acct-secondary', 'admin', undefined, 'DELETE')).status, 409);
+  assert.equal(fs.existsSync(path.join(rootDir, 'profiles', 'gf-acct-secondary')), true);
+  referencedProfile = '';
+
+  // Delete profile moves it to .trash instead of rm -rf, and .trash is hidden from listing.
   const deleted = await request('/api/live-profiles/gf-acct-secondary', 'admin', undefined, 'DELETE');
   assert.equal(deleted.status, 200);
   assert.equal(deleted.body.deleted, true);
+  assert.ok(deleted.body.trashedTo);
   assert.equal(fs.existsSync(path.join(rootDir, 'profiles', 'gf-acct-secondary')), false);
+  assert.equal(fs.existsSync(path.join(rootDir, 'profiles', '.trash', deleted.body.trashedTo)), true);
+  const afterDelete = await request('/api/live-browsers', 'reader');
+  assert.equal(afterDelete.body.profiles.includes('.trash'), false);
+
+  // Shared site inference uses word boundaries ("offbeat" is not facebook).
+  assert.equal(inferProfileSite('offbeat'), 'goofish');
+  assert.equal(inferProfileSite('fb-main'), 'facebook');
+  assert.equal(inferProfileSite('facebook-marketplace'), 'facebook');
 });

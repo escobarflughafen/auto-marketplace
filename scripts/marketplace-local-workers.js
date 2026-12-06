@@ -116,6 +116,8 @@ function createLocalWorkers({
     const dirPath = path.join(profilesDir, String(name));
     const other = running.find((worker) => worker.goofishProfile === name || worker.facebookProfile === name);
     if (other) throw httpError(409, `Local worker ${other.id} already uses the profile ${name}.`);
+    const runningPool = running.find((worker) => worker.poolMode);
+    if (runningPool) throw httpError(409, `Local worker ${runningPool.id} is running in shared pool mode. End it before starting a worker pinned to ${name}.`);
     const holder = profileInUse(dirPath);
     if (holder) throw httpError(409, `A browser opened from the Live browser page is using the profile ${name} (${holder.id}). Close it there first.`);
     return dirPath;
@@ -130,8 +132,18 @@ function createLocalWorkers({
     const poolMode = !goofishProfile && !facebookProfile;
     const running = list().filter((worker) => worker.running);
     if (running.some((worker) => worker.id === id)) throw httpError(409, `${id} is already running.`);
+    if (poolMode) {
+      const runningPool = running.find((worker) => worker.poolMode);
+      if (runningPool) throw httpError(409, `Local worker ${runningPool.id} is already running in shared pool mode. Only one pool worker can run at a time.`);
+    }
     const goofishDir = checkProfile(goofishProfile, running);
     const facebookDir = checkProfile(facebookProfile, running);
+    const excludedProfiles = poolMode
+      ? [...new Set([
+        ...running.flatMap((worker) => [worker.goofishProfile, worker.facebookProfile]).filter(Boolean),
+        ...profiles().filter((name) => Boolean(profileInUse(path.join(profilesDir, name)))),
+      ])].sort()
+      : [];
 
     fs.mkdirSync(dir, { recursive: true });
     if (poolMode) fs.mkdirSync(profilesDir, { recursive: true });
@@ -148,6 +160,7 @@ function createLocalWorkers({
       '--worker-type', 'worker_endpoint', '--strategy', 'endpoint', '--source-id', 'local-dashboard',
       '--events-file', path.join(workDir, 'emissions.ndjson'),
       ...(poolMode ? ['--profiles-dir', profilesDir] : []),
+      ...(excludedProfiles.length ? ['--exclude-profiles', excludedProfiles.join(',')] : []),
     ];
     const childEnv = { ...env, MARKETPLACE_REMOTE_WORKER_TOKEN: token };
     delete childEnv.MARKETPLACE_WORKER_TOKEN;
@@ -156,7 +169,9 @@ function createLocalWorkers({
     delete childEnv.REMOTE_WORKER_GOOFISH_PROFILE;
     delete childEnv.REMOTE_WORKER_FACEBOOK_PROFILE;
     delete childEnv.REMOTE_WORKER_PROFILES_DIR;
+    delete childEnv.REMOTE_WORKER_EXCLUDE_PROFILES;
     if (poolMode) childEnv.REMOTE_WORKER_PROFILES_DIR = profilesDir;
+    if (excludedProfiles.length) childEnv.REMOTE_WORKER_EXCLUDE_PROFILES = excludedProfiles.join(',');
     if (goofishDir) childEnv.REMOTE_WORKER_GOOFISH_PROFILE = goofishDir;
     if (facebookDir) childEnv.REMOTE_WORKER_FACEBOOK_PROFILE = facebookDir;
     let child;

@@ -27,7 +27,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { liveViewDir, pauseFile, pausedFile } = require('./marketplace-operator-pause');
 const { currentAttachment, offeredBrowser, offerBrowser, reserveBrowser } = require('./marketplace-browser-handoff');
-const { browserProfileId } = require('./marketplace-task-profile');
+const { browserProfileId, inferProfileSite } = require('./marketplace-task-profile');
 const { chromiumProfileInUse, foreignProfileLock } = require('./chromium-profile-availability');
 
 const DEFAULTS = { quality: 55, maxWidth: 1280, maxFps: 10 };
@@ -35,12 +35,6 @@ const PORT_FILE = 'DevToolsActivePort';
 const PROFILE_META_FILE = '.profile-meta.json';
 const PROFILE_SITES = new Set(['goofish', 'facebook', 'any']);
 const SAFE_ID = /^[A-Za-z0-9._-]{1,120}$/;
-
-function inferProfileSite(name) {
-  if (/goofish/i.test(String(name || ''))) return 'goofish';
-  if (/facebook|fb/i.test(String(name || ''))) return 'facebook';
-  return 'any';
-}
 
 function readProfileMeta(profileDir, name) {
   const fallback = { site: inferProfileSite(name), label: '', notes: '', updatedAt: null };
@@ -712,7 +706,7 @@ function createLiveViewApi(options = {}, env = process.env) {
       const browsers = (await listBrowsers()).map(publicBrowser);
       const runningIds = new Set(browsers.map((b) => b.id));
       let profiles = [];
-      try { profiles = fs.readdirSync(roots[0], { withFileTypes: true }).filter((e) => e.isDirectory() && SAFE_ID.test(e.name) && e.name !== '.' && e.name !== '..').map((e) => e.name); } catch {}
+      try { profiles = fs.readdirSync(roots[0], { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.') && SAFE_ID.test(e.name)).map((e) => e.name); } catch {}
       if (!profiles.includes('facebook-marketplace')) profiles.unshift('facebook-marketplace');
       const profileDetails = profiles.map((name) => {
         const dir = path.join(roots[0], name);
@@ -731,8 +725,8 @@ function createLiveViewApi(options = {}, env = process.env) {
       let body;
       try { body = await readJsonBody(request); } catch (error) { writeJson(response, 400, { error: error.message }); return true; }
       const name = String(body.name || '').trim();
-      if (!SAFE_ID.test(name) || name === '.' || name === '..') {
-        writeJson(response, 400, { error: 'Profile name must be 1–120 letters, digits, dots, dashes, or underscores.' });
+      if (!SAFE_ID.test(name) || name.startsWith('.')) {
+        writeJson(response, 400, { error: 'Profile name must be 1–120 letters, digits, dots, dashes, or underscores (not starting with a dot).' });
         return true;
       }
       const site = body.site == null || body.site === '' ? inferProfileSite(name) : String(body.site).trim().toLowerCase();
@@ -759,12 +753,17 @@ function createLiveViewApi(options = {}, env = process.env) {
       const inUse = running || chromiumProfileInUse(dir);
       const requestedNewName = typeof body.newName === 'string' ? body.newName.trim() : '';
       if (requestedNewName && requestedNewName !== name) {
-        if (!SAFE_ID.test(requestedNewName) || requestedNewName === '.' || requestedNewName === '..') {
-          writeJson(response, 400, { error: 'New profile name must be 1–120 letters, digits, dots, dashes, or underscores.' });
+        if (!SAFE_ID.test(requestedNewName) || requestedNewName.startsWith('.')) {
+          writeJson(response, 400, { error: 'New profile name must be 1–120 letters, digits, dots, dashes, or underscores (not starting with a dot).' });
           return true;
         }
         if (inUse) {
           writeJson(response, 409, { error: `Cannot rename "${name}" while a browser is using it.` });
+          return true;
+        }
+        const refReason = options.profileReferenced ? await options.profileReferenced(name, dir, browserProfileId(dir)) : null;
+        if (refReason) {
+          writeJson(response, 409, { error: `Cannot rename "${name}": ${refReason}.` });
           return true;
         }
         const nextDir = path.join(roots[0], requestedNewName);
@@ -791,7 +790,7 @@ function createLiveViewApi(options = {}, env = process.env) {
     if (profileMatch && request.method === 'DELETE') {
       if (!access.canWrite) { writeAuthError(response, access); return true; }
       const name = decodeURIComponent(profileMatch[1]).trim();
-      if (!SAFE_ID.test(name) || name === '.' || name === '..') { writeJson(response, 400, { error: 'Invalid profile name.' }); return true; }
+      if (!SAFE_ID.test(name) || name.startsWith('.')) { writeJson(response, 400, { error: 'Invalid profile name.' }); return true; }
       const dir = path.join(roots[0], name);
       if (!fs.existsSync(dir)) { writeJson(response, 404, { error: `Profile "${name}" not found.` }); return true; }
       const browsers = await listBrowsers();
@@ -799,8 +798,16 @@ function createLiveViewApi(options = {}, env = process.env) {
         writeJson(response, 409, { error: `Cannot delete "${name}" while a browser is using it. Close the browser first.` });
         return true;
       }
-      fs.rmSync(dir, { recursive: true, force: true });
-      writeJson(response, 200, { deleted: true, name });
+      const refReason = options.profileReferenced ? await options.profileReferenced(name, dir, browserProfileId(dir)) : null;
+      if (refReason) {
+        writeJson(response, 409, { error: `Cannot delete "${name}": ${refReason}.` });
+        return true;
+      }
+      const trashRoot = path.join(roots[0], '.trash');
+      fs.mkdirSync(trashRoot, { recursive: true });
+      const trashedName = `${name}-${Date.now().toString(36)}`;
+      fs.renameSync(dir, path.join(trashRoot, trashedName));
+      writeJson(response, 200, { deleted: true, name, trashedTo: trashedName });
       return true;
     }
 

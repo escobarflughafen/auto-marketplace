@@ -4,7 +4,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { setTimeout: delay } = require('node:timers/promises');
-const { browserProfileId } = require('./marketplace-task-profile');
+const { browserProfileId, inferProfileSite } = require('./marketplace-task-profile');
+const { chromiumProfileInUse } = require('./chromium-profile-availability');
 const { createMarketplaceTaskBrowser } = require('./marketplace-browser-jobs');
 const { DatabaseSync } = require('node:sqlite');
 const { listedAgoToUnixRange } = require('./marketplace-listed-time-normalizer');
@@ -94,6 +95,8 @@ function parseArgs(argv) {
     persistentGoofishProfile: process.env.REMOTE_WORKER_GOOFISH_PROFILE || '',
     persistentFacebookProfile: process.env.REMOTE_WORKER_FACEBOOK_PROFILE || '',
     profilesDir: process.env.REMOTE_WORKER_PROFILES_DIR || '',
+    excludeProfiles: String(process.env.REMOTE_WORKER_EXCLUDE_PROFILES || '')
+      .split(',').map((s) => s.trim()).filter(Boolean),
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -172,6 +175,11 @@ function parseArgs(argv) {
         break;
       case '--profiles-dir':
         options.profilesDir = readArg(argv, index, arg);
+        index += 1;
+        break;
+      case '--exclude-profiles':
+        options.excludeProfiles = String(readArg(argv, index, arg) || '')
+          .split(',').map((s) => s.trim()).filter(Boolean);
         index += 1;
         break;
       case '--once':
@@ -488,15 +496,8 @@ function blockedWaitMs(streak) {
 }
 
 const SAFE_PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
-function inferPoolProfileSite(name, dirPath) {
-  try {
-    const raw = JSON.parse(fs.readFileSync(path.join(dirPath, '.profile-meta.json'), 'utf8'));
-    if (raw?.site === 'goofish' || raw?.site === 'facebook') return raw.site;
-  } catch {}
-  return /facebook|fb/i.test(String(name || '')) ? 'facebook' : 'goofish';
-}
 
-function discoverProfilesInDir(profilesDir) {
+function discoverProfilesInDir(profilesDir, excludedProfiles = new Set()) {
   if (!profilesDir) return [];
   let entries = [];
   try {
@@ -506,12 +507,15 @@ function discoverProfilesInDir(profilesDir) {
   }
   const found = [];
   for (const entry of entries) {
-    if (!entry.isDirectory() || !SAFE_PROFILE_NAME.test(entry.name)) continue;
+    if (!entry.isDirectory() || entry.name.startsWith('.') || !SAFE_PROFILE_NAME.test(entry.name)) continue;
+    if (excludedProfiles.has(entry.name)) continue;
     const profile = path.join(profilesDir, entry.name);
+    const inferred = inferProfileSite(entry.name, profile);
     found.push({
+      name: entry.name,
       profile,
       profileId: browserProfileId(profile),
-      site: inferPoolProfileSite(entry.name, profile),
+      site: inferred === 'facebook' ? 'facebook' : 'goofish',
     });
   }
   return found.sort((a, b) => a.profile.localeCompare(b.profile));
@@ -560,6 +564,7 @@ class RemoteWorkerRuntime {
       this.addBrowserHost({ profile: options.persistentFacebookProfile, site: 'facebook' });
     }
     this.profilesDir = options.profilesDir ? path.resolve(options.profilesDir) : '';
+    this.excludedProfiles = new Set(Array.isArray(options.excludeProfiles) ? options.excludeProfiles : []);
     this.syncProfilePool();
   }
 
@@ -576,17 +581,22 @@ class RemoteWorkerRuntime {
 
   syncProfilePool() {
     if (!this.profilesDir) return false;
-    const discovered = discoverProfilesInDir(this.profilesDir);
-    const activeIds = new Set(discovered.map((item) => item.profileId));
+    const discovered = discoverProfilesInDir(this.profilesDir, this.excludedProfiles);
+    const activeIds = new Set();
     let changed = false;
     for (const item of discovered) {
       const existing = this.browserHosts.get(item.profileId);
       if (!existing) {
+        if (chromiumProfileInUse(item.profile)) continue;
         this.addBrowserHost({ profile: item.profile, profileId: item.profileId, site: item.site, dynamic: true });
+        activeIds.add(item.profileId);
         changed = true;
-      } else if (existing.dynamic && existing.site !== item.site && existing.host?.health?.()?.state !== 'busy') {
-        existing.site = item.site;
-        changed = true;
+      } else {
+        activeIds.add(item.profileId);
+        if (existing.dynamic && existing.site !== item.site && existing.host?.health?.()?.state !== 'busy') {
+          existing.site = item.site;
+          changed = true;
+        }
       }
     }
     for (const [id, entry] of [...this.browserHosts.entries()]) {
@@ -627,6 +637,10 @@ class RemoteWorkerRuntime {
   }
 
   close() {
+    this.shutdownRequested = true;
+    for (const entry of this.browserHosts.values()) {
+      void entry.host?.close?.().catch?.(() => {});
+    }
     this.db.close();
   }
 
@@ -1535,7 +1549,7 @@ class RemoteWorkerRuntime {
     if (this.hasBrowserHosts && !this.warmedPrimaryBrowser && !this.drainRequested && !this.shutdownRequested && !this.options.once) {
       this.warmedPrimaryBrowser = true;
       const primary = [...this.browserHosts.values()][0];
-      if (primary?.host?.ensureReady) {
+      if (primary?.host?.keepWarm && primary?.host?.ensureReady) {
         void primary.host.ensureReady().then(() => (
           this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle').catch(() => null)
         )).catch(() => null);

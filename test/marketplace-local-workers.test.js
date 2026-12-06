@@ -12,7 +12,9 @@ const FAKE_RUNTIME = `
 const fs = require('node:fs');
 fs.writeFileSync(process.env.FAKE_OUT, JSON.stringify({ argv: process.argv.slice(2), token: process.env.MARKETPLACE_REMOTE_WORKER_TOKEN,
   admin: process.env.MARKETPLACE_ADMIN_TOKEN || '', goofish: process.env.REMOTE_WORKER_GOOFISH_PROFILE || '',
-  facebook: process.env.REMOTE_WORKER_FACEBOOK_PROFILE || '' }));
+  facebook: process.env.REMOTE_WORKER_FACEBOOK_PROFILE || '',
+  profilesDir: process.env.REMOTE_WORKER_PROFILES_DIR || '',
+  excludeProfiles: process.env.REMOTE_WORKER_EXCLUDE_PROFILES || '' }));
 process.on('SIGTERM', () => { console.log('stopping'); process.exit(0); });
 setInterval(() => {}, 1000);
 `;
@@ -136,13 +138,25 @@ test('the local worker and task history APIs need the right token', async (t) =>
 });
 
 test('a local worker can start with no profile selected in dynamic shared profile pool mode', async (t) => {
-  const { root, workers } = fixture(t);
+  const { root, out, workers, hold } = fixture(t);
+  hold('facebook-a');
   const started = workers.start({ workerId: 'pool-worker-01' });
   assert.equal(started.id, 'pool-worker-01');
   assert.equal(started.poolMode, true);
   assert.equal(started.goofishProfile, '');
   assert.equal(started.facebookProfile, '');
-  await waitFor(() => workers.log('pool-worker-01').includes('"REMOTE_WORKER_PROFILES_DIR"') || workers.log('pool-worker-01').includes('started'));
+  const recorded = await waitFor(() => fs.existsSync(out) && JSON.parse(fs.readFileSync(out, 'utf8')));
+  assert.ok(recorded.argv.includes('--profiles-dir'));
+  assert.equal(recorded.argv[recorded.argv.indexOf('--profiles-dir') + 1], path.join(root, 'profiles'));
+  assert.equal(recorded.profilesDir, path.join(root, 'profiles'));
+  assert.equal(recorded.excludeProfiles, 'facebook-a');
+  assert.ok(recorded.argv.includes('--exclude-profiles'));
+  assert.equal(recorded.argv[recorded.argv.indexOf('--exclude-profiles') + 1], 'facebook-a');
+
+  // Only one pool worker can run at a time, and pinned workers cannot conflict with a running pool worker.
+  assert.throws(() => workers.start({ workerId: 'pool-worker-02' }), { statusCode: 409 });
+  assert.throws(() => workers.start({ workerId: 'pinned-01', goofishProfile: 'goofish-a' }), { statusCode: 409 });
+
   workers.stop('pool-worker-01');
   await waitFor(() => !workers.list().find((w) => w.id === 'pool-worker-01')?.running);
 });

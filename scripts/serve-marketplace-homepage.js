@@ -5042,7 +5042,40 @@ function createServer(options) {
       ? db.stores.workerEvents.listRunEvents(taskId, { limit: 1000 })
       : listRunEvents(db, taskId, { limit: 1000 })),
   });
-  const liveView = createLiveViewApi({ rootDir: process.cwd(), db, dbDialect: options.dbDialect || process.env.MARKETPLACE_DB_DIALECT || 'sqlite' });
+  let localWorkersRef = null;
+  async function profileReferenced(name, _dir, profileId) {
+    const localMatch = localWorkersRef?.list?.().find(
+      (worker) => worker.goofishProfile === name || worker.facebookProfile === name,
+    );
+    if (localMatch) {
+      return `referenced by local worker ${localMatch.id}`;
+    }
+    const store = await getTaskStore().catch(() => null);
+    if (store && profileId) {
+      const hosts = await store.listHosts().catch(() => []);
+      const hostMatch = hosts.find((host) => host.profileId === profileId);
+      if (hostMatch) {
+        return `referenced by registered worker ${hostMatch.workerId || hostMatch.sessionId}`;
+      }
+    }
+    const remoteWorkers = await listRemoteWorkersForUiAsync(db, { limit: 200 }).catch(() => []);
+    for (const worker of remoteWorkers) {
+      const caps = worker.capabilities || {};
+      const hostIds = Array.isArray(caps.hosts) ? caps.hosts.map((h) => h?.profileId) : [];
+      if (
+        (profileId && (caps.goofishProfileId === profileId || caps.facebookProfileId === profileId || hostIds.includes(profileId)))
+      ) {
+        return `referenced by registered worker ${worker.workerId || worker.sessionId}`;
+      }
+    }
+    return null;
+  }
+  const liveView = createLiveViewApi({
+    rootDir: process.cwd(),
+    db,
+    dbDialect: options.dbDialect || process.env.MARKETPLACE_DB_DIALECT || 'sqlite',
+    profileReferenced,
+  });
   // task workers started and ended from the Workers page, on this machine
   let serverRef = null;
   const localWorkers = createLocalWorkers({
@@ -5056,6 +5089,7 @@ function createServer(options) {
     profileInUse: (profileDir) => liveView.operatorSessionForProfile(profileDir),
     log: (line) => process.stdout.write(`[${new Date().toISOString()}] ${line}\n`),
   });
+  localWorkersRef = localWorkers;
   const localWorkersApi = createLocalWorkersApi(localWorkers, { readJson: readRequestJson, writeJson, writeAuthError });
 
   async function attachTaskHosts(workers) {
