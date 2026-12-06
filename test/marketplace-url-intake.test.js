@@ -82,13 +82,25 @@ test('Add URLs, the resolve queue and batch resolves all create tasks, never a r
   const manual = await call('/api/listings/manual', 'admin', { url: 'https://www.facebook.com/marketplace/item/777/' });
   assert.equal(manual.status, 201);
   assert.equal(manual.body.manualListing.fetch, null);
-  assert.equal((await call('/api/resolve-queue', 'admin', { listingIds: ['777'] })).status, 201);
+  // adding to the resolve queue hands the listing to the workers at once
+  const queued = await call('/api/resolve-queue', 'admin', { listingIds: ['777'] });
+  assert.equal(queued.status, 201);
+  assert.equal(queued.body.addedCount, 1);
+  assert.equal(queued.body.tasks[0].task.entityId, '777');
+  assert.equal(queued.body.counts.queued, 0, 'nothing waits in the old queue');
+  assert.ok((await tasks()).some((task) => task.task.entityId === '777' && task.task.payload.batch === 'Resolve queue'));
+  // listings left in the old queue (from before) go to the workers with one call
+  assert.equal((await call('/api/resolve-queue/run', 'admin', {})).status, 400, 'the old queue is empty');
+  const { openMarketplaceHomepageDatabase, addResolveQueueItems, closeMarketplaceHomepageDatabase } = require('../scripts/marketplace-homepage-db');
+  const direct = openMarketplaceHomepageDatabase({ dbPath: path.join(dir, 'marketplace.db') });
+  addResolveQueueItems(direct.db, ['555', '777'], { actor: 'viewer' });
+  closeMarketplaceHomepageDatabase(direct.db);
+  assert.equal((await call('/api/resolve-queue', 'admin')).body.counts.queued, 2);
   const ran = await call('/api/resolve-queue/run', 'admin', {});
   assert.equal(ran.status, 202);
-  assert.equal(ran.body.tasks.length, 1);
   assert.equal(ran.body.process, undefined, 'no resolver process is started');
   assert.equal(ran.body.queue.counts.queued, 0);
-  assert.ok((await tasks()).some((task) => task.task.entityId === '777' && task.task.payload.batch === 'Resolve queue'));
+  assert.equal(ran.body.tasks.length + ran.body.skipped.length, 2);
 
   // selected rows: one task each (an active one is reused), and "Fetch now" on a manual add
   const selected = await call('/api/listings/resolve', 'admin', { mode: 'selected', listingIds: ['777', '555'] });

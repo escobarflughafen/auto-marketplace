@@ -141,17 +141,43 @@
         </form>
         <div class="resolve-toolbar">
           <button type="button" class="secondary" id="queueSelectedButton" disabled hidden>Add Selected</button>
-          <button type="button" class="secondary" id="resolveQueuedButton" disabled>Resolve queued</button>
-          <button type="button" class="secondary" id="clearResolveQueueButton" disabled>Clear</button>
+          <button type="button" class="secondary" id="resolveQueuedButton" disabled hidden>Resolve queued</button>
+          <button type="button" class="secondary" id="clearResolveQueueButton" disabled hidden>Clear</button>
           <label class="inline-control resolve-hide-control">
             <input id="hideQueuedResolveCheckbox" type="checkbox" checked>
-            Hide queued
+            Hide listings being resolved
           </label>
           <button type="button" class="secondary" id="resolveSelectedButton" disabled hidden>Resolve selected</button>
           <button type="button" class="secondary" id="resolveCurrentButton">Resolve view</button>
           <div class="process-meta" id="listingResolveMeta">Resolve queue is ready.</div>
         </div>
         <div class="resolve-queue-panel" id="resolveQueuePanel"></div>
+        <section class="card resolve-tasks-card">
+          <div class="resolve-queue-header">
+            <div><div class="label">Resolve tasks</div>
+            <div class="process-meta">Every listing sent to the workers to resolve, newest first. Click a listing to open it; the Tasks page shows each task's attempts.</div></div>
+          </div>
+          <form class="task-run-filters" id="resolveTaskFilters" role="search">
+            <label class="settings-field task-run-search">Search<input type="search" name="q" maxlength="200" placeholder="Listing title, ID, error, worker or FD-…" autocomplete="off"></label>
+            <label class="settings-field">Status<select name="status">
+              <option value="">Any</option>
+              <option value="active">In progress (any)</option>
+              <option value="queued">Queued</option>
+              <option value="running">Running</option>
+              <option value="succeeded">Completed</option>
+              <option value="failed">Failed</option>
+              <option value="cancelled">Cancelled</option>
+            </select></label>
+            <label class="settings-field">Site<select name="site">
+              <option value="">Any</option>
+              <option value="facebook">Facebook</option>
+              <option value="goofish">Goofish</option>
+            </select></label>
+            <button type="reset" class="secondary">Clear</button>
+            <span class="process-meta task-run-count" id="resolveTaskCount" role="status"></span>
+          </form>
+          <div class="utility-table" id="resolveTasksTable" aria-label="Resolve tasks"></div>
+        </section>
       </section>
       <section class="listing-view" id="resolveQueueAuditView">
         <div class="resolve-queue-panel" id="resolveQueueAuditPanel"></div>
@@ -771,6 +797,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=add-urls-20261206"></script>
+  <script type="module" src="/app/app.js?v=resolve-tasks-20261206"></script>
 </body>
 </html>

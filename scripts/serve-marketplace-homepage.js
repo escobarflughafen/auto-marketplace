@@ -57,7 +57,6 @@ const {
   listWorkerAuditEvents,
   getWorkerAuditEventStats,
   listBacklogCandidates,
-  addResolveQueueItems,
   clearResolveQueueItems,
   markResolveQueueDispatched,
   refreshResolveQueueRunStatuses,
@@ -3892,11 +3891,6 @@ async function getResolveQueueCountsAsync(db) {
   return getResolveQueueCounts(db);
 }
 
-async function addResolveQueueItemsAsync(db, listingIds = [], options = {}) {
-  if (isPostgresRuntimeDb(db)) return db.stores.resolveQueue.addResolveQueueItems(listingIds, options);
-  return addResolveQueueItems(db, listingIds, options);
-}
-
 async function clearResolveQueueItemsAsync(db, listingIds = [], options = {}) {
   if (isPostgresRuntimeDb(db)) return db.stores.resolveQueue.clearResolveQueueItems(listingIds, options);
   return clearResolveQueueItems(db, listingIds, options);
@@ -5924,11 +5918,16 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const result = await addResolveQueueItemsAsync(db, normalizeListingIds(body.listingIds || body.listingId), {
-          actor: 'viewer',
+        // "Add to queue" hands the listings straight to the workers: one resolve task each
+        const result = await submitResolveTasks(normalizeListingIds(body.listingIds || body.listingId), {
+          force: body.force === true,
+          batch: String(body.batch || 'Resolve queue').slice(0, 80),
         });
         writeJson(response, 201, {
           ...result,
+          addedCount: result.tasks.length,
+          items: await listResolveQueueItemsAsync(db),
+          counts: await getResolveQueueCountsAsync(db),
           events: await listResolveQueueEventsAsync(db, { limit: 30 }),
         });
       } catch (error) {

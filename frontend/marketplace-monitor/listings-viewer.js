@@ -1079,12 +1079,11 @@ export function createListingsViewer(config = {}) {
   }
 
   function queuedExclusionIds() {
-    return state.hideQueuedResolve
-      ? state.resolveQueueItems
-        .filter((item) => item.status === 'queued')
-        .map((item) => item.listing_id)
-        .filter(Boolean)
-      : [];
+    if (!state.hideQueuedResolve) return [];
+    return [...new Set([
+      ...(state.activeResolveIds || []),
+      ...state.resolveQueueItems.filter((item) => item.status === 'queued').map((item) => item.listing_id),
+    ].filter(Boolean))];
   }
 
   function buildListingsUrl(params = {}) {
@@ -1704,31 +1703,17 @@ export function createListingsViewer(config = {}) {
   function renderResolveQueuePanel() {
     const items = state.resolveQueueItems;
     const events = state.resolveQueueEvents;
-    const counts = state.resolveQueueCounts || {};
-    if (!items.length) {
-      els.resolveQueuePanel.innerHTML = '';
-    } else {
-      const itemRows = items.map((item) => (
-        '<tr>'
-          + `<td><span class="status ${escapeHtml(item.status)}">${escapeHtml(item.status)}</span></td>`
-          + `<td><code>${escapeHtml(item.listing_id)}</code></td>`
-          + `<td class="cell-text">${escapeHtml(resolveQueueTitle(item))}</td>`
-          + `<td>${escapeHtml(item.detail_status || '')}</td>`
-          + `<td>${escapeHtml(formatDate(item.queued_at))}</td>`
-          + `<td>${escapeHtml(item.workflow_run_id || '')}</td>`
-        + '</tr>'
-      )).join('');
-
-      els.resolveQueuePanel.innerHTML = '<section class="card resolve-queue-card">'
-        + '<div class="resolve-queue-header">'
-        + '<div><div class="label">Resolve Queue</div>'
-        + `<div class="process-meta">${escapeHtml(counts.queued || 0)} queued · ${escapeHtml(counts.dispatched || 0)} dispatched · ${escapeHtml(counts.failed || 0)} review · ${escapeHtml(counts.completed || 0)} completed</div></div>`
+    const legacyQueued = items.filter((item) => item.status === 'queued').length;
+    // listings added before the queue became tasks: one click hands them to the workers
+    els.resolveQueuePanel.innerHTML = legacyQueued
+      ? '<div class="settings-note resolve-legacy-note">'
+        + `<span>${escapeHtml(legacyQueued)} listing${legacyQueued === 1 ? ' is' : 's are'} still waiting in the old resolve queue. </span>`
+        + '<button type="button" class="secondary" id="sendLegacyQueueButton">Send them to the workers</button>'
         + '</div>'
-        + '<div class="tablewrap resolve-queue-tablewrap"><table class="resolve-queue-table"><thead><tr><th>Status</th><th>ID</th><th>Title</th><th>Row</th><th>Queued</th><th>Run</th></tr></thead><tbody>'
-        + itemRows
-        + '</tbody></table></div>'
-        + '</section>';
-    }
+      : '';
+    document.getElementById('sendLegacyQueueButton')?.addEventListener('click', () => {
+      resolveQueued().catch((error) => renderResolveControls(error.message));
+    });
 
     const eventRows = events.length
       ? events.map((event) => (
@@ -1753,6 +1738,180 @@ export function createListingsViewer(config = {}) {
       + '</tbody></table></div>'
       + '</section>';
     }
+  }
+
+  // ---- Resolve tasks: the workers' resolve tasks, a page at a time like the other tables
+  const RESOLVE_TASK_STATES = { queued: 'Queued', leased: 'Accepted', running: 'Running', syncing: 'Saving results', succeeded: 'Completed', failed: 'Failed', cancelled: 'Cancelled' };
+  const ACTIVE_TASK_STATES = new Set(['queued', 'leased', 'running', 'syncing']);
+  const resolveTaskFilter = { q: '', status: '', site: '' };
+  let resolveTaskTable = null;
+  let resolveTaskTableBuilt = false;
+  let resolveTaskTimer = null;
+  let resolveTaskCanWrite = false;
+
+  function listingHref(listingId) {
+    const url = new URL('/', location.origin);
+    const token = new URLSearchParams(location.search).get('token');
+    if (token) url.searchParams.set('token', token);
+    url.searchParams.set('q', `listings | where id == "${String(listingId).replace(/["\\]/g, '\\$&')}"`);
+    url.searchParams.set('open', listingId);
+    return url.toString();
+  }
+
+  function resolveTaskResult(run) {
+    if (run.lastError) return run.lastError;
+    const result = run.result || {};
+    if (result.availability && result.availability !== 'unknown') return result.availability.replace(/_/g, ' ');
+    return run.status === 'succeeded' ? 'Resolved' : '—';
+  }
+
+  function resolveTaskRow(run) {
+    const task = run.task || {};
+    const listingId = task.entityId || task.payload?.listing?.listing_id || '';
+    return {
+      id: task.taskId,
+      ref: run.ref || '',
+      listingId,
+      title: task.payload?.listingTitle || listingId,
+      site: String(task.strategy || '').startsWith('goofish') ? 'Goofish' : 'Facebook',
+      status: RESOLVE_TASK_STATES[run.status] || run.status,
+      active: ACTIVE_TASK_STATES.has(run.status),
+      createdAt: run.createdAt,
+      startedAt: run.startedAt,
+      endedAt: run.endedAt,
+      worker: run.status === 'queued' ? (run.attempt > 0 ? 'Waiting to retry' : 'Next free worker') : run.workerId || '—',
+      result: resolveTaskResult(run),
+      batch: task.payload?.batch || '',
+    };
+  }
+
+  async function requestResolveTasks(_url, _config, params = {}) {
+    const search = new URLSearchParams({ kind: 'detail', page: String(params.page || 1), size: String(params.size || 25) });
+    for (const [name, value] of Object.entries(resolveTaskFilter)) if (value) search.set(name, value);
+    const sorter = (Array.isArray(params.sort) ? params.sort : [])[0];
+    if (sorter) { search.set('sort', sorter.field); search.set('dir', sorter.dir === 'asc' ? 'asc' : 'desc'); }
+    const payload = await fetchJson(`/api/task-runs?${search}`);
+    resolveTaskCanWrite = payload.canWrite === true;
+    const count = document.getElementById('resolveTaskCount');
+    const filtered = Object.values(resolveTaskFilter).some(Boolean);
+    if (count) {
+      count.textContent = payload.total
+        ? `${payload.total} resolve task${payload.total === 1 ? '' : 's'}${filtered ? ' match' : ''} · page ${payload.page} of ${payload.lastPage}`
+        : filtered ? 'No resolve tasks match.' : '';
+    }
+    return { data: (payload.tasks || []).map(resolveTaskRow), last_page: payload.lastPage, last_row: payload.total };
+  }
+
+  function resolveTaskActions(cell) {
+    const row = cell.getRow().getData();
+    if (!row.active || !resolveTaskCanWrite) return '';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'secondary';
+    button.textContent = 'Cancel';
+    button.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      button.disabled = true;
+      try {
+        await fetchJson(`/api/tasks/${encodeURIComponent(row.id)}/cancel`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        await reloadResolveTasks();
+      } catch (error) {
+        renderResolveControls(error.message);
+        button.disabled = false;
+      }
+    });
+    return button;
+  }
+
+  function ensureResolveTaskTable() {
+    const element = document.getElementById('resolveTasksTable');
+    if (resolveTaskTable || !element) return;
+    const dateCell = (cell) => (cell.getValue() ? formatDate(cell.getValue()) : '—');
+    resolveTaskTable = new Tabulator(element, {
+      layout: 'fitColumns',
+      responsiveLayout: 'hide',
+      placeholder: 'No resolve tasks yet. Add URLs above, or resolve listings from the results.',
+      index: 'id',
+      ajaxURL: '/api/task-runs',
+      ajaxRequestFunc: requestResolveTasks,
+      dataLoader: false,
+      pagination: true,
+      paginationMode: 'remote',
+      paginationSize: 25,
+      paginationSizeSelector: [25, 50, 100, 200],
+      paginationCounter: 'rows',
+      sortMode: 'remote',
+      columnHeaderSortMulti: false,
+      initialSort: [{ column: 'createdAt', dir: 'desc' }],
+      columns: [
+        { title: 'ID', field: 'ref', width: 105, headerSort: false, cssClass: 'task-ref' },
+        {
+          title: 'Listing', field: 'title', minWidth: 200, widthGrow: 3, headerSort: false, responsive: 0,
+          formatter: (cell) => {
+            const row = cell.getRow().getData();
+            const link = document.createElement('a');
+            link.href = listingHref(row.listingId);
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.textContent = row.title || row.listingId;
+            link.addEventListener('click', (event) => event.stopPropagation());
+            return link;
+          },
+        },
+        { title: 'Site', field: 'site', minWidth: 90, responsive: 3 },
+        { title: 'Status', field: 'status', minWidth: 105, responsive: 0 },
+        { title: 'Queued at', field: 'createdAt', minWidth: 150, formatter: dateCell, responsive: 2 },
+        { title: 'Ended', field: 'endedAt', minWidth: 150, formatter: dateCell, responsive: 2 },
+        { title: 'Worker', field: 'worker', minWidth: 130, headerSort: false, responsive: 3 },
+        { title: 'Result', field: 'result', minWidth: 140, widthGrow: 2, headerSort: false, formatter: 'textarea', responsive: 1 },
+        { title: 'Batch', field: 'batch', minWidth: 120, headerSort: false, responsive: 4 },
+        { title: '', field: 'actions', width: 90, headerSort: false, formatter: resolveTaskActions, responsive: 0 },
+      ],
+    });
+    resolveTaskTable.on('tableBuilt', () => {
+      resolveTaskTableBuilt = true;
+      element.setAttribute('role', 'table');
+    });
+    const filters = document.getElementById('resolveTaskFilters');
+    let typing;
+    const readFilters = () => {
+      const next = { q: filters.elements.namedItem('q').value.trim(), status: filters.elements.namedItem('status').value, site: filters.elements.namedItem('site').value };
+      if (JSON.stringify(next) === JSON.stringify(resolveTaskFilter)) return;
+      Object.assign(resolveTaskFilter, next);
+      void reloadResolveTasks({ first: true });
+    };
+    filters?.addEventListener('submit', (event) => { event.preventDefault(); readFilters(); });
+    filters?.addEventListener('change', () => { clearTimeout(typing); readFilters(); });
+    filters?.elements.namedItem('q')?.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(readFilters, 300); });
+    filters?.addEventListener('reset', () => { clearTimeout(typing); setTimeout(readFilters, 0); });
+  }
+
+  async function reloadResolveTasks({ first = false } = {}) {
+    if (!resolveTaskTableBuilt) return;
+    const winY = window.scrollY;
+    await Promise.resolve(resolveTaskTable.setPage(first ? 1 : resolveTaskTable.getPage() || 1)).catch(() => {});
+    if (window.scrollY !== winY) window.scrollTo(window.scrollX, winY);
+  }
+
+  // listings with a resolve in progress, for "Hide listings being resolved"
+  async function loadActiveResolveIds() {
+    try {
+      const payload = await fetchJson('/api/task-runs?kind=detail&status=active&size=200');
+      state.activeResolveIds = (payload.tasks || []).map((run) => run.task?.entityId).filter(Boolean);
+    } catch {
+      state.activeResolveIds = [];
+    }
+  }
+
+  function watchResolveTasks(active) {
+    clearInterval(resolveTaskTimer);
+    resolveTaskTimer = null;
+    if (!active) return;
+    ensureResolveTaskTable();
+    resolveTaskTable?.redraw?.();
+    resolveTaskTimer = setInterval(() => {
+      if (!document.hidden && activeListingView() === 'resolveQueueView') void reloadResolveTasks();
+    }, 5000);
   }
 
   function renderResolveControls(message = '') {
@@ -1883,9 +2042,9 @@ export function createListingsViewer(config = {}) {
     });
     applyResolveQueuePayload(result);
     state.selectedBacklogQueueIds = state.selectedBacklogQueueIds.filter((id) => !ids.includes(id));
-    renderResolveControls(result.addedCount > 0
-      ? `${label}: ${result.addedCount} listing(s) added.`
-      : `${label}: already in queue.`);
+    await loadActiveResolveIds();
+    void reloadResolveTasks({ first: true });
+    renderResolveControls(`${label}: ${resolveTasksMessage(result)}`);
     renderBacklogRows();
     if (state.hideQueuedResolve) {
       await loadRows();
@@ -2258,9 +2417,9 @@ export function createListingsViewer(config = {}) {
       body: JSON.stringify({ listingIds }),
     });
     applyResolveQueuePayload(result);
-    renderResolveControls(result.addedCount > 0
-      ? `${result.addedCount} listing(s) added to queue.`
-      : 'Selected backlog rows are already queued.');
+    await loadActiveResolveIds();
+    void reloadResolveTasks({ first: true });
+    renderResolveControls(resolveTasksMessage(result));
     if (state.hideQueuedResolve) {
       state.table?.deselectRow?.();
       await loadRows();
@@ -2303,6 +2462,8 @@ export function createListingsViewer(config = {}) {
         body: JSON.stringify({ runtimeArgs: runtimeArgs() }),
       });
       applyResolveQueuePayload(result.queue || {});
+      await loadActiveResolveIds();
+      void reloadResolveTasks({ first: true });
       renderResolveControls(resolveTasksMessage(result));
       await loadRows();
     } catch (error) {
@@ -2397,7 +2558,9 @@ export function createListingsViewer(config = {}) {
       state.resolveMessage = 'Resolve queue is not enabled on this server. Direct processing is available.';
     }
     applyResolveQueuePayload(payload);
+    await loadActiveResolveIds();
     renderResolveControls();
+    void reloadResolveTasks();
     return payload;
   }
 
@@ -2468,6 +2631,7 @@ export function createListingsViewer(config = {}) {
     for (const item of document.querySelectorAll('.listing-view')) item.classList.remove('active');
     tab.classList.add('active');
     view.classList.add('active');
+    watchResolveTasks(nextViewId === 'resolveQueueView');
     if (nextViewId === 'backlogQueueView' && state.backlogRows.length === 0 && options.load !== false) {
       await loadBacklogQueue();
     } else if ((nextViewId === 'resolveQueueView' || nextViewId === 'resolveQueueAuditView') && options.load !== false) {
