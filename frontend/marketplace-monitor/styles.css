@@ -4224,3 +4224,37 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .tabulator .tabulator-alert {
   display: none !important;
 }
+
+/* Slim head bar: one line, body-size bold title, small badge (all themes) */
+.hero {
+  min-height: 0;
+  margin-bottom: 8px;
+}
+.hero-brand {
+  gap: 0.5rem;
+  padding: 7px 10px 7px 0;
+}
+.hero .route-badge {
+  width: 22px;
+  height: 22px;
+  font-size: 12px;
+}
+.hero h1,
+:root[data-theme="classic"] .hero h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:root[data-theme="classic"] .hero-brand {
+  display: grid;
+  padding: 7px 0;
+}
+@media (max-width: 800px) {
+  .hero h1,
+  :root[data-theme="classic"] .hero h1 { font-size: 15px; }
+}
