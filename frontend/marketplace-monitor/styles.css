@@ -4355,6 +4355,9 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 
 .view-progress-banner,
 .snapshot-resolve-status {
+  position: sticky;
+  top: 0;
+  z-index: 25;
   display: block;
   margin: 0 0 10px;
   padding: 8px 10px;
@@ -4364,6 +4367,11 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   border: 1px solid var(--line);
   background: var(--fill);
   color: var(--ink);
+}
+#snapshotPanel .view-progress-banner,
+#snapshotPanel .snapshot-resolve-status {
+  top: calc(var(--sticky-tabs-height) + 36px);
+  z-index: 30;
 }
 .view-progress-banner[hidden],
 .snapshot-resolve-status[hidden] {
