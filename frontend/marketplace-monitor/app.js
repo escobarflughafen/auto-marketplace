@@ -1,7 +1,7 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
 import { bindTaskQueue } from './task-queue.js?v=no-poll-flash-20261206';
 import { bindLocalWorkers } from './local-workers.js?v=no-poll-flash-20261206';
-import { createListingsViewer } from './listings-viewer.js?v=resolve-status-20261207';
+import { createListingsViewer } from './listings-viewer.js?v=resolve-tray-20261207';
 import {
   listingDisplayTitle,
   listingHasFetchedDetail,
@@ -10,10 +10,14 @@ import {
   listingResolveMode,
   listingSiteLink,
   mergeResolverStatuses,
-  RESOLVE_TASK_DONE,
-  resolveTaskText,
-  resolveTaskTone,
 } from './listing-components.js?v=resolve-status-20261207';
+import {
+  configureResolveStatus,
+  onResolveStatus,
+  resolveStatusFor,
+  setResolveStatus,
+  trackResolveTask,
+} from './resolve-status.js?v=resolve-tray-20261207';
 
 const WORKFLOW_DRAFTS_STORAGE_KEY = 'marketplace-monitor-workflow-drafts';
 const WORKFLOW_SELECTION_STORAGE_KEY = 'marketplace-monitor-selected-workflow';
@@ -48,6 +52,12 @@ const ROUTES = {
 const listingsViewer = createListingsViewer({
   routeQuerySource,
   onSavedQueriesChanged: handleSavedQueriesChanged,
+});
+
+// One tray shows every resolve this tab starts, whatever view is open; a click opens the listing.
+configureResolveStatus({
+  fetchJson,
+  onOpen: (listingId) => { window.location.hash = `#/listings/${encodeURIComponent(listingId)}`; },
 });
 
 function readJsonStorage(key, fallback) {
@@ -2155,8 +2165,7 @@ async function resolveListingItem(item) {
     }
     const taskId = payload.task?.task?.taskId || '';
     if (taskId) {
-      showRecommendationResolve(item.listing_id, 'Queued: waiting for a worker…');
-      watchRecommendationTask(item, taskId);
+      watchRecommendationTask(item, taskId, payload.task?.ref || '');
       window.marketplaceFollowListingInLive?.(item.listing_id);
     }
     const processId = payload.process?.id || payload.process?.run_id || '';
@@ -2178,19 +2187,17 @@ async function resolveListingItem(item) {
   }
 }
 
-// What the Resolve buttons in the recommendation card and detail dialog show while the
-// task runs: the click gets an answer where it was made.
-const recommendationResolveStatus = new Map();   // listingId -> { text, tone, busy }
-
+// The recommendation card and detail dialog draw the shared resolve status
+// (resolve-status.js) of the listing they show; the tray shows every resolve.
 function showRecommendationResolve(listingId, text, tone = 'processing', busy = true) {
-  if (!listingId) return;
-  recommendationResolveStatus.set(String(listingId), { text, tone, busy });
-  applyRecommendationResolve(listingId);
+  setResolveStatus(listingId, { text, tone, busy });
 }
+
+onResolveStatus((listingId) => applyRecommendationResolve(listingId));
 
 function applyRecommendationResolve(listingId) {
   const id = String(listingId || '');
-  const status = recommendationResolveStatus.get(id);
+  const status = resolveStatusFor(id);
   if (!status) return;
   const targets = [];
   if (els.recommendationDetailDialog?.open && store.recommendationDetailListingId === id) {
@@ -2207,9 +2214,10 @@ function applyRecommendationResolve(listingId) {
       banner.textContent = status.text;
     }
     if (button) {
+      if (!button.dataset.label) button.dataset.label = button.textContent;
       button.disabled = status.busy;
       button.classList.toggle('is-busy', status.busy);
-      if (status.busy) button.textContent = 'Resolving…';
+      button.textContent = status.busy ? 'Resolving…' : button.dataset.label;
     }
   }
 }
@@ -2272,33 +2280,13 @@ window.marketplaceFollowListingInLive = (listingId) => {
 };
 
 // A single-listing resolve is a queued task: refresh the item once it is done.
-function watchRecommendationTask(item, taskId) {
-  const key = recommendationMatchKey(item);
-  if (!key || !taskId) return;
-  const existing = store.recommendationResolutionTimers.get(key);
-  if (existing) clearTimeout(existing);
-  const startedAt = Date.now();
-  let failures = 0;
-  const poll = async () => {
-    try {
-      const { task } = await fetchJson(`/api/tasks/${encodeURIComponent(taskId)}`);
-      failures = 0;
-      if (task) showRecommendationResolve(item.listing_id, resolveTaskText(task, Date.now() - startedAt), resolveTaskTone(task), !RESOLVE_TASK_DONE.includes(task.status));
-      if (RESOLVE_TASK_DONE.includes(task?.status)) {
-        store.recommendationResolutionTimers.delete(key);
-        await refreshRecommendationAfterResolution(item);
-        return;
-      }
-    } catch (_error) {
-      failures += 1;
-    }
-    if (failures >= 5 || Date.now() - startedAt > 60 * 60_000) {
-      store.recommendationResolutionTimers.delete(key);
-      return;
-    }
-    store.recommendationResolutionTimers.set(key, setTimeout(poll, document.hidden ? 8000 : 1000));
-  };
-  store.recommendationResolutionTimers.set(key, setTimeout(poll, 500));
+function watchRecommendationTask(item, taskId, ref = '') {
+  trackResolveTask(taskId, {
+    listingId: item.listing_id,
+    ref,
+    title: recommendationDisplayTitle(item),
+    onDone: () => refreshRecommendationAfterResolution(item),
+  });
 }
 
 function watchRecommendationResolution(item, processId) {

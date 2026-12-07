@@ -5158,3 +5158,73 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .add-urls-list .add-urls-resolve .status,
 .add-urls-list .add-urls-collect .status { color: var(--good, #1f7a3a); border-color: currentColor; }
 .add-urls-list .add-urls-rejected .status { color: var(--bad, #b42318); border-color: currentColor; }
+
+/* Resolve tray: every resolve this tab started, on screen whatever view is open. */
+.resolve-tray {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: calc(var(--modal-layer) + 10);
+  width: min(360px, calc(100vw - 32px));
+  max-height: 50vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  box-shadow: var(--shadow-floating), 0 4px 16px rgba(0, 0, 0, 0.18);
+  font-size: 12px;
+}
+.resolve-tray[hidden] { display: none; }
+.resolve-tray-head {
+  padding: 6px 10px;
+  font-weight: 700;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--muted);
+}
+.resolve-tray-item {
+  display: flex;
+  align-items: stretch;
+  border-left: 3px solid var(--warm);
+  border-bottom: 1px solid var(--line-soft);
+}
+.resolve-tray-item:last-child { border-bottom: 0; }
+.resolve-tray-item[data-tone="done"] { border-left-color: var(--good); }
+.resolve-tray-item[data-tone="error"] { border-left-color: var(--bad); }
+.resolve-tray-item[data-tone="info"] { border-left-color: var(--accent); }
+.resolve-tray-open {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.resolve-tray-open:hover { background: var(--fill); }
+.resolve-tray-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.resolve-tray-text { color: var(--muted); }
+.resolve-tray-item[data-tone="processing"] .resolve-tray-text::before { content: "● "; color: var(--warm); }
+.resolve-tray-item[data-tone="done"] .resolve-tray-text { color: var(--good); }
+.resolve-tray-item[data-tone="done"] .resolve-tray-text::before { content: "✓ "; }
+.resolve-tray-item[data-tone="error"] .resolve-tray-text { color: var(--bad); }
+.resolve-tray-item[data-tone="error"] .resolve-tray-text::before { content: "✕ "; }
+.resolve-tray-dismiss {
+  flex: 0 0 auto;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  cursor: pointer;
+}
+.resolve-tray-more { padding: 6px 10px; color: var(--muted); }

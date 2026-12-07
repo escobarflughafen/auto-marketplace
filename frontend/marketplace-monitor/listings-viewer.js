@@ -7,10 +7,14 @@ import {
   listingResolveMode,
   listingSiteLink,
   mergeResolverStatuses,
-  RESOLVE_TASK_DONE,
-  resolveTaskText,
-  resolveTaskTone,
 } from './listing-components.js?v=resolve-status-20261207';
+import {
+  onResolveStatus,
+  resolveStatusFor,
+  setResolveStatus,
+  trackResolveTask,
+  trackResolveTasks,
+} from './resolve-status.js?v=resolve-tray-20261207';
 
 const SORT_BY_FIELD = {
   listing_id: 'id',
@@ -1697,19 +1701,19 @@ export function createListingsViewer(config = {}) {
     }
   }
 
-  // What the pane's Resolve button shows while its task runs: the click gets an answer
-  // right where it was made, not only in the table's controls above.
-  const paneResolveStatus = new Map();   // listingId -> { text, tone, busy }
-
+  // The pane's banner shows the shared resolve status (resolve-status.js) of the listing
+  // it has open; the tray shows every resolve, whatever is open.
   function showPaneResolve(listingId, text, tone = 'processing', busy = true) {
     if (!listingId) return;
-    paneResolveStatus.set(listingId, { text, tone, busy });
-    applyPaneResolveStatus(listingId);
+    const row = state.rows.find((item) => item.listing_id === listingId);
+    setResolveStatus(listingId, { text, tone, busy, title: row ? listingDisplayTitle(row) : '' });
   }
+
+  onResolveStatus((listingId) => applyPaneResolveStatus(listingId));
 
   function applyPaneResolveStatus(listingId) {
     if (!listingId || state.selectedSnapshotListingId !== listingId) return;
-    const status = paneResolveStatus.get(listingId);
+    const status = resolveStatusFor(listingId);
     const button = els.snapshotLinks.querySelector('.snapshot-resolve-button');
     const banner = els.snapshotResolveStatus || els.snapshotPanel?.querySelector('.snapshot-resolve-status');
     if (!status) {
@@ -1721,9 +1725,10 @@ export function createListingsViewer(config = {}) {
       return;
     }
     if (button) {
+      if (!button.dataset.label) button.dataset.label = button.textContent;
       button.disabled = status.busy;
       button.classList.toggle('is-busy', status.busy);
-      if (status.busy) button.textContent = 'Resolving…';
+      button.textContent = status.busy ? 'Resolving…' : button.dataset.label;
     }
     if (banner) {
       banner.hidden = false;
@@ -2194,6 +2199,7 @@ export function createListingsViewer(config = {}) {
       body: JSON.stringify({ listingIds: ids }),
     });
     applyResolveQueuePayload(result);
+    trackResolveTasks(result.tasks, { onDone: refreshAfterResolve });
     state.selectedBacklogQueueIds = state.selectedBacklogQueueIds.filter((id) => !ids.includes(id));
     await loadActiveResolveIds();
     void reloadResolveTasks({ first: true });
@@ -2228,10 +2234,11 @@ export function createListingsViewer(config = {}) {
       if (result.task) {
         renderResolveControls('Listing detail queued for the next available worker.');
         showPaneResolve(payload.listingId, 'Queued: waiting for a worker…');
-        watchResolveTask(result.task.task?.taskId, payload.listingId);
+        watchResolveTask(result.task, payload.listingId);
         return result;
       }
       renderResolveControls(resolveTasksMessage(result));
+      trackResolveTasks(result.tasks, { onDone: refreshAfterResolve });
       state.table?.deselectRow?.();
       return result;
     } catch (error) {
@@ -2443,55 +2450,41 @@ export function createListingsViewer(config = {}) {
 
   // Single-listing Resolve/Update runs as a queued task: follow it, then reload
   // the table (same page) so the row and its open detail pane show the result.
-  const resolveTaskTimers = new Map();
+  // Refresh the table once when several resolves end close together, and redraw the
+  // open pane with the fresh detail (screenshot, photos, price).
+  let resolveRefreshTimer = null;
+  function refreshAfterResolve() {
+    clearTimeout(resolveRefreshTimer);
+    resolveRefreshTimer = setTimeout(async () => {
+      await state.table?.replaceData?.();
+      const openId = state.selectedSnapshotListingId;
+      const fresh = openId && state.rows.find((item) => item.listing_id === openId);
+      if (fresh) renderSnapshotPanel(fresh);
+    }, 400);
+  }
 
   function resolveTaskMessage(task, listingId) {
     const what = listingId ? `Listing ${listingId}` : 'Listing detail';
-    if (task.status === 'queued') return `${what}: waiting for a worker${task.attempt > 0 ? ` (try ${task.attempt + 1} of ${task.maxAttempts})` : ''}.`;
     if (task.status === 'succeeded') return `${what}: updated.`;
     if (task.status === 'cancelled') return `${what}: cancelled.`;
     if (task.status === 'failed') return `${what}: failed${task.lastError ? ` - ${task.lastError}` : ''}.`;
-    return `${what}: a worker is opening it - the Live tab shows the page.`;
+    return `${what}: a worker is opening it.`;
   }
 
-  function watchResolveTask(taskId, listingId) {
-    if (!taskId || resolveTaskTimers.has(taskId)) return;
+  function watchResolveTask(record, listingId) {
+    const taskId = record?.task?.taskId;
+    if (!taskId) return;
     if (listingId) window.marketplaceFollowListingInLive?.(listingId);
-    const startedAt = Date.now();
-    let lastStatus = '';
-    let failures = 0;
-    const poll = async () => {
-      let task = null;
-      try {
-        task = (await fetchJson(`/api/tasks/${encodeURIComponent(taskId)}`)).task;
-        failures = 0;
-      } catch (_error) {
-        if (++failures >= 5) {   // a short host restart is fine; a missing task is not
-          resolveTaskTimers.delete(taskId);
-          return;
-        }
-      }
-      if (task && task.status !== lastStatus) {
-        lastStatus = task.status;
+    const row = state.rows.find((item) => item.listing_id === listingId);
+    trackResolveTask(taskId, {
+      listingId,
+      ref: record.ref || '',
+      title: (row && listingDisplayTitle(row)) || record.task?.payload?.listingTitle || '',
+      onDone: (task) => {
         renderResolveControls(resolveTaskMessage(task, listingId));
-      }
-      if (task) showPaneResolve(listingId, resolveTaskText(task, Date.now() - startedAt), resolveTaskTone(task), !RESOLVE_TASK_DONE.includes(task.status));
-      if (task && RESOLVE_TASK_DONE.includes(task.status)) {
-        resolveTaskTimers.delete(taskId);
-        await state.table?.replaceData?.();
-        // show the fresh detail (screenshot, photos, price) in the open pane
-        const fresh = state.rows.find((item) => item.listing_id === listingId);
-        if (fresh && state.selectedSnapshotListingId === listingId) renderSnapshotPanel(fresh);
-        return;
-      }
-      if (Date.now() - startedAt > 60 * 60_000) {   // still queued after an hour: stop asking
-        resolveTaskTimers.delete(taskId);
-        return;
-      }
-      // a resolve takes about a second now, so check often while the page is on screen
-      resolveTaskTimers.set(taskId, setTimeout(poll, document.hidden ? 8000 : 1000));
-    };
-    resolveTaskTimers.set(taskId, setTimeout(poll, 500));
+        return refreshAfterResolve(task);
+      },
+    });
   }
 
   function watchResolveProcess(processId) {

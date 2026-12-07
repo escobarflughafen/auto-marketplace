@@ -352,8 +352,23 @@ test('Resolve follows its task, asks Live to show the page, and refreshes the li
     const follow = JSON.parse(await page.evaluate(() => localStorage.getItem('marketplaceLiveFollow')));
     assert.equal(follow.listingId, 'mock-listing-01');
 
+    // the pane's banner and the tray both show the task while it waits
+    await page.waitForFunction(() => document.querySelector('#snapshotResolveStatus')?.textContent.includes('Waiting for a worker'), null, { timeout: 5_000 });
+    await page.locator('.resolve-tray .resolve-tray-item[data-tone="processing"]').waitFor({ timeout: 5_000 });
+    // the tray does not depend on the pane: it stays after the pane closes, on another tab
+    await page.keyboard.press('Escape');
+    await page.locator('#snapshotPanel').waitFor({ state: 'hidden', timeout: 5_000 });
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.locator('.resolve-tray .resolve-tray-item').waitFor({ timeout: 5_000 });
+    assert.match(await page.locator('.resolve-tray').innerText(), /Waiting for a worker/);
+
     Object.assign(mockServer.listings[0], { detail_status: 'done' });
     mockServer.state.taskStatus = 'succeeded';
+    await page.locator('.resolve-tray .resolve-tray-item[data-tone="done"]').waitFor({ timeout: 10_000 });
+    assert.match(await page.locator('.resolve-tray').innerText(), /Resolved/);
+    // a click on the tray opens the listing
+    await page.locator('.resolve-tray .resolve-tray-open').click();
+    await page.locator('#snapshotPanel:not([hidden])').waitFor({ timeout: 5_000 });
     await page.waitForFunction(() => document.querySelector('#snapshotMeta')?.textContent.includes('done'), null, { timeout: 10_000 });
   } finally {
     await browser.close();
