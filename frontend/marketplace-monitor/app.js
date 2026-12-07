@@ -6968,12 +6968,18 @@ function bindEvents() {
       alert(error.message || 'Listings route could not be loaded.');
     }
   });
-  document.getElementById('heroWorkStatus')?.addEventListener('click', async () => {
-    try {
-      await navigateToRoute('/tasks');
-    } catch (error) {
-      alert(error.message || 'Tasks route could not be loaded.');
-    }
+  document.getElementById('heroWorkStatus')?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleHeroMonitorPopover();
+  });
+  document.addEventListener('click', (event) => {
+    const wrap = document.getElementById('heroMonitorWrap');
+    const popover = document.getElementById('heroMonitorPopover');
+    if (!popover || popover.hidden || !wrap || wrap.contains(event.target)) return;
+    closeHeroMonitorPopover();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeHeroMonitorPopover();
   });
   els.summary?.addEventListener('click', async (event) => {
     const saveCard = event.target.closest('[data-summary-action="save-current-query"]');
@@ -7317,9 +7323,115 @@ function formatShortCountdown(isoTime) {
   return `in ${Math.round(diffSec / 3600)}h`;
 }
 
+let lastHeroTasksPayload = null;
+let heroMonitorOpen = false;
+
+function closeHeroMonitorPopover() {
+  heroMonitorOpen = false;
+  const popover = document.getElementById('heroMonitorPopover');
+  const button = document.getElementById('heroWorkStatus');
+  if (popover) popover.hidden = true;
+  if (button) button.setAttribute('aria-expanded', 'false');
+}
+
+function toggleHeroMonitorPopover() {
+  const popover = document.getElementById('heroMonitorPopover');
+  const button = document.getElementById('heroWorkStatus');
+  if (!popover || !button) return;
+  heroMonitorOpen = popover.hidden;
+  popover.hidden = !heroMonitorOpen;
+  button.setAttribute('aria-expanded', String(heroMonitorOpen));
+  if (heroMonitorOpen && lastHeroTasksPayload) {
+    renderHeroMonitorPopover(lastHeroTasksPayload);
+  }
+}
+
+function summarizeRecentTaskMetrics(tasks, nowMs = Date.now()) {
+  const cutoff = nowMs - 3600_000;
+  let ok1h = 0;
+  let err1h = 0;
+  let items1h = 0;
+  for (const t of tasks) {
+    const endedMs = Date.parse(t?.endedAt || '');
+    if (!Number.isFinite(endedMs) || endedMs < cutoff) continue;
+    if (t.status === 'succeeded') {
+      ok1h += 1;
+      const count = Number(t?.result?.count);
+      if (Number.isFinite(count) && count > 0) items1h += count;
+    } else if (t.status === 'failed') {
+      err1h += 1;
+    }
+  }
+  return { ok1h, err1h, items1h };
+}
+
+function renderHeroMonitorPopover(payload) {
+  const popover = document.getElementById('heroMonitorPopover');
+  if (!popover || popover.hidden || !payload) return;
+  const tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
+  const schedules = Array.isArray(payload.schedules) ? payload.schedules : [];
+  const workers = Array.isArray(payload.workers) ? payload.workers : [];
+  const runningTasks = tasks.filter((t) => ['leased', 'running', 'syncing'].includes(t?.status));
+  const queuedTasks = tasks.filter((t) => t?.status === 'queued');
+  const enabledSchedules = schedules.filter((s) => s?.enabled);
+  const readyWorkers = workers.filter((w) => ['ready', 'busy'].includes(w?.readiness)).length;
+  const recent = summarizeRecentTaskMetrics(tasks);
+
+  const runningHtml = runningTasks.length
+    ? runningTasks.slice(0, 6).map((t) => {
+      const elapsed = formatShortElapsed(t.startedAt || t.createdAt);
+      const label = String(t.label || t.task?.payload?.query || t.task?.strategy || 'Task');
+      const stateTag = t.status === 'syncing' ? 'saving' : t.status === 'leased' ? 'starting' : 'running';
+      return '<div class="hero-monitor-item is-running">'
+        + `<span class="hero-monitor-item-ref">${html(t.ref || 'RUN')}</span>`
+        + `<span class="hero-monitor-item-main" title="${html(label)}">${html(label)}</span>`
+        + `<span class="hero-monitor-item-meta">${html(stateTag)}${elapsed ? ` · ${html(elapsed)}` : ''}</span>`
+        + '</div>';
+    }).join('')
+    : '<div class="hero-monitor-empty">No tasks currently running.</div>';
+
+  const queuedHtml = queuedTasks.length
+    ? queuedTasks.slice(0, 4).map((t) => {
+      const label = String(t.label || t.task?.payload?.query || t.task?.strategy || 'Task');
+      return '<div class="hero-monitor-item is-queued">'
+        + `<span class="hero-monitor-item-ref">${html(t.ref || 'Q')}</span>`
+        + `<span class="hero-monitor-item-main" title="${html(label)}">${html(label)}</span>`
+        + '<span class="hero-monitor-item-meta">queued</span>'
+        + '</div>';
+    }).join('')
+    : '';
+
+  popover.innerHTML = '<div class="hero-monitor-head">'
+    + '<span class="hero-monitor-title">Running Status Monitor</span>'
+    + `<button type="button" class="secondary hero-monitor-open-btn" data-hero-open-tasks>Open Tasks →</button>`
+    + '</div>'
+    + '<div class="hero-monitor-kpis">'
+    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">Running</div><div class="hero-monitor-kpi-val">${runningTasks.length}</div></div>`
+    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">Queued</div><div class="hero-monitor-kpi-val">${queuedTasks.length}</div></div>`
+    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">Workers</div><div class="hero-monitor-kpi-val">${readyWorkers}/${workers.length}</div></div>`
+    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">1h Done</div><div class="hero-monitor-kpi-val">${recent.ok1h}${recent.err1h ? ` / ${recent.err1h} err` : ''}</div></div>`
+    + '</div>'
+    + '<div><div class="hero-monitor-section-title">In Progress</div><div class="hero-monitor-list">' + runningHtml + '</div></div>'
+    + (queuedHtml ? '<div><div class="hero-monitor-section-title">Up Next (Queued)</div><div class="hero-monitor-list">' + queuedHtml + '</div></div>' : '')
+    + '<div class="hero-monitor-foot">'
+    + `<span>1h collected: <strong>${recent.items1h.toLocaleString()}</strong> listings · <strong>${enabledSchedules.length}</strong> active schedules</span>`
+    + '<span>Live · 1s</span>'
+    + '</div>';
+
+  popover.querySelector('[data-hero-open-tasks]')?.addEventListener('click', async () => {
+    closeHeroMonitorPopover();
+    try {
+      await navigateToRoute('/tasks');
+    } catch (error) {
+      alert(error.message || 'Tasks route could not be loaded.');
+    }
+  });
+}
+
 function renderHeroWorkStatus(payload) {
   const banner = document.getElementById('heroWorkStatus');
   if (!banner || !payload || typeof payload !== 'object') return;
+  lastHeroTasksPayload = payload;
   const tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
   const schedules = Array.isArray(payload.schedules) ? payload.schedules : [];
   const workers = Array.isArray(payload.workers) ? payload.workers : [];
@@ -7330,6 +7442,7 @@ function renderHeroWorkStatus(payload) {
   const readyWorkers = workers.filter((w) => ['ready', 'busy'].includes(w?.readiness)).length;
   const blockedWorkers = workers.filter((w) => w?.readiness === 'blocked').length;
   const totalWorkers = workers.length;
+  const recent = summarizeRecentTaskMetrics(tasks);
 
   const runningCount = runningTasks.length;
   const queuedCount = queuedTasks.length;
@@ -7380,6 +7493,9 @@ function renderHeroWorkStatus(payload) {
   const meterHtml = activeTotal > 0
     ? `<span class="hero-work-meter" aria-hidden="true"><span class="hero-work-meter-run" style="width:${runPct}%"></span><span class="hero-work-meter-queue" style="width:${queuePct}%"></span></span>`
     : '';
+  const recentHtml = (recent.ok1h > 0 || recent.err1h > 0)
+    ? `<span class="hero-work-metric${recent.err1h > 0 ? ' is-bad' : ''}"><strong>${recent.ok1h}</strong>✓${recent.err1h ? ` <strong>${recent.err1h}</strong>✗` : ''}</span>`
+    : '';
 
   banner.dataset.state = state;
   banner.hidden = false;
@@ -7389,12 +7505,16 @@ function renderHeroWorkStatus(payload) {
     + `<span class="hero-work-metric"><strong>${queuedCount}</strong> queue</span>`
     + `<span class="hero-work-metric${blockedWorkers > 0 && readyWorkers === 0 ? ' is-bad' : ''}"><strong>${readyWorkers}/${totalWorkers}</strong> wrk</span>`
     + `<span class="hero-work-metric"><strong>${enabledSchedules.length}</strong> sched</span>`
+    + recentHtml
     + '</span>'
     + meterHtml
     + `<span class="hero-work-current">${html(currentText)}</span>`;
+
+  if (heroMonitorOpen) renderHeroMonitorPopover(payload);
 }
 
 let heroWorkStatusTimer = null;
+let heroWorkTickTimer = null;
 let heroWorkStatusInFlight = false;
 function scheduleHeroWorkStatusSync() {
   window.addEventListener('marketplace:tasks-updated', (event) => {
@@ -7416,6 +7536,12 @@ function scheduleHeroWorkStatusSync() {
   void poll();
   if (heroWorkStatusTimer) clearInterval(heroWorkStatusTimer);
   heroWorkStatusTimer = setInterval(poll, 5000);
+  if (heroWorkTickTimer) clearInterval(heroWorkTickTimer);
+  heroWorkTickTimer = setInterval(() => {
+    if (!lastHeroTasksPayload || document.visibilityState === 'hidden') return;
+    const hasRunning = (lastHeroTasksPayload.tasks || []).some((t) => ['leased', 'running', 'syncing'].includes(t?.status));
+    if (hasRunning || heroMonitorOpen) renderHeroWorkStatus(lastHeroTasksPayload);
+  }, 1000);
 }
 
 bindEvents();
