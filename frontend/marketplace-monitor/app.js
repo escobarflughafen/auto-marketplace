@@ -6876,7 +6876,8 @@ function activateRouteView(routePath, options = {}) {
     listingsViewer.setListingView(route.listingView, { load: false, notify: false }).catch(() => {});
   }
   if (listingDetailId) {
-    listingsViewer.openListingById(listingDetailId, { syncUrl: false }).catch(() => {});
+    const isDirectRestPath = /^\/listings\/[^/]+$/.test(String(window.location.pathname || '').replace(/\/+$/, ''));
+    listingsViewer.openListingById(listingDetailId, { syncUrl: false, standalone: isDirectRestPath }).catch(() => {});
   } else {
     listingsViewer.closeListingDetail?.();
   }

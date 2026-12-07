@@ -3119,10 +3119,10 @@ textarea {
   min-width: 0;
   overflow: visible;
 }
-#listingsMain.snapshot-open > .listings-table-pane {
+body.listing-standalone-page #listingsMain.snapshot-open > .listings-table-pane {
   display: none;
 }
-#listingsMain.snapshot-open {
+body.listing-standalone-page #listingsMain.snapshot-open {
   display: block;
 }
 .snapshot-panel {
@@ -3593,7 +3593,63 @@ textarea {
 :root[data-theme="escobarflughafen-noir"] a {
   color: var(--accent);
 }
+@media (min-width: 1180px) {
+  body:not(.listing-standalone-page) #listingsMain.snapshot-open {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(420px, 520px);
+    align-items: start;
+  }
+  body:not(.listing-standalone-page) #listingsMain.snapshot-open > .snapshot-panel {
+    position: sticky;
+    top: calc(var(--sticky-tabs-height) + 36px);
+    max-height: calc(100vh - var(--sticky-tabs-height) - 48px);
+    overflow: auto;
+    border-left: 1px solid var(--line);
+    padding: 12px 14px;
+  }
+  body:not(.listing-standalone-page) #listingsMain.snapshot-open .snapshot-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  body:not(.listing-standalone-page) #listingsMain.snapshot-open .snapshot-kpi {
+    border-bottom: 1px solid var(--line-soft);
+  }
+  body:not(.listing-standalone-page) #listingsMain.snapshot-open .snapshot-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  body:not(.listing-standalone-page) #snapshotPanel .view-progress-banner,
+  body:not(.listing-standalone-page) #snapshotPanel .snapshot-resolve-status {
+    top: 0;
+  }
+}
 @media (max-width: 1179px) {
+  body.listing-pov-open:not(.listing-standalone-page) {
+    overflow: hidden;
+  }
+  body.listing-pov-open:not(.listing-standalone-page)::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: var(--modal-backdrop-layer);
+    background: var(--backdrop-bg);
+  }
+  body:not(.listing-standalone-page) .snapshot-panel:not([hidden]) {
+    position: fixed;
+    top: 12px;
+    bottom: 12px;
+    left: 50%;
+    z-index: var(--modal-layer);
+    width: min(780px, calc(100vw - 24px));
+    max-height: calc(100vh - 24px);
+    overflow: auto;
+    transform: translateX(-50%);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-panel);
+    box-shadow: var(--shadow-floating);
+  }
+  body:not(.listing-standalone-page) #snapshotPanel .view-progress-banner,
+  body:not(.listing-standalone-page) #snapshotPanel .snapshot-resolve-status {
+    top: 0;
+  }
   body.worker-inspector-open {
     overflow: hidden;
   }

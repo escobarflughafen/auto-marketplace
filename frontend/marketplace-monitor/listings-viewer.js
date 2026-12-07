@@ -1555,7 +1555,7 @@ export function createListingsViewer(config = {}) {
       state.selectedSnapshotListingId = '';
       els.snapshotPanel.hidden = true;
       els.listingsMain.classList.remove('snapshot-open');
-      document.body.classList.remove('listing-pov-open');
+      document.body.classList.remove('listing-pov-open', 'listing-standalone-page');
       els.snapshotPanel.style.removeProperty('--snapshot-top');
       if (wasOpen && options.syncUrl !== false && /^#\/listings\/(?!backlog$|resolve-queue$|queue-audit$)[^/]+$/.test(window.location.hash)) {
         syncListingRestUrl('', { replace: Boolean(options.replaceUrl) });
@@ -1578,6 +1578,9 @@ export function createListingsViewer(config = {}) {
     els.snapshotPanel.hidden = false;
     els.listingsMain.classList.add('snapshot-open');
     document.body.classList.add('listing-pov-open');
+    if (options.standalone !== undefined) {
+      document.body.classList.toggle('listing-standalone-page', Boolean(options.standalone));
+    }
     if (options.syncUrl !== false && row.listing_id) {
       syncListingRestUrl(row.listing_id, { replace: Boolean(options.replaceUrl) });
     }
@@ -3161,6 +3164,20 @@ export function createListingsViewer(config = {}) {
       if (event.key !== 'Escape' || els.snapshotPanel.hidden) return;
       state.selectedSnapshotListingId = '';
       renderSnapshotPanel(null);
+    });
+    let downOutsideSnapshot = false;
+    const isModalSnapshot = () => (
+      !els.snapshotPanel.hidden
+      && !document.body.classList.contains('listing-standalone-page')
+      && window.innerWidth < 1180
+    );
+    document.addEventListener('pointerdown', (event) => {
+      downOutsideSnapshot = isModalSnapshot() && !els.snapshotPanel.contains(event.target);
+    });
+    document.addEventListener('click', (event) => {
+      const shouldClose = downOutsideSnapshot && isModalSnapshot() && !els.snapshotPanel.contains(event.target);
+      downOutsideSnapshot = false;
+      if (shouldClose) closeSnapshot();
     });
     window.addEventListener('resize', () => {
       positionSnapshotPanel();
