@@ -6968,6 +6968,13 @@ function bindEvents() {
       alert(error.message || 'Listings route could not be loaded.');
     }
   });
+  document.getElementById('heroWorkStatus')?.addEventListener('click', async () => {
+    try {
+      await navigateToRoute('/tasks');
+    } catch (error) {
+      alert(error.message || 'Tasks route could not be loaded.');
+    }
+  });
   els.summary?.addEventListener('click', async (event) => {
     const saveCard = event.target.closest('[data-summary-action="save-current-query"]');
     if (saveCard) {
@@ -7290,6 +7297,127 @@ function bindEvents() {
   });
 }
 
+function formatShortElapsed(isoTime) {
+  const startedMs = Date.parse(isoTime || '');
+  if (!Number.isFinite(startedMs)) return '';
+  const seconds = Math.max(0, Math.round((Date.now() - startedMs) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h`;
+}
+
+function formatShortCountdown(isoTime) {
+  const targetMs = Date.parse(isoTime || '');
+  if (!Number.isFinite(targetMs)) return '';
+  const diffSec = Math.round((targetMs - Date.now()) / 1000);
+  if (diffSec <= 0) return 'due';
+  if (diffSec < 60) return `in ${diffSec}s`;
+  if (diffSec < 3600) return `in ${Math.round(diffSec / 60)}m`;
+  return `in ${Math.round(diffSec / 3600)}h`;
+}
+
+function renderHeroWorkStatus(payload) {
+  const banner = document.getElementById('heroWorkStatus');
+  if (!banner || !payload || typeof payload !== 'object') return;
+  const tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
+  const schedules = Array.isArray(payload.schedules) ? payload.schedules : [];
+  const workers = Array.isArray(payload.workers) ? payload.workers : [];
+
+  const runningTasks = tasks.filter((t) => ['leased', 'running', 'syncing'].includes(t?.status));
+  const queuedTasks = tasks.filter((t) => t?.status === 'queued');
+  const enabledSchedules = schedules.filter((s) => s?.enabled);
+  const readyWorkers = workers.filter((w) => ['ready', 'busy'].includes(w?.readiness)).length;
+  const blockedWorkers = workers.filter((w) => w?.readiness === 'blocked').length;
+  const totalWorkers = workers.length;
+
+  const runningCount = runningTasks.length;
+  const queuedCount = queuedTasks.length;
+  const activeTotal = runningCount + queuedCount;
+
+  let state = 'idle';
+  let stateLabel = 'Idle';
+  if (runningCount > 0) {
+    state = 'working';
+    stateLabel = 'Working';
+  } else if (queuedCount > 0 && readyWorkers === 0 && blockedWorkers > 0) {
+    state = 'blocked';
+    stateLabel = 'Blocked';
+  } else if (queuedCount > 0) {
+    state = 'queued';
+    stateLabel = 'Queued';
+  } else if (totalWorkers > 0 && readyWorkers === 0 && blockedWorkers > 0) {
+    state = 'blocked';
+    stateLabel = 'Sign-in';
+  }
+
+  let currentText = '';
+  if (runningCount > 0) {
+    const lead = runningTasks[0];
+    const ref = lead.ref ? `${lead.ref} · ` : '';
+    const title = String(lead.label || lead.task?.payload?.query || lead.task?.strategy || 'Task');
+    const elapsed = formatShortElapsed(lead.startedAt || lead.createdAt);
+    const extra = runningCount > 1 ? ` +${runningCount - 1} more` : '';
+    currentText = `${ref}${title}${elapsed ? ` (${elapsed})` : ''}${extra}`;
+  } else if (queuedCount > 0) {
+    const lead = queuedTasks[0];
+    const title = String(lead.label || lead.task?.payload?.query || lead.task?.strategy || 'Task');
+    currentText = `Next: ${title}${queuedCount > 1 ? ` +${queuedCount - 1}` : ''}`;
+  } else if (enabledSchedules.length > 0) {
+    const upcoming = enabledSchedules
+      .filter((s) => Number.isFinite(Date.parse(s.nextRunAt || '')))
+      .sort((a, b) => Date.parse(a.nextRunAt) - Date.parse(b.nextRunAt))[0];
+    if (upcoming) {
+      const countdown = formatShortCountdown(upcoming.nextRunAt);
+      currentText = `Next: ${upcoming.label || 'Schedule'} ${countdown}`;
+    }
+  } else {
+    currentText = 'No active tasks';
+  }
+
+  const runPct = activeTotal > 0 ? Math.round((runningCount / activeTotal) * 100) : 0;
+  const queuePct = activeTotal > 0 ? (100 - runPct) : 0;
+  const meterHtml = activeTotal > 0
+    ? `<span class="hero-work-meter" aria-hidden="true"><span class="hero-work-meter-run" style="width:${runPct}%"></span><span class="hero-work-meter-queue" style="width:${queuePct}%"></span></span>`
+    : '';
+
+  banner.dataset.state = state;
+  banner.hidden = false;
+  banner.innerHTML = `<span class="hero-work-badge"><span class="hero-work-dot"></span>${html(stateLabel)}</span>`
+    + '<span class="hero-work-metrics">'
+    + `<span class="hero-work-metric${runningCount > 0 ? ' is-hot' : ''}"><strong>${runningCount}</strong> run</span>`
+    + `<span class="hero-work-metric"><strong>${queuedCount}</strong> queue</span>`
+    + `<span class="hero-work-metric${blockedWorkers > 0 && readyWorkers === 0 ? ' is-bad' : ''}"><strong>${readyWorkers}/${totalWorkers}</strong> wrk</span>`
+    + `<span class="hero-work-metric"><strong>${enabledSchedules.length}</strong> sched</span>`
+    + '</span>'
+    + meterHtml
+    + `<span class="hero-work-current">${html(currentText)}</span>`;
+}
+
+let heroWorkStatusTimer = null;
+let heroWorkStatusInFlight = false;
+function scheduleHeroWorkStatusSync() {
+  window.addEventListener('marketplace:tasks-updated', (event) => {
+    renderHeroWorkStatus(event.detail);
+  });
+  const poll = async () => {
+    if (heroWorkStatusInFlight || document.visibilityState === 'hidden' || !hasApiToken()) return;
+    if (activeRoute === '/tasks') return; // task-queue.js polls /api/tasks and dispatches marketplace:tasks-updated
+    heroWorkStatusInFlight = true;
+    try {
+      const payload = await fetchJson('/api/tasks');
+      renderHeroWorkStatus(payload);
+    } catch (_error) {
+      // ignore quietly on unauthenticated/mocked pages without /api/tasks
+    } finally {
+      heroWorkStatusInFlight = false;
+    }
+  };
+  void poll();
+  if (heroWorkStatusTimer) clearInterval(heroWorkStatusTimer);
+  heroWorkStatusTimer = setInterval(poll, 5000);
+}
+
 bindEvents();
 listingsViewer.bindEvents();
 listingsViewer.renderHead();
@@ -7297,6 +7425,7 @@ renderInitialShell();
 renderTokenWarning();
 const initialRoute = activateRouteView(normalizeRoute(window.location.hash), { replace: !window.location.hash });
 if (hasApiToken()) {
+  scheduleHeroWorkStatusSync();
   loadSummary().catch((error) => {
     console.warn('Initial summary load failed:', error.message || error);
   });

@@ -1372,6 +1372,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       readiness.textContent = readinessLabel('goofish', 'Goofish');
       facebookReadiness.textContent = readinessLabel('facebook', 'Facebook');
       lastPayload = payload;
+      window.dispatchEvent(new CustomEvent('marketplace:tasks-updated', { detail: payload }));
       const signature = JSON.stringify(payload);
       if (signature !== previous) {
         previous = signature;
