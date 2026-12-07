@@ -733,6 +733,10 @@ export function createListingsViewer(config = {}) {
     queryFields: [],
     selectedSnapshotListingId: '',
     selectedIds: [],
+    selectMode: false,
+    bulkSelectedIds: new Set(),
+    resolveGroups: [],
+    resolveGroupsCanWrite: false,
     selectedBacklogIds: [],
     selectedPovOrderIds: [],
     queryCompletionTimer: null,
@@ -768,6 +772,18 @@ export function createListingsViewer(config = {}) {
 
   const els = {
     resultsMeta: document.getElementById('resultsMeta'),
+    toggleSelectModeButton: document.getElementById('toggleSelectModeButton'),
+    resultsSelectionControls: document.getElementById('resultsSelectionControls'),
+    selectPageListingsButton: document.getElementById('selectPageListingsButton'),
+    clearSelectedListingsButton: document.getElementById('clearSelectedListingsButton'),
+    selectedListingsCount: document.getElementById('selectedListingsCount'),
+    resultsResolveSelectedButton: document.getElementById('resultsResolveSelectedButton'),
+    resultsResolveFilteredButton: document.getElementById('resultsResolveFilteredButton'),
+    bulkResolveScope: document.getElementById('bulkResolveScope'),
+    bulkResolveLimit: document.getElementById('bulkResolveLimit'),
+    resultsBulkStatus: document.getElementById('resultsBulkStatus'),
+    resolveGroupsList: document.getElementById('resolveGroupsList'),
+    refreshResolveGroupsButton: document.getElementById('refreshResolveGroupsButton'),
     queryResultDetailDialog: document.getElementById('queryResultDetailDialog'),
     queryResultDetailMeta: document.getElementById('queryResultDetailMeta'),
     queryResultDetailQuery: document.getElementById('queryResultDetailQuery'),
@@ -1219,8 +1235,13 @@ export function createListingsViewer(config = {}) {
           delete element.dataset.listingId;
         }
         element.classList.toggle('is-last-opened', Boolean(listingId && listingId === state.lastOpenedListingId));
+        element.classList.toggle('is-bulk-selected', Boolean(listingId && state.bulkSelectedIds.has(listingId)));
         element.onclick = (event) => {
           if (isInteractiveTableTarget(event.target)) return;
+          if (state.selectMode && listingId) {
+            toggleBulkListingSelection(listingId);
+            return;
+          }
           renderSnapshotPanel(row.getData() || null);
         };
       },
@@ -1228,6 +1249,11 @@ export function createListingsViewer(config = {}) {
     });
     state.table.on('rowClick', (event, row) => {
       if (isInteractiveTableTarget(event.target)) return;
+      const listingId = row.getData()?.listing_id || '';
+      if (state.selectMode && listingId) {
+        toggleBulkListingSelection(listingId);
+        return;
+      }
       renderSnapshotPanel(row.getData() || null);
     });
     // ?open=<listing id> (links from the Live browser page): show that listing's details
@@ -1271,6 +1297,265 @@ export function createListingsViewer(config = {}) {
       + pricePlot
       + '</button>';
     document.getElementById('queryResultMetaButton')?.addEventListener('click', openQueryResultDetail);
+    syncResultsBulkBar();
+  }
+
+  function buildBulkSelectColumn() {
+    return {
+      title: '',
+      field: '_bulk_select',
+      width: 38,
+      hozAlign: 'center',
+      headerHozAlign: 'center',
+      headerSort: false,
+      frozen: true,
+      responsive: 0,
+      formatter: (cell) => {
+        const listingId = cell.getRow().getData()?.listing_id || '';
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.className = 'listing-row-checkbox';
+        input.checked = Boolean(listingId && state.bulkSelectedIds.has(listingId));
+        input.setAttribute('aria-label', `Select listing ${listingId}`);
+        input.addEventListener('click', (event) => {
+          event.stopPropagation();
+          if (listingId) toggleBulkListingSelection(listingId, input.checked);
+        });
+        return input;
+      },
+    };
+  }
+
+  function syncBulkRowVisuals() {
+    if (!state.table) return;
+    for (const row of state.table.getRows?.() || []) {
+      const listingId = row.getData()?.listing_id || '';
+      const selected = Boolean(listingId && state.bulkSelectedIds.has(listingId));
+      const el = row.getElement?.();
+      if (el) {
+        el.classList.toggle('is-bulk-selected', selected);
+        const box = el.querySelector('.listing-row-checkbox');
+        if (box) box.checked = selected;
+      }
+    }
+  }
+
+  function syncResultsBulkBar() {
+    const selectedCount = state.bulkSelectedIds.size;
+    const total = Number(state.total || 0);
+    const cap = Number(els.bulkResolveLimit?.value || 50);
+    const filteredTarget = Math.min(total, cap);
+    if (els.toggleSelectModeButton) {
+      els.toggleSelectModeButton.textContent = state.selectMode ? 'Done selecting' : 'Select';
+    }
+    if (els.resultsSelectionControls) {
+      els.resultsSelectionControls.hidden = !state.selectMode;
+    }
+    if (els.selectedListingsCount) {
+      els.selectedListingsCount.textContent = `${selectedCount} selected`;
+    }
+    if (els.resultsResolveSelectedButton) {
+      els.resultsResolveSelectedButton.disabled = state.resolving || selectedCount === 0;
+      els.resultsResolveSelectedButton.textContent = selectedCount > 0 ? `Resolve selected (${selectedCount})` : 'Resolve selected';
+    }
+    if (els.resultsResolveFilteredButton) {
+      els.resultsResolveFilteredButton.disabled = state.resolving || total === 0;
+      els.resultsResolveFilteredButton.textContent = total > 0
+        ? (total > cap ? `Resolve top ${filteredTarget} of ${total}` : `Resolve filtered (${total})`)
+        : 'Resolve filtered';
+    }
+  }
+
+  function setResultsBulkStatus(message = '', groupId = '') {
+    if (!els.resultsBulkStatus) return;
+    if (!message) {
+      els.resultsBulkStatus.hidden = true;
+      els.resultsBulkStatus.innerHTML = '';
+      return;
+    }
+    els.resultsBulkStatus.hidden = false;
+    els.resultsBulkStatus.innerHTML = `${escapeHtml(message)}${groupId ? ` <button type="button" class="secondary" data-open-resolve-groups>View group ${escapeHtml(groupId)} →</button>` : ''}`;
+    els.resultsBulkStatus.querySelector('[data-open-resolve-groups]')?.addEventListener('click', () => {
+      void setListingView('resolveQueueView', { notify: true });
+    });
+  }
+
+  function toggleBulkListingSelection(listingId, forcedState = null) {
+    if (!listingId) return;
+    const next = forcedState === null ? !state.bulkSelectedIds.has(listingId) : Boolean(forcedState);
+    if (next) state.bulkSelectedIds.add(listingId);
+    else state.bulkSelectedIds.delete(listingId);
+    syncBulkRowVisuals();
+    syncResultsBulkBar();
+  }
+
+  function setSelectMode(enabled) {
+    const next = Boolean(enabled);
+    if (state.selectMode === next) return;
+    state.selectMode = next;
+    if (!next) state.bulkSelectedIds.clear();
+    if (state.table) {
+      if (next) {
+        state.table.addColumn(buildBulkSelectColumn(), true, 'title').catch(() => {});
+      } else {
+        state.table.deleteColumn('_bulk_select').catch(() => {});
+      }
+    }
+    syncBulkRowVisuals();
+    syncResultsBulkBar();
+  }
+
+  function selectCurrentPageListings() {
+    for (const row of state.rows || []) {
+      if (row?.listing_id) state.bulkSelectedIds.add(row.listing_id);
+    }
+    syncBulkRowVisuals();
+    syncResultsBulkBar();
+  }
+
+  async function resolveBulkSelectedFromResults() {
+    const listingIds = [...state.bulkSelectedIds];
+    if (!listingIds.length) return;
+    const scope = els.bulkResolveScope?.value || 'unresolved';
+    const label = state.q ? `Selected · ${state.q.slice(0, 50)}` : `Selected (${listingIds.length})`;
+    state.resolving = true;
+    syncResultsBulkBar();
+    setResultsBulkStatus(`Queueing ${listingIds.length} selected listing(s)…`);
+    try {
+      const result = await fetchJson('/api/listings/resolve', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'selected', listingIds, scope, batch: label, groupLabel: label }),
+      });
+      const queued = Number(result.listingCount || 0);
+      const skipped = Array.isArray(result.skipped) ? result.skipped.length : 0;
+      setResultsBulkStatus(
+        `${result.groupId || 'Group'}: queued ${queued} listing${queued === 1 ? '' : 's'}${skipped ? ` (${skipped} skipped)` : ''}.`,
+        result.groupId || '',
+      );
+      state.bulkSelectedIds.clear();
+      syncBulkRowVisuals();
+      void loadResolveGroups();
+      void reloadResolveTasks({ first: true });
+      await loadActiveResolveIds();
+    } catch (error) {
+      setResultsBulkStatus(`Resolve failed: ${error.message}`);
+    } finally {
+      state.resolving = false;
+      syncResultsBulkBar();
+    }
+  }
+
+  async function resolveFilteredFromResults() {
+    const total = Number(state.total || 0);
+    if (!total) return;
+    const scope = els.bulkResolveScope?.value || 'unresolved';
+    const limit = Number(els.bulkResolveLimit?.value || 50);
+    const label = state.q ? `Query: ${state.q.slice(0, 60)}` : `Filtered (${Math.min(total, limit)})`;
+    state.resolving = true;
+    syncResultsBulkBar();
+    setResultsBulkStatus(`Queueing up to ${Math.min(total, limit)} matching listing(s)…`);
+    try {
+      const result = await fetchJson('/api/listings/resolve', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'query',
+          query: state.q,
+          scope,
+          limit,
+          batch: label,
+          groupLabel: label,
+          ...currentSortPayload(),
+        }),
+      });
+      const queued = Number(result.listingCount || 0);
+      const skipped = Array.isArray(result.skipped) ? result.skipped.length : 0;
+      setResultsBulkStatus(
+        `${result.groupId || 'Group'}: queued ${queued} listing${queued === 1 ? '' : 's'}${skipped ? ` (${skipped} skipped)` : ''}.`,
+        result.groupId || '',
+      );
+      void loadResolveGroups();
+      void reloadResolveTasks({ first: true });
+      await loadActiveResolveIds();
+    } catch (error) {
+      setResultsBulkStatus(`Resolve failed: ${error.message}`);
+    } finally {
+      state.resolving = false;
+      syncResultsBulkBar();
+    }
+  }
+
+  async function loadResolveGroups() {
+    if (!els.resolveGroupsList) return;
+    try {
+      const payload = await fetchJson('/api/resolve-groups?limit=25');
+      state.resolveGroups = Array.isArray(payload.groups) ? payload.groups : [];
+      state.resolveGroupsCanWrite = payload.canWrite === true;
+      renderResolveGroups();
+    } catch (error) {
+      els.resolveGroupsList.innerHTML = `<div class="process-meta">Could not load resolve groups: ${escapeHtml(error.message)}</div>`;
+    }
+  }
+
+  function renderResolveGroups() {
+    if (!els.resolveGroupsList) return;
+    const groups = state.resolveGroups || [];
+    if (!groups.length) {
+      els.resolveGroupsList.innerHTML = '<div class="process-meta">No resolve groups yet. Select listings or click "Resolve filtered" on the Listings tab to start a group.</div>';
+      return;
+    }
+    els.resolveGroupsList.innerHTML = groups.map((group) => {
+      const total = Math.max(1, Number(group.total || 0));
+      const donePct = Math.round((group.succeeded / total) * 100);
+      const runPct = Math.round((group.running / total) * 100);
+      const failPct = Math.round((group.failed / total) * 100);
+      const activeCount = (group.queued || 0) + (group.running || 0);
+      const canWrite = state.resolveGroupsCanWrite;
+      return '<div class="resolve-group-row">'
+        + '<div class="resolve-group-head">'
+          + `<div class="resolve-group-title"><span class="resolve-group-ref">${escapeHtml(group.groupId)}</span><span>${escapeHtml(group.label || group.groupId)}</span></div>`
+          + '<div class="resolve-group-actions">'
+            + (canWrite && activeCount > 0 ? `<button type="button" class="secondary danger" data-group-cancel="${escapeHtml(group.groupId)}">Cancel remaining (${activeCount})</button>` : '')
+            + (canWrite && group.failed > 0 ? `<button type="button" class="secondary" data-group-retry="${escapeHtml(group.groupId)}">Retry failed (${group.failed})</button>` : '')
+          + '</div>'
+        + '</div>'
+        + `<div class="resolve-group-meter" aria-hidden="true"><span class="resolve-group-meter-done" style="width:${donePct}%"></span><span class="resolve-group-meter-run" style="width:${runPct}%"></span><span class="resolve-group-meter-fail" style="width:${failPct}%"></span></div>`
+        + '<div class="resolve-group-meta">'
+          + `<span><strong>${group.succeeded}</strong>/${group.total} done · <strong>${group.running}</strong> running · <strong>${group.queued}</strong> queued${group.failed ? ` · <strong>${group.failed}</strong> failed` : ''}${group.cancelled ? ` · ${group.cancelled} cancelled` : ''}</span>`
+          + `<span>${escapeHtml(formatDate(group.updatedAt || group.createdAt))}</span>`
+        + '</div>'
+        + '</div>';
+    }).join('');
+
+    for (const btn of els.resolveGroupsList.querySelectorAll('[data-group-cancel]')) {
+      btn.addEventListener('click', async () => {
+        const groupId = btn.dataset.groupCancel;
+        btn.disabled = true;
+        try {
+          await fetchJson(`/api/resolve-groups/${encodeURIComponent(groupId)}/cancel`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+          await loadResolveGroups();
+          await reloadResolveTasks();
+        } catch (error) {
+          alert(error.message || 'Could not cancel group.');
+          btn.disabled = false;
+        }
+      });
+    }
+    for (const btn of els.resolveGroupsList.querySelectorAll('[data-group-retry]')) {
+      btn.addEventListener('click', async () => {
+        const groupId = btn.dataset.groupRetry;
+        btn.disabled = true;
+        try {
+          await fetchJson(`/api/resolve-groups/${encodeURIComponent(groupId)}/retry-failed`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+          await loadResolveGroups();
+          await reloadResolveTasks({ first: true });
+        } catch (error) {
+          alert(error.message || 'Could not retry failed items.');
+          btn.disabled = false;
+        }
+      });
+    }
   }
 
   async function refreshQueryResultStats() {
@@ -2030,7 +2315,10 @@ export function createListingsViewer(config = {}) {
     ensureResolveTaskTable();
     if (resolveTaskTableBuilt) resolveTaskTable.redraw();
     resolveTaskTimer = setInterval(() => {
-      if (!document.hidden && activeListingView() === 'resolveQueueView') void reloadResolveTasks();
+      if (!document.hidden && activeListingView() === 'resolveQueueView') {
+        void reloadResolveTasks();
+        void loadResolveGroups();
+      }
     }, 5000);
   }
 
@@ -2769,8 +3057,11 @@ export function createListingsViewer(config = {}) {
   }
 
   async function setListingView(viewId, options = {}) {
-    const allowedViews = new Set(['queryResultsView', 'resolveQueueView', 'resolveQueueAuditView', 'backlogQueueView']);
-    const nextViewId = allowedViews.has(viewId) ? viewId : 'queryResultsView';
+    const normalizedView = (viewId === 'resolveQueueAuditView') ? 'resolveQueueView'
+      : (viewId === 'backlogQueueView') ? 'queryResultsView'
+      : viewId;
+    const allowedViews = new Set(['queryResultsView', 'resolveQueueView']);
+    const nextViewId = allowedViews.has(normalizedView) ? normalizedView : 'queryResultsView';
     const tab = document.querySelector(`.listing-subtabs .subtab[data-listing-view="${nextViewId}"]`);
     const view = document.getElementById(nextViewId);
     if (!tab || !view) return;
@@ -2779,10 +3070,8 @@ export function createListingsViewer(config = {}) {
     tab.classList.add('active');
     view.classList.add('active');
     watchResolveTasks(nextViewId === 'resolveQueueView');
-    if (nextViewId === 'backlogQueueView' && options.load !== false) {
-      if (!backlogTable) await loadBacklogQueue();
-      else if (backlogTableBuilt) backlogTable.redraw(true);
-    } else if ((nextViewId === 'resolveQueueView' || nextViewId === 'resolveQueueAuditView') && options.load !== false) {
+    if (nextViewId === 'resolveQueueView' && options.load !== false) {
+      void loadResolveGroups();
       await loadResolveQueue();
     }
     if (options.notify) {
@@ -2978,6 +3267,17 @@ export function createListingsViewer(config = {}) {
     });
     els.resolveSelectedButton.addEventListener('click', resolveSelected);
     els.resolveCurrentButton.addEventListener('click', resolveCurrentView);
+    els.toggleSelectModeButton?.addEventListener('click', () => setSelectMode(!state.selectMode));
+    els.selectPageListingsButton?.addEventListener('click', selectCurrentPageListings);
+    els.clearSelectedListingsButton?.addEventListener('click', () => {
+      state.bulkSelectedIds.clear();
+      syncBulkRowVisuals();
+      syncResultsBulkBar();
+    });
+    els.bulkResolveLimit?.addEventListener('change', syncResultsBulkBar);
+    els.resultsResolveSelectedButton?.addEventListener('click', () => { void resolveBulkSelectedFromResults(); });
+    els.resultsResolveFilteredButton?.addEventListener('click', () => { void resolveFilteredFromResults(); });
+    els.refreshResolveGroupsButton?.addEventListener('click', () => { void loadResolveGroups(); });
     // pasting URLs lives on the Resolve Queue tab (Add URLs)
     els.manualListingAddBacklogButton?.addEventListener('click', async () => {
       await setListingView('resolveQueueView', { notify: true });

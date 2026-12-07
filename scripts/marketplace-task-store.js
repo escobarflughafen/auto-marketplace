@@ -1454,6 +1454,101 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         return taskFromRow(row);
       });
     },
+    listResolveGroups({ limit = 30 } = {}) {
+      const cap = Math.min(Math.max(1, Number(limit) || 30), 100);
+      return transaction(async (query) => {
+        const rows = await query(`
+          SELECT id, envelope_json, status, created_at
+          FROM marketplace_tasks
+          WHERE worker_type = 'resolver'
+          ORDER BY created_at DESC, id DESC
+          LIMIT 2000
+        `);
+        const groups = new Map();
+        for (const row of rows) {
+          let env;
+          try { env = JSON.parse(row.envelope_json); } catch (_) { continue; }
+          const payload = env?.payload || {};
+          const groupId = String(payload.groupId || payload.batch || '').trim();
+          if (!groupId) continue;
+          let group = groups.get(groupId);
+          if (!group) {
+            group = {
+              groupId,
+              label: String(payload.groupLabel || payload.batch || groupId).slice(0, 120),
+              total: 0,
+              queued: 0,
+              running: 0,
+              succeeded: 0,
+              failed: 0,
+              cancelled: 0,
+              createdAt: row.created_at,
+              updatedAt: row.created_at,
+              failedListingIds: [],
+              activeTaskIds: [],
+            };
+            groups.set(groupId, group);
+          }
+          group.total += 1;
+          if (row.created_at < group.createdAt) group.createdAt = row.created_at;
+          if (row.created_at > group.updatedAt) group.updatedAt = row.created_at;
+          if (row.status === 'queued') {
+            group.queued += 1;
+            group.activeTaskIds.push(row.id);
+          } else if (['leased', 'running', 'syncing'].includes(row.status)) {
+            group.running += 1;
+            group.activeTaskIds.push(row.id);
+          } else if (row.status === 'succeeded') {
+            group.succeeded += 1;
+          } else if (row.status === 'failed') {
+            group.failed += 1;
+            if (env.entityId) group.failedListingIds.push(String(env.entityId));
+          } else if (row.status === 'cancelled') {
+            group.cancelled += 1;
+          }
+        }
+        return [...groups.values()]
+          .sort((a, b) => {
+            const aActive = a.queued + a.running > 0 ? 1 : 0;
+            const bActive = b.queued + b.running > 0 ? 1 : 0;
+            if (aActive !== bActive) return bActive - aActive;
+            return String(b.updatedAt).localeCompare(String(a.updatedAt));
+          })
+          .slice(0, cap);
+      });
+    },
+    cancelResolveGroup(groupId) {
+      const target = String(groupId || '').trim();
+      if (!target) return Promise.resolve({ groupId: '', cancelledCount: 0 });
+      return transaction(async (query) => {
+        const rows = await query(`
+          SELECT id, envelope_json, lease_id
+          FROM marketplace_tasks
+          WHERE worker_type = 'resolver' AND status IN (${ACTIVE})
+        `);
+        const now = iso(clock());
+        let cancelledCount = 0;
+        for (const row of rows) {
+          let env;
+          try { env = JSON.parse(row.envelope_json); } catch (_) { continue; }
+          const payload = env?.payload || {};
+          const rowGroupId = String(payload.groupId || payload.batch || '').trim();
+          if (rowGroupId !== target) continue;
+          const [updated] = await query(`
+            UPDATE marketplace_tasks SET status = 'cancelled', lease_owner = NULL, lease_profile = NULL, lease_expires_at = NULL
+            WHERE id = ? AND status IN (${ACTIVE}) RETURNING id, lease_id
+          `, row.id);
+          if (updated) {
+            cancelledCount += 1;
+            if (row.lease_id) {
+              await query("UPDATE marketplace_task_attempts SET ended_at = ?, outcome = 'cancelled' WHERE lease_id = ? AND ended_at IS NULL",
+                now, row.lease_id);
+            }
+          }
+        }
+        return { groupId: target, cancelledCount };
+      });
+    },
     getWorkerPolicy(workerId, site = 'all') {
       if (!workerId) return Promise.resolve(null);
       const scope = normalizePolicySite(site);
