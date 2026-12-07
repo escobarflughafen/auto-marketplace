@@ -781,6 +781,16 @@ export function createListingsViewer(config = {}) {
     resultsResolveFilteredButton: document.getElementById('resultsResolveFilteredButton'),
     bulkResolveScope: document.getElementById('bulkResolveScope'),
     bulkResolveLimit: document.getElementById('bulkResolveLimit'),
+    bulkOptionsToggleButton: document.getElementById('bulkOptionsToggleButton'),
+    bulkOptionsPopover: document.getElementById('bulkOptionsPopover'),
+    bulkOptionsSummary: document.getElementById('bulkOptionsSummary'),
+    bulkScheduleToggleButton: document.getElementById('bulkScheduleToggleButton'),
+    bulkSchedulePopover: document.getElementById('bulkSchedulePopover'),
+    bulkScheduleQueryPreview: document.getElementById('bulkScheduleQueryPreview'),
+    bulkScheduleLabelInput: document.getElementById('bulkScheduleLabelInput'),
+    bulkScheduleIntervalSelect: document.getElementById('bulkScheduleIntervalSelect'),
+    bulkScheduleCancelButton: document.getElementById('bulkScheduleCancelButton'),
+    resultsBulkBar: document.getElementById('resultsBulkBar'),
     resultsBulkStatus: document.getElementById('resultsBulkStatus'),
     resolveGroupsList: document.getElementById('resolveGroupsList'),
     refreshResolveGroupsButton: document.getElementById('refreshResolveGroupsButton'),
@@ -1343,10 +1353,15 @@ export function createListingsViewer(config = {}) {
   function syncResultsBulkBar() {
     const selectedCount = state.bulkSelectedIds.size;
     const total = Number(state.total || 0);
+    const scope = els.bulkResolveScope?.value || 'unresolved';
+    const scopeLabel = scope === 'force' ? 'Force' : scope === 'all' ? 'Skip 24h' : 'Unresolved';
     const cap = Number(els.bulkResolveLimit?.value || 50);
     const filteredTarget = Math.min(total, cap);
+    if (els.bulkOptionsSummary) {
+      els.bulkOptionsSummary.textContent = `${scopeLabel} · ${cap}`;
+    }
     if (els.toggleSelectModeButton) {
-      els.toggleSelectModeButton.textContent = state.selectMode ? 'Done selecting' : 'Select';
+      els.toggleSelectModeButton.textContent = state.selectMode ? 'Done' : 'Select';
     }
     if (els.resultsSelectionControls) {
       els.resultsSelectionControls.hidden = !state.selectMode;
@@ -1356,25 +1371,72 @@ export function createListingsViewer(config = {}) {
     }
     if (els.resultsResolveSelectedButton) {
       els.resultsResolveSelectedButton.disabled = state.resolving || selectedCount === 0;
-      els.resultsResolveSelectedButton.textContent = selectedCount > 0 ? `Resolve selected (${selectedCount})` : 'Resolve selected';
+      els.resultsResolveSelectedButton.textContent = selectedCount > 0 ? `Resolve (${selectedCount})` : 'Resolve selected';
     }
     if (els.resultsResolveFilteredButton) {
       els.resultsResolveFilteredButton.disabled = state.resolving || total === 0;
       els.resultsResolveFilteredButton.textContent = total > 0
-        ? (total > cap ? `Resolve top ${filteredTarget} of ${total}` : `Resolve filtered (${total})`)
+        ? (total > cap ? `Resolve ${filteredTarget}/${total}` : `Resolve (${total})`)
         : 'Resolve filtered';
+    }
+    if (els.bulkScheduleToggleButton) {
+      els.bulkScheduleToggleButton.disabled = state.resolving;
     }
   }
 
-  function setResultsBulkStatus(message = '', groupId = '') {
+  function closeBulkPopovers() {
+    if (els.bulkOptionsPopover) els.bulkOptionsPopover.hidden = true;
+    if (els.bulkOptionsToggleButton) els.bulkOptionsToggleButton.setAttribute('aria-expanded', 'false');
+    if (els.bulkSchedulePopover) els.bulkSchedulePopover.hidden = true;
+    if (els.bulkScheduleToggleButton) els.bulkScheduleToggleButton.setAttribute('aria-expanded', 'false');
+  }
+
+  async function saveResolveQuerySchedule(event) {
+    event.preventDefault();
+    const scope = els.bulkResolveScope?.value || 'unresolved';
+    const maxItems = Number(els.bulkResolveLimit?.value || 50);
+    const intervalSeconds = Number(els.bulkScheduleIntervalSelect?.value || 1800);
+    const label = String(els.bulkScheduleLabelInput?.value || '').trim()
+      || (state.q ? `Resolve: ${state.q.slice(0, 60)}` : `Resolve filtered (${maxItems})`);
+    closeBulkPopovers();
+    setResultsBulkStatus('Saving resolve schedule…');
+    try {
+      const result = await fetchJson('/api/task-schedules', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'resolve_query',
+          query: state.q || '',
+          scope,
+          maxItems,
+          label,
+          intervalSeconds,
+        }),
+      });
+      const schedId = result?.schedule?.id || '';
+      setResultsBulkStatus(`Scheduled "${label}" (every ${Math.round(intervalSeconds / 60)}m).`, '', '#/tasks');
+      if (schedId) void loadResolveGroups();
+    } catch (error) {
+      setResultsBulkStatus(`Schedule failed: ${error.message}`);
+    }
+  }
+
+  function setResultsBulkStatus(message = '', groupId = '', tasksHash = '') {
     if (!els.resultsBulkStatus) return;
     if (!message) {
       els.resultsBulkStatus.hidden = true;
       els.resultsBulkStatus.innerHTML = '';
+      els.resultsBulkBar?.classList.remove('has-status');
       return;
     }
     els.resultsBulkStatus.hidden = false;
-    els.resultsBulkStatus.innerHTML = `${escapeHtml(message)}${groupId ? ` <button type="button" class="secondary" data-open-resolve-groups>View group ${escapeHtml(groupId)} →</button>` : ''}`;
+    els.resultsBulkBar?.classList.add('has-status');
+    const actionHtml = groupId
+      ? ` <button type="button" class="secondary results-bulk-btn" data-open-resolve-groups>View group ${escapeHtml(groupId)} →</button>`
+      : tasksHash
+        ? ` <a href="${escapeHtml(tasksHash)}">View in Tasks →</a>`
+        : '';
+    els.resultsBulkStatus.innerHTML = `${escapeHtml(message)}${actionHtml}`;
     els.resultsBulkStatus.querySelector('[data-open-resolve-groups]')?.addEventListener('click', () => {
       void setListingView('resolveQueueView', { notify: true });
     });
@@ -3274,7 +3336,40 @@ export function createListingsViewer(config = {}) {
       syncBulkRowVisuals();
       syncResultsBulkBar();
     });
+    els.bulkResolveScope?.addEventListener('change', syncResultsBulkBar);
     els.bulkResolveLimit?.addEventListener('change', syncResultsBulkBar);
+    els.bulkOptionsToggleButton?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const opening = Boolean(els.bulkOptionsPopover?.hidden);
+      closeBulkPopovers();
+      if (opening && els.bulkOptionsPopover) {
+        els.bulkOptionsPopover.hidden = false;
+        els.bulkOptionsToggleButton.setAttribute('aria-expanded', 'true');
+      }
+    });
+    els.bulkScheduleToggleButton?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const opening = Boolean(els.bulkSchedulePopover?.hidden);
+      closeBulkPopovers();
+      if (opening && els.bulkSchedulePopover) {
+        if (els.bulkScheduleQueryPreview) {
+          els.bulkScheduleQueryPreview.textContent = state.q ? `Query: ${state.q}` : 'All matching listings';
+        }
+        if (els.bulkScheduleLabelInput && !els.bulkScheduleLabelInput.value) {
+          els.bulkScheduleLabelInput.value = state.q ? state.q.slice(0, 60) : 'Filtered listings';
+        }
+        els.bulkSchedulePopover.hidden = false;
+        els.bulkScheduleToggleButton.setAttribute('aria-expanded', 'true');
+      }
+    });
+    els.bulkScheduleCancelButton?.addEventListener('click', closeBulkPopovers);
+    els.bulkSchedulePopover?.addEventListener('submit', (event) => { void saveResolveQuerySchedule(event); });
+    document.addEventListener('click', (event) => {
+      if (!event.target.closest('#bulkOptionsWrap, #bulkScheduleWrap')) closeBulkPopovers();
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') closeBulkPopovers();
+    });
     els.resultsResolveSelectedButton?.addEventListener('click', () => { void resolveBulkSelectedFromResults(); });
     els.resultsResolveFilteredButton?.addEventListener('click', () => { void resolveFilteredFromResults(); });
     els.refreshResolveGroupsButton?.addEventListener('click', () => { void loadResolveGroups(); });

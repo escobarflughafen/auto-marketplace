@@ -151,7 +151,7 @@ test('parseArgs builds homepage route URLs for major city locations', () => {
   );
   assert.equal(
     parseArgs(['--location', 'Gold Coast, Queensland']).startUrl,
-    'https://www.facebook.com/marketplace/gold-coast/',
+    'https://www.facebook.com/marketplace/goldcoast/',
   );
 });
 

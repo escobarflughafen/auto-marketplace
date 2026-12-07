@@ -3,10 +3,16 @@ const { createLocalWorkers, createLocalWorkersApi } = require('./marketplace-loc
 const { createLiveViewApi } = require('./marketplace-live-view');
 const {
   buildFacebookExploreAdapterArgs,
-  normalizeFacebookArea,
   parseRandomWalksBetweenSeeds,
   parseSeedQueries,
 } = require('./marketplace-facebook-explorer');
+const {
+  FACEBOOK_DEFAULT_AREA,
+  VERIFIED_FACEBOOK_AREAS,
+  facebookAreaFromUrl,
+  normalizeFacebookArea,
+  normalizeRadiusKm,
+} = require('./marketplace-facebook-areas');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
@@ -4231,6 +4237,17 @@ function taskMaxItems(body, fallback, maximum) {
   return value;
 }
 
+// The area and radius of a Facebook task: always an area (a plain Marketplace search shows
+// San Francisco), Vancouver unless one is given, and a radius only when one is chosen.
+// A pasted Marketplace URL gives both.
+function facebookTaskArea(body = {}) {
+  const raw = body.area ?? body.location ?? '';
+  const fromUrl = typeof raw === 'string' && /^https?:\/\//i.test(raw.trim()) ? facebookAreaFromUrl(raw) : null;
+  const area = normalizeFacebookArea(raw) || FACEBOOK_DEFAULT_AREA;
+  const radiusKm = normalizeRadiusKm(body.radiusKm ?? body.radius_km ?? null) ?? fromUrl?.radiusKm ?? null;
+  return { area, radiusKm };
+}
+
 function buildMarketplaceTask(id, body = {}) {
   const kind = body.kind || 'goofish_search';
   if (kind === 'goofish_search') {
@@ -4241,14 +4258,46 @@ function buildMarketplaceTask(id, body = {}) {
     ];
     return buildScheduledGoofishTask(id, { ...body, args });
   }
+  if (kind === 'resolve_query') {
+    const query = String(body.query || '').trim().slice(0, 1000);
+    const scope = ['unresolved', 'all', 'force'].includes(String(body.scope || 'unresolved').trim().toLowerCase())
+      ? String(body.scope || 'unresolved').trim().toLowerCase()
+      : 'unresolved';
+    const maxItems = taskMaxItems(body, 50, 200);
+    const label = String(body.label || body.groupLabel || (query ? `Resolve: ${query.slice(0, 60)}` : `Resolve filtered (${maxItems})`)).trim().slice(0, 120);
+    const dedupeInput = { query, scope, maxItems };
+    return normalizeTaskEnvelope({
+      exchangeType: 'task',
+      schemaVersion: 'remote-worker-task@1',
+      taskId: id,
+      taskSource: 'marketplace-workflow',
+      taskType: 'resolve_backlog_listing',
+      workerType: 'resolver',
+      strategy: 'resolve_query',
+      dedupeKey: `resolve_query:${crypto.createHash('sha256').update(safeJson(dedupeInput)).digest('hex')}`,
+      entityType: 'workflow_run',
+      entityId: 'resolve_query',
+      lease: { requestedSeconds: 900 },
+      payload: {
+        kind: 'resolve_query',
+        workflowLabel: label,
+        query,
+        scope,
+        maxItems,
+        workerType: 'resolver',
+        strategy: 'resolve_query',
+        requestedBy: 'web-ui',
+      },
+    });
+  }
   if (kind === 'facebook_explore') {
     const seedQueries = parseSeedQueries(body.seedQueries ?? body.query);
     if (!seedQueries.length) throw workflowArgError('Facebook explore needs at least one seed keyword.');
-    const area = normalizeFacebookArea(body.area ?? body.location ?? '');
+    const { area, radiusKm } = facebookTaskArea(body);
     const randomWalksBetweenSeeds = parseRandomWalksBetweenSeeds(body.randomWalksBetweenSeeds);
     const maxItems = taskMaxItems(body, FACEBOOK_TASK_DEFAULT_ITEMS, FACEBOOK_TASK_MAX_ITEMS);
-    const adapterArgs = buildFacebookExploreAdapterArgs({ query: seedQueries[0], area, maxItems });
-    const dedupeInput = { seedQueries, area, randomWalksBetweenSeeds, maxItems };
+    const adapterArgs = buildFacebookExploreAdapterArgs({ query: seedQueries[0], area, radiusKm, maxItems });
+    const dedupeInput = { seedQueries, area, radiusKm, randomWalksBetweenSeeds, maxItems };
     return normalizeTaskEnvelope({
       exchangeType: 'task',
       schemaVersion: 'remote-worker-task@1',
@@ -4268,6 +4317,7 @@ function buildMarketplaceTask(id, body = {}) {
         query: seedQueries[0],
         seedQueries,
         area,
+        radiusKm,
         randomWalksBetweenSeeds,
         maxItems,
         workerType: 'collector',
@@ -4282,8 +4332,11 @@ function buildMarketplaceTask(id, body = {}) {
   const query = String(body.query || '').trim().slice(0, 300);
   if (search && !query) throw workflowArgError('A Facebook search needs keywords.');
   const maxItems = taskMaxItems(body, FACEBOOK_TASK_DEFAULT_ITEMS, FACEBOOK_TASK_MAX_ITEMS);
+  const { area, radiusKm } = facebookTaskArea(body);
   const adapterArgs = [
-    ...(search ? ['--keyword-targets', JSON.stringify([{ keyword: query }])] : []),
+    ...(search ? ['--keyword-targets', JSON.stringify([{ keyword: query, area, ...(radiusKm ? { radiusKm } : {}) }])] : []),
+    '--area', area,
+    ...(radiusKm ? ['--radius-km', String(radiusKm)] : []),
     '--max-items', String(maxItems),
     '--max-runtime-seconds', '300',
   ];
@@ -4304,6 +4357,8 @@ function buildMarketplaceTask(id, body = {}) {
       workflowLabel: search ? 'Facebook search' : 'Facebook homepage',
       source: search ? 'search' : 'homepage',
       query: search ? query : '',
+      area,
+      radiusKm,
       maxItems,
       workerType: 'collector',
       strategy: kind,
@@ -4994,6 +5049,22 @@ function createServer(options) {
       projectTaskResults: (client, task, worker, observations, detail) => projectTaskResults(
         client, task, worker, observations, detail, taskPostgresProjection,
       ),
+      onResolveQuerySchedule: async ({ scheduleId, envelope }) => {
+        const payload = envelope?.payload || {};
+        const queryText = String(payload.query || '').trim();
+        const scope = String(payload.scope || 'unresolved').trim().toLowerCase();
+        const limit = Math.min(Math.max(1, Number(payload.maxItems) || 50), RESOLVE_BATCH_MAX);
+        const force = scope === 'force';
+        let ids = await getListingIdsByQueryAsync(db, {
+          query: queryText,
+          backlogOnly: scope === 'unresolved',
+          limit,
+        });
+        ids = ids.slice(0, limit);
+        if (!ids.length) return { groupId: '', groupLabel: payload.workflowLabel || '', tasks: [], skipped: [], listingCount: 0 };
+        const groupLabel = String(payload.workflowLabel || (queryText ? `Scheduled: ${queryText.slice(0, 60)}` : `Scheduled resolve (${ids.length})`)).slice(0, 120);
+        return submitResolveTasks(ids, { force, batch: groupLabel, groupLabel, scheduleId });
+      },
     }).then((store) => {
       taskWorkerWakeHooks.add(store.wake);
       return store;
@@ -5015,7 +5086,7 @@ function createServer(options) {
 
   // One listing to resolve, as a task: preferring the browser that saw it, and never two
   // active resolves of one listing.
-  async function submitListingResolveTask(listing, { batch = '', groupId = '', groupLabel = '' } = {}) {
+  async function submitListingResolveTask(listing, { batch = '', groupId = '', groupLabel = '', scheduleId = null } = {}) {
     const listingId = listing.listing_id;
     const kind = classifyListingUrl(listing.href);
     if (kind.type !== 'detail' || kind.listingId !== listingId || !['goofish', 'facebook'].includes(kind.site)) {
@@ -5042,6 +5113,7 @@ function createServer(options) {
         ...(groupId ? { groupId: String(groupId).slice(0, 80), groupLabel: labelText || String(groupId).slice(0, 80) } : {}),
       },
     }, {
+      scheduleId,
       activeKey: `listing-resolution:${listingId}`,
       preferredProfile: provenance.taskBrowserProfileId
         || previousLocalBrowserProfileId(previous?.worker_id, path.resolve('profiles')),
@@ -5050,7 +5122,7 @@ function createServer(options) {
   }
 
   // Many listings: skip ones resolved in the last day unless forced, and cap the batch.
-  async function submitResolveTasks(listingIds, { force = false, batch = '', groupId = '', groupLabel = '' } = {}) {
+  async function submitResolveTasks(listingIds, { force = false, batch = '', groupId = '', groupLabel = '', scheduleId = null } = {}) {
     const ids = normalizeListingIds(listingIds);
     if (ids.length > RESOLVE_BATCH_MAX) {
       throw Object.assign(new Error(`At most ${RESOLVE_BATCH_MAX} listings can be resolved at once (${ids.length} asked). Narrow the query or select fewer.`), { statusCode: 400 });
@@ -5068,7 +5140,7 @@ function createServer(options) {
         continue;
       }
       try {
-        tasks.push(await submitListingResolveTask(listing, { batch: resolvedLabel, groupId: resolvedGroupId, groupLabel: resolvedLabel }));
+        tasks.push(await submitListingResolveTask(listing, { batch: resolvedLabel, groupId: resolvedGroupId, groupLabel: resolvedLabel, scheduleId }));
       } catch (error) {
         skipped.push({ listingId, reason: error.message });
       }
@@ -5118,6 +5190,8 @@ function createServer(options) {
           const task = buildMarketplaceTask(crypto.randomUUID(), {
             kind: entry.strategy,
             query: entry.query,
+            ...(entry.area ? { area: entry.area } : {}),
+            ...(entry.radiusKm ? { radiusKm: entry.radiusKm } : {}),
             ...(Number.isInteger(body.maxItems) ? { maxItems: body.maxItems } : {}),
           });
           task.payload.batch = batch.slice(0, 80);
@@ -5386,6 +5460,12 @@ function createServer(options) {
         return;
       }
       writeJson(response, 200, { deleted });
+      return;
+    }
+
+    // the Facebook areas checked against Facebook, for the Tasks form's area box
+    if (requestUrl.pathname === '/api/facebook-areas' && request.method === 'GET') {
+      writeJson(response, 200, { defaultArea: FACEBOOK_DEFAULT_AREA, areas: VERIFIED_FACEBOOK_AREAS });
       return;
     }
 

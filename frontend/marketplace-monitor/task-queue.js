@@ -18,8 +18,8 @@ const KINDS = {
   facebook_search: { label: 'Facebook search', needsQuery: true, defaultItems: 60, maxItems: 300 },
   facebook_explore: { label: 'Facebook explore', needsQuery: true, defaultItems: 60, maxItems: 300, isExplore: true },
 };
-const SITE_LABELS = { facebook: 'Facebook', goofish: 'Goofish' };
-const KIND_LABELS = { search: 'Search', homepage: 'Homepage', explore: 'Explore', detail: 'Resolve' };
+const SITE_LABELS = { facebook: 'Facebook', goofish: 'Goofish', resolve: 'All sites' };
+const KIND_LABELS = { search: 'Search', homepage: 'Homepage', explore: 'Explore', detail: 'Resolve', query: 'Resolve query' };
 const INTERVAL_UNITS = [604800, 86400, 3600, 60, 1];
 const STRATEGY_LABELS = {
   ...Object.fromEntries(Object.entries(KINDS).map(([kind, { label }]) => [kind, label])),
@@ -156,8 +156,11 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const queryField = query.closest('label');
   const queryLabelEl = form.querySelector('[data-task-query-label]');
   const area = form.elements.namedItem('area');
+  const radiusKm = form.elements.namedItem('radiusKm');
+  const areaOptions = form.querySelector('#facebookAreaOptions');
   const randomWalksBetweenSeeds = form.elements.namedItem('randomWalksBetweenSeeds');
   const exploreFields = [...form.querySelectorAll('[data-task-explore-field]')];
+  const facebookFields = [...form.querySelectorAll('[data-task-facebook-field]')];
   const maxItems = form.elements.namedItem('maxItems');
   const frequency = form.elements.namedItem('frequency');
   const intervalValue = form.elements.namedItem('intervalValue');
@@ -219,6 +222,22 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
 
   for (const [value, label] of FREQUENCIES) frequency.append(new Option(label, value));
 
+  // Facebook areas checked against Facebook: offered in the Area box, and used to name a
+  // task's area ("la" -> "Los Angeles").
+  const areaLabels = new Map();
+  fetchJson('/api/facebook-areas').then((payload) => {
+    for (const entry of payload.areas || []) {
+      areaLabels.set(entry.area, entry.label);
+      areaOptions?.append(new Option(entry.label, entry.label));
+    }
+  }).catch(() => {});
+
+  function areaTag(payload = {}) {
+    if (!payload.area) return '';
+    const name = (areaLabels.get(payload.area) || payload.area).split(',')[0];
+    return payload.radiusKm ? `${name} ${payload.radiusKm} km` : name;
+  }
+
   function readinessLabel(marketplace, label) {
     const siteWorkers = workers.filter((worker) => (worker.marketplace || 'goofish') === marketplace);
     const ready = siteWorkers.filter((worker) => worker.readiness === 'ready').length;
@@ -251,8 +270,11 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     query.required = spec.needsQuery;
     if (queryLabelEl) queryLabelEl.textContent = isExplore ? 'Seed keywords' : 'Search keywords';
     query.placeholder = isExplore ? 'e.g. Pentax 67, Nikon FM2, Leica M6' : 'e.g. Pentax 67';
+    const isFacebook = site.value === 'facebook';
     for (const field of exploreFields) field.hidden = !isExplore;
-    if (area) area.disabled = !canWrite || !isExplore;
+    for (const field of facebookFields) field.hidden = !isFacebook;
+    if (area) area.disabled = !canWrite || !isFacebook;
+    if (radiusKm) radiusKm.disabled = !canWrite || !isFacebook;
     if (randomWalksBetweenSeeds) randomWalksBetweenSeeds.disabled = !canWrite || !isExplore;
     maxItems.placeholder = `${spec.defaultItems} (default)`;
     maxItems.max = String(spec.maxItems);
@@ -276,7 +298,6 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
         ? payload.seedQueries.join(', ')
         : queryLabel(schedule.task);
       query.value = seeds;
-      if (area) area.value = payload.area || '';
       if (randomWalksBetweenSeeds) {
         randomWalksBetweenSeeds.value = Number.isInteger(payload.randomWalksBetweenSeeds)
           ? String(payload.randomWalksBetweenSeeds)
@@ -284,9 +305,11 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       }
     } else {
       query.value = KINDS[strategy].needsQuery ? queryLabel(schedule.task) : '';
-      if (area) area.value = '';
       if (randomWalksBetweenSeeds) randomWalksBetweenSeeds.value = '';
     }
+    const facebook = strategy.startsWith('facebook_');
+    if (area) area.value = facebook && payload.area ? (areaLabels.get(payload.area) || payload.area) : '';
+    if (radiusKm) radiusKm.value = facebook && Number.isInteger(payload.radiusKm) ? String(payload.radiusKm) : '';
     const items = maxItemsOf(schedule.task);
     maxItems.value = items && items !== KINDS[strategy].defaultItems ? String(items) : '';
     const seconds = schedule.intervalMs / 1000;
@@ -312,8 +335,11 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   function formBody() {
     const body = { kind: `${site.value}_${kind.value}`, marketplace: site.value, operation: kind.value };
     if (KINDS[body.kind].needsQuery) body.query = query.value.trim();
-    if (KINDS[body.kind].isExplore) {
+    if (site.value === 'facebook') {
       if (area?.value.trim()) body.area = area.value.trim();
+      if (radiusKm?.value) body.radiusKm = Number(radiusKm.value);
+    }
+    if (KINDS[body.kind].isExplore) {
       if (randomWalksBetweenSeeds && randomWalksBetweenSeeds.value !== '') {
         body.randomWalksBetweenSeeds = Number(randomWalksBetweenSeeds.value);
       }
@@ -523,9 +549,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     let label = run.label || queryLabel(run.task);
     if (strategyOf(run.task) === 'facebook_explore') {
       const sourceTag = String(payload.querySource || '').startsWith('round_random_walk') ? 'walk' : (payload.querySource ? 'seed' : '');
-      const prefix = payload.area ? `${payload.area} · ` : '';
-      label = `${prefix}${label}${sourceTag ? ` (${sourceTag})` : ''}`;
+      label = `${label}${sourceTag ? ` (${sourceTag})` : ''}`;
     }
+    if (taskSite(run.task) === 'facebook' && payload.area) label = `${areaTag(payload)} · ${label}`;
     return {
       id: run.task.taskId,
       ref: run.ref || '',
@@ -563,15 +589,21 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     }
     const payload = schedule.task?.payload || {};
     let searchText = KINDS[strategyOf(schedule.task)]?.needsQuery === false ? '—' : name;
+    if (strategyOf(schedule.task) === 'resolve_query') {
+      const scope = payload.scope || 'unresolved';
+      const cap = Number.isInteger(payload.maxItems) ? payload.maxItems : 50;
+      const q = payload.query || payload.workflowLabel || 'Filtered listings';
+      searchText = shorten(`${q} · ${scope} · cap ${cap}`, 100);
+    }
     if (strategyOf(schedule.task) === 'facebook_explore') {
       const seeds = Array.isArray(payload.seedQueries) && payload.seedQueries.length ? payload.seedQueries.join(', ') : name;
       const walks = Number.isInteger(payload.randomWalksBetweenSeeds) ? payload.randomWalksBetweenSeeds : 1;
       const parts = [];
-      if (payload.area) parts.push(payload.area);
       parts.push(seeds);
       if (walks > 0) parts.push(`+${walks} ${walks === 1 ? 'walk' : 'walks'}`);
       searchText = shorten(parts.join(' · '), 100);
     }
+    if (taskSite(schedule.task) === 'facebook' && payload.area) searchText = shorten(`${areaTag(payload)} · ${searchText}`, 110);
     return {
       id: schedule.id,
       ref: schedule.ref || '',

@@ -1,6 +1,7 @@
 'use strict';
 
-const { cleanText, getKnownMarketplaceAreaFromLocation } = require('./marketplace-utils');
+const { cleanText } = require('./marketplace-utils');
+const { FACEBOOK_DEFAULT_AREA, normalizeFacebookArea } = require('./marketplace-facebook-areas');
 
 const DEFAULT_RANDOM_WALKS_BETWEEN_SEEDS = 1;
 const MAX_RANDOM_WALKS_BETWEEN_SEEDS = 20;
@@ -29,21 +30,6 @@ function parseSeedQueries(raw) {
     if (seeds.length >= MAX_SEED_QUERIES) break;
   }
   return seeds;
-}
-
-function normalizeFacebookArea(raw) {
-  const text = cleanText(String(raw ?? '')).slice(0, 100);
-  if (!text) return '';
-  const known = getKnownMarketplaceAreaFromLocation(text);
-  if (known) return known;
-  const slug = text.toLowerCase().replace(/\s+/g, '');
-  if (!/^[a-z0-9-]+$/.test(slug)) {
-    throw Object.assign(
-      new Error('Area must be a known city name or Marketplace area slug (letters, numbers, hyphens).'),
-      { statusCode: 400, code: 'invalid_workflow_args' },
-    );
-  }
-  return slug;
 }
 
 function parseRandomWalksBetweenSeeds(raw, fallback = DEFAULT_RANDOM_WALKS_BETWEEN_SEEDS) {
@@ -107,12 +93,10 @@ function extractRandomWalkCandidates(observations = [], { limit = MAX_RANDOM_WAL
   return candidates;
 }
 
-function buildFacebookExploreAdapterArgs({ query, area = '', maxItems = 60 }) {
-  const target = { keyword: query };
-  if (area) {
-    target.area = area;
-    target.location = area;
-  }
+function buildFacebookExploreAdapterArgs({ query, area = '', radiusKm = null, maxItems = 60 }) {
+  // every search names its area: a plain Marketplace search shows San Francisco
+  const target = { keyword: query, area: area || FACEBOOK_DEFAULT_AREA };
+  if (radiusKm) target.radiusKm = radiusKm;
   return [
     '--keyword-targets', JSON.stringify([target]),
     '--max-items', String(maxItems),
