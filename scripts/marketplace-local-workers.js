@@ -36,12 +36,18 @@ function createLocalWorkers({
   const stateFile = (id) => path.join(dir, `${id}.json`);
   const stopTimers = new Map();
 
-  function alive(pid) {
+  function alive(pid, id = '') {
     try { process.kill(pid, 0); } catch (error) { return error.code === 'EPERM'; }
-    // a reused pid is not our worker: check its command line where the OS shows it
+    // A reused pid (especially after a container restart) may belong to a different worker:
+    // verify both the runtime script and the exact --worker-id argument where /proc exists.
     try {
-      const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
-      return cmdline.includes('remote-worker-runtime.js');
+      const args = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+      if (!args.some((arg) => arg.includes('remote-worker-runtime.js'))) return false;
+      if (id) {
+        const flagIndex = args.indexOf('--worker-id');
+        if (flagIndex < 0 || args[flagIndex + 1] !== id) return false;
+      }
+      return true;
     } catch {
       return true;
     }
@@ -85,7 +91,7 @@ function createLocalWorkers({
     for (const id of names.filter((name) => SAFE_NAME.test(name))) {
       const state = readState(id);
       if (!state) continue;
-      const running = Number.isInteger(state.pid) && alive(state.pid);
+      const running = Number.isInteger(state.pid) && alive(state.pid, id);
       workers.push({
         id,
         pid: state.pid,
@@ -199,7 +205,7 @@ function createLocalWorkers({
     if (!SAFE_NAME.test(id)) throw httpError(400, 'Unknown worker.');
     const state = readState(id);
     if (!state) throw httpError(404, 'No local worker with that name.');
-    if (!Number.isInteger(state.pid) || !alive(state.pid)) {
+    if (!Number.isInteger(state.pid) || !alive(state.pid, id)) {
       fs.writeFileSync(stateFile(id), JSON.stringify({ ...state, stoppedAt: state.stoppedAt || new Date().toISOString() }, null, 2));
       return { id, running: false, stopping: false };
     }
@@ -207,7 +213,7 @@ function createLocalWorkers({
       signal(state.pid, 'SIGTERM');
       const timer = setTimeout(() => {
         stopTimers.delete(id);
-        if (alive(state.pid)) {
+        if (alive(state.pid, id)) {
           signal(state.pid, 'SIGKILL');
           log(`local_worker_killed id=${id} pid=${state.pid}`);
         }
@@ -226,7 +232,7 @@ function createLocalWorkers({
     if (!SAFE_NAME.test(id)) throw httpError(400, 'Unknown worker.');
     const state = readState(id);
     if (!state) return false;
-    if (Number.isInteger(state.pid) && alive(state.pid)) throw httpError(409, 'End the worker before removing it.');
+    if (Number.isInteger(state.pid) && alive(state.pid, id)) throw httpError(409, 'End the worker before removing it.');
     fs.rmSync(stateFile(id), { force: true });
     return true;
   }
