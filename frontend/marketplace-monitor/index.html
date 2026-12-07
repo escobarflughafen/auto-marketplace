@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=add-urls-20261206">
+  <link rel="stylesheet" href="/app/styles.css?v=tasks-subtabs-20261206">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -388,8 +388,14 @@
       </section>
 
       <section class="panel" id="opsPanel">
+      <nav class="subtabs tasks-subtabs" role="tablist" aria-label="Tasks views">
+        <button type="button" class="subtab active" role="tab" aria-selected="true" data-timeline-tab="overview">Tasks</button>
+        <button type="button" class="subtab" role="tab" aria-selected="false" data-timeline-tab="timetable">Timetable</button>
+      </nav>
       <div class="ops-grid">
         <section class="card task-queue-card" id="taskQueue" aria-label="Marketplace tasks">
+          <p class="process-meta" data-task-status role="status"></p>
+          <div data-timeline-panel="overview">
           <h2 data-task-form-title>New task</h2>
           <form class="task-queue-form">
             <label class="settings-field">Kind
@@ -429,9 +435,11 @@
           </form>
           <p class="process-meta" data-task-readiness>Checking worker availability…</p>
           <p class="process-meta" data-facebook-readiness>Checking Facebook worker availability…</p>
-          <p class="process-meta" data-task-status role="status"></p>
 
-          <h3>Worker timeline</h3>
+          <div class="timeline-section-head">
+            <h3>Worker timeline</h3>
+            <button type="button" class="secondary" data-open-timetable>Open full timetable →</button>
+          </div>
           <p class="process-meta">The last and next 6 hours. Each worker’s bars are its runs (click one for its details). Each schedule’s yellow marks are the runs it will start (click to edit the schedule).</p>
           <div class="task-timeline" data-task-timeline></div>
           <h3>Schedules</h3>
@@ -464,6 +472,80 @@
             <span class="process-meta task-run-count" data-task-run-count role="status"></span>
           </form>
           <div class="utility-table" data-task-runs aria-label="Tasks"></div>
+          </div>
+
+          <div class="timetable-panel" data-timeline-panel="timetable" hidden>
+            <div class="timetable-toolbar" data-timetable-toolbar>
+              <div class="timetable-toolbar-group" role="group" aria-label="Range presets">
+                <span class="timetable-toolbar-label">Range</span>
+                <button type="button" class="secondary timetable-preset" data-tt-preset="2h">2h</button>
+                <button type="button" class="secondary timetable-preset" data-tt-preset="6h">6h</button>
+                <button type="button" class="secondary timetable-preset is-active" data-tt-preset="12h">12h</button>
+                <button type="button" class="secondary timetable-preset" data-tt-preset="24h">24h</button>
+                <button type="button" class="secondary timetable-preset" data-tt-preset="72h">3d</button>
+                <button type="button" class="secondary timetable-preset" data-tt-preset="168h">7d</button>
+              </div>
+              <div class="timetable-toolbar-group" role="group" aria-label="Shift window">
+                <button type="button" class="secondary" data-tt-shift="prev">‹ Earlier</button>
+                <button type="button" class="secondary" data-tt-shift="now">Now</button>
+                <button type="button" class="secondary" data-tt-shift="next">Later ›</button>
+              </div>
+              <form class="timetable-range-form" data-tt-range-form>
+                <label class="timetable-field">From <input type="datetime-local" name="from"></label>
+                <label class="timetable-field">To <input type="datetime-local" name="to"></label>
+                <button type="submit" class="secondary">Apply</button>
+              </form>
+              <div class="timetable-toolbar-group timetable-filters">
+                <label class="timetable-field">Site
+                  <select data-tt-site>
+                    <option value="">All sites</option>
+                    <option value="goofish">Goofish</option>
+                    <option value="facebook">Facebook</option>
+                  </select>
+                </label>
+                <label class="timetable-field">Outcome
+                  <select data-tt-outcome>
+                    <option value="">All</option>
+                    <option value="succeeded">Succeeded</option>
+                    <option value="failed">Failed</option>
+                    <option value="running">Running</option>
+                  </select>
+                </label>
+                <label class="timetable-check"><input type="checkbox" data-tt-show-runs checked> Runs</label>
+                <label class="timetable-check"><input type="checkbox" data-tt-show-schedules checked> Planned</label>
+                <label class="timetable-check"><input type="checkbox" data-tt-show-paused> Paused</label>
+              </div>
+            </div>
+            <div class="timetable-legend" data-tt-legend>
+              <span><i class="tt-swatch tt-swatch-running"></i>Running</span>
+              <span><i class="tt-swatch tt-swatch-succeeded"></i>Succeeded</span>
+              <span><i class="tt-swatch tt-swatch-failed"></i>Failed</span>
+              <span><i class="tt-swatch tt-swatch-planned"></i>Planned</span>
+              <span><i class="tt-swatch tt-swatch-paused"></i>Paused</span>
+              <span><i class="tt-swatch tt-swatch-now"></i>Now</span>
+              <span class="timetable-hint" data-tt-hover-info>Click a run for details, a planned slot to quick-edit, or an empty schedule track to reschedule.</span>
+            </div>
+            <div class="task-timeline task-timeline-detailed" data-task-timetable></div>
+            <div class="timetable-quick-edit" data-tt-editor hidden></div>
+            <details class="timetable-agenda-wrap" open>
+              <summary class="timetable-agenda-summary" data-tt-agenda-summary>Timetable entries in range</summary>
+              <div class="timetable-agenda-table-wrap">
+                <table class="timetable-agenda-table">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Site</th>
+                      <th>Lane</th>
+                      <th>Task / Schedule</th>
+                      <th>Status / Interval</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody data-tt-agenda-body></tbody>
+                </table>
+              </div>
+            </details>
+          </div>
         </section>
         <details class="task-legacy" id="legacyTaskSetup">
         <summary>Other task options and legacy runs</summary>
@@ -767,6 +849,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=backlog-table-20261206"></script>
+  <script type="module" src="/app/app.js?v=tasks-subtabs-20261206"></script>
 </body>
 </html>

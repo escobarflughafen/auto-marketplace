@@ -169,6 +169,23 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const scheduleElement = root.querySelector('[data-task-schedules]');
   const taskElement = root.querySelector('[data-task-runs]');
   const timelineElement = root.querySelector('[data-task-timeline]');
+  const timetableElement = root.querySelector('[data-task-timetable]');
+  const panelScope = root.closest('.panel') || root;
+  const timelineTabButtons = [...panelScope.querySelectorAll('[data-timeline-tab]')];
+  const openTimetableButton = root.querySelector('[data-open-timetable]');
+  const timelinePanels = [...root.querySelectorAll('[data-timeline-panel]')];
+  const ttPresetButtons = [...root.querySelectorAll('[data-tt-preset]')];
+  const ttShiftButtons = [...root.querySelectorAll('[data-tt-shift]')];
+  const ttRangeForm = root.querySelector('[data-tt-range-form]');
+  const ttSiteSelect = root.querySelector('[data-tt-site]');
+  const ttOutcomeSelect = root.querySelector('[data-tt-outcome]');
+  const ttShowRuns = root.querySelector('[data-tt-show-runs]');
+  const ttShowSchedules = root.querySelector('[data-tt-show-schedules]');
+  const ttShowPaused = root.querySelector('[data-tt-show-paused]');
+  const ttHoverInfo = root.querySelector('[data-tt-hover-info]');
+  const ttEditor = root.querySelector('[data-tt-editor]');
+  const ttAgendaSummary = root.querySelector('[data-tt-agenda-summary]');
+  const ttAgendaBody = root.querySelector('[data-tt-agenda-body]');
   let inFlight;
   let previous;
   let request;
@@ -178,6 +195,21 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   let lastPayload = null;
   let editing = null;   // the schedule the form is editing
   let timer;
+  let activeTimelineTab = 'overview';
+  const timetableState = {
+    preset: '12h',
+    spanMs: 12 * HOUR,
+    centerOffsetMs: 0,
+    customFrom: null,
+    customTo: null,
+    site: '',
+    outcome: '',
+    showRuns: true,
+    showSchedules: true,
+    showPaused: false,
+    quickEditScheduleId: '',
+    quickEditRunAtMs: null,
+  };
 
   for (const [value, label] of FREQUENCIES) frequency.append(new Option(label, value));
 
@@ -531,110 +563,573 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     renderTimeline(payload);
   }
 
-  // ---------------- timeline: one lane per worker with its runs, and per marketplace the
-  // runs the schedules will start next. Click a run to open it, a planned run to edit it.
-  let lastTimelineSig = '';
-  function renderTimeline(payload) {
-    if (!timelineElement) return;
-    const attempts = payload.timeline?.attempts || [];
+  // ---------------- unified timetable renderer (compact Overview + Detailed Timetable sub-tab)
+  const TT_PRESETS = {
+    '2h': 2 * HOUR,
+    '6h': 6 * HOUR,
+    '12h': 12 * HOUR,
+    '24h': 24 * HOUR,
+    '72h': 72 * HOUR,
+    '168h': 168 * HOUR,
+  };
+
+  function toDatetimeLocalValue(ms) {
+    const d = new Date(ms);
+    if (!Number.isFinite(d.valueOf())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function timetableWindow(now = Date.now()) {
+    if (Number.isFinite(timetableState.customFrom) && Number.isFinite(timetableState.customTo) && timetableState.customTo > timetableState.customFrom) {
+      return { from: timetableState.customFrom, to: timetableState.customTo };
+    }
+    const center = now + timetableState.centerOffsetMs;
+    const half = timetableState.spanMs / 2;
+    return { from: center - half, to: center + half };
+  }
+
+  function syncTimetableControls() {
+    for (const btn of timelineTabButtons) {
+      const active = btn.dataset.timelineTab === activeTimelineTab;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    }
+    for (const panel of timelinePanels) {
+      panel.hidden = panel.dataset.timelinePanel !== activeTimelineTab;
+    }
+    for (const btn of ttPresetButtons) {
+      btn.classList.toggle('is-active', !timetableState.customFrom && btn.dataset.ttPreset === timetableState.preset);
+    }
+    if (ttRangeForm) {
+      const { from, to } = timetableWindow();
+      const fromInput = ttRangeForm.elements.namedItem('from');
+      const toInput = ttRangeForm.elements.namedItem('to');
+      if (fromInput && document.activeElement !== fromInput) fromInput.value = toDatetimeLocalValue(from);
+      if (toInput && document.activeElement !== toInput) toInput.value = toDatetimeLocalValue(to);
+    }
+  }
+
+  function timetableTickStepMs(spanMs) {
+    if (spanMs <= 2 * HOUR) return 15 * 60_000;
+    if (spanMs <= 6 * HOUR) return 30 * 60_000;
+    if (spanMs <= 14 * HOUR) return HOUR;
+    if (spanMs <= 36 * HOUR) return 3 * HOUR;
+    if (spanMs <= 96 * HOUR) return 6 * HOUR;
+    return 12 * HOUR;
+  }
+
+  function switchTimelineTab(tab) {
+    activeTimelineTab = tab === 'timetable' ? 'timetable' : 'overview';
+    syncTimetableControls();
+    if (activeTimelineTab === 'timetable') {
+      lastTimetableSigs.detailed = '';
+      void refresh();
+    } else {
+      scheduleTable.redraw();
+      taskRunTable.redraw();
+      lastTimetableSigs.overview = '';
+      if (lastPayload) renderTimeline(lastPayload);
+    }
+  }
+
+  function openQuickScheduleEditor(schedule, suggestedRunAtMs = null) {
+    if (!ttEditor || !schedule) return;
+    timetableState.quickEditScheduleId = schedule.id;
+    timetableState.quickEditRunAtMs = suggestedRunAtMs;
+    ttEditor.hidden = false;
+    const seconds = Math.max(60, Math.round((schedule.intervalMs || 3_600_000) / 1000));
+    const unit = INTERVAL_UNITS.find((u) => seconds % u === 0) || 60;
+    const count = Math.max(1, Math.round(seconds / unit));
+    const runAtMs = Number.isFinite(suggestedRunAtMs) ? suggestedRunAtMs : Date.parse(schedule.nextRunAt);
+
+    const head = el('div', 'timetable-quick-edit-head');
+    const title = el('strong', '', `Edit schedule ${schedule.ref || schedule.id} · ${schedule.label || queryLabel(schedule.task)}`);
+    const closeBtn = el('button', 'secondary', 'Close');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => {
+      timetableState.quickEditScheduleId = '';
+      timetableState.quickEditRunAtMs = null;
+      ttEditor.hidden = true;
+      ttEditor.replaceChildren();
+    });
+    head.append(title, closeBtn);
+
+    const editForm = el('form', 'timetable-quick-edit-form');
+    const intervalLabelNode = el('label', 'settings-field', 'Every');
+    const intervalInput = document.createElement('input');
+    intervalInput.type = 'number';
+    intervalInput.min = '1';
+    intervalInput.step = '1';
+    intervalInput.value = String(count);
+    intervalInput.disabled = !canWrite;
+    intervalLabelNode.append(intervalInput);
+
+    const unitLabelNode = el('label', 'settings-field', 'Unit');
+    const unitSelect = document.createElement('select');
+    for (const [val, text] of [['60', 'minutes'], ['3600', 'hours'], ['86400', 'days']]) {
+      unitSelect.append(new Option(text, val, false, Number(val) === unit));
+    }
+    unitSelect.disabled = !canWrite;
+    unitLabelNode.append(unitSelect);
+
+    const nextRunLabel = el('label', 'settings-field', 'Next run');
+    const nextRunInput = document.createElement('input');
+    nextRunInput.type = 'datetime-local';
+    nextRunInput.value = toDatetimeLocalValue(runAtMs);
+    nextRunInput.disabled = !canWrite;
+    nextRunLabel.append(nextRunInput);
+
+    const enabledLabel = el('label', 'timetable-check');
+    const enabledCheck = document.createElement('input');
+    enabledCheck.type = 'checkbox';
+    enabledCheck.checked = Boolean(schedule.enabled);
+    enabledCheck.disabled = !canWrite;
+    enabledLabel.append(enabledCheck, ' Enabled');
+
+    const actions = el('div', 'timetable-quick-edit-actions');
+    const saveBtn = el('button', '', 'Save schedule');
+    saveBtn.type = 'submit';
+    saveBtn.disabled = !canWrite;
+
+    const runNowBtn = el('button', 'secondary', 'Run now');
+    runNowBtn.type = 'button';
+    runNowBtn.disabled = !canWrite;
+    runNowBtn.addEventListener('click', async () => {
+      runNowBtn.disabled = true;
+      try {
+        await fetchJson(`/api/task-schedules/${encodeURIComponent(schedule.id)}/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        status.textContent = `Queued ${schedule.ref || schedule.id} to run now.`;
+        await refresh();
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        runNowBtn.disabled = !canWrite;
+      }
+    });
+
+    const fullEditBtn = el('button', 'secondary', 'Full edit…');
+    fullEditBtn.type = 'button';
+    fullEditBtn.disabled = !canWrite;
+    fullEditBtn.addEventListener('click', () => {
+      switchTimelineTab('overview');
+      startEdit(schedule);
+    });
+
+    const deleteBtn = el('button', 'secondary danger', 'Delete');
+    deleteBtn.type = 'button';
+    deleteBtn.disabled = !canWrite;
+    deleteBtn.addEventListener('click', async () => {
+      if (!window.confirm(`Delete schedule ${schedule.ref || schedule.id}? Past runs stay in history.`)) return;
+      deleteBtn.disabled = true;
+      try {
+        await fetchJson(`/api/task-schedules/${encodeURIComponent(schedule.id)}`, { method: 'DELETE' });
+        timetableState.quickEditScheduleId = '';
+        ttEditor.hidden = true;
+        ttEditor.replaceChildren();
+        status.textContent = 'Schedule deleted.';
+        await refresh();
+      } catch (error) {
+        status.textContent = error.message;
+        deleteBtn.disabled = !canWrite;
+      }
+    });
+
+    actions.append(saveBtn, runNowBtn, fullEditBtn, deleteBtn);
+    editForm.append(intervalLabelNode, unitLabelNode, nextRunLabel, enabledLabel, actions);
+
+    editForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!canWrite) return;
+      const intervalSeconds = Math.round(Number(intervalInput.value) * Number(unitSelect.value));
+      if (!Number.isSafeInteger(intervalSeconds) || intervalSeconds < 1) {
+        status.textContent = 'Enter a positive repeat interval.';
+        return;
+      }
+      const strategy = strategyOf(schedule.task) in KINDS ? strategyOf(schedule.task) : 'goofish_search';
+      const [marketplace, operation] = strategy.split('_');
+      const patch = {
+        kind: strategy,
+        marketplace,
+        operation,
+        ...(KINDS[strategy].needsQuery ? { query: queryLabel(schedule.task) } : {}),
+        ...(maxItemsOf(schedule.task) ? { maxItems: maxItemsOf(schedule.task) } : {}),
+        intervalSeconds,
+        enabled: enabledCheck.checked,
+        ...(nextRunInput.value ? { runAt: new Date(nextRunInput.value).toISOString() } : {}),
+      };
+      saveBtn.disabled = true;
+      try {
+        await fetchJson(`/api/task-schedules/${encodeURIComponent(schedule.id)}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(patch),
+        });
+        status.textContent = `Schedule ${schedule.ref || schedule.id} updated.`;
+        timetableState.quickEditScheduleId = '';
+        timetableState.quickEditRunAtMs = null;
+        ttEditor.hidden = true;
+        ttEditor.replaceChildren();
+        await refresh();
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        saveBtn.disabled = !canWrite;
+      }
+    });
+
+    ttEditor.replaceChildren(head, editForm);
+    ttEditor.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  const lastTimetableSigs = { overview: '', detailed: '' };
+  function renderTimetableChart(payload, { mode = 'overview' } = {}) {
+    const detailed = mode === 'detailed';
+    const container = detailed ? timetableElement : timelineElement;
+    if (!container || !payload) return;
+    if (detailed) syncTimetableControls();
+
     const now = Date.now();
-    const minuteBucket = Math.floor(now / 60_000);
-    const width = Math.max(480, timelineElement.clientWidth || 900);
-    const timelineSig = JSON.stringify([
-      minuteBucket,
+    const { from, to } = detailed ? timetableWindow(now) : { from: now - 6 * HOUR, to: now + 6 * HOUR };
+    const spanMs = Math.max(60_000, to - from);
+    const width = Math.max(detailed ? 640 : 480, container.clientWidth || (detailed ? 960 : 900));
+    const attempts = payload.timeline?.attempts || [];
+    const schedules = payload.schedules || [];
+    const sig = JSON.stringify([
+      Math.floor(now / (detailed ? 30_000 : 60_000)),
+      Math.floor(from / 60_000),
+      Math.floor(to / 60_000),
       width,
+      detailed ? [timetableState.site, timetableState.outcome, timetableState.showRuns, timetableState.showSchedules, timetableState.showPaused] : null,
       workers.map((w) => [w.sessionId, w.workerId, w.marketplace, w.readiness]),
-      (payload.schedules || []).map((s) => [s.id, s.enabled, s.nextRunAt, s.intervalMs, s.label]),
+      schedules.map((s) => [s.id, s.enabled, s.nextRunAt, s.intervalMs, s.label]),
       attempts.map((a) => [a.taskId, a.attempt, a.startedAt, a.endedAt, a.outcome, a.workerId]),
     ]);
-    if (timelineSig === lastTimelineSig) return;
-    lastTimelineSig = timelineSig;
-    const prevScrollLeft = timelineElement.scrollLeft || 0;
-    const from = now - 6 * HOUR;
-    const to = now + 6 * HOUR;
-    const labelWidth = 190;
-    const laneHeight = 26;
-    const x = (ms) => labelWidth + ((Math.min(Math.max(ms, from), to) - from) / (to - from)) * (width - labelWidth - 8);
+    if (sig === lastTimetableSigs[mode]) return;
+    lastTimetableSigs[mode] = sig;
+    const prevScrollLeft = container.scrollLeft || 0;
 
-    // lanes: each worker seen now or in the window (one lane per worker, across its
-    // sessions), grouped by marketplace, then one lane per running schedule
-    const workerOf = (sessionId, fallback) => workers.find((worker) => worker.sessionId === sessionId)?.workerId || fallback || sessionId;
+    const labelWidth = detailed ? 220 : 190;
+    const laneHeight = detailed ? 32 : 26;
+    const bottomPad = detailed ? 30 : 24;
+    const axisY = bottomPad - 8;
+    const plotWidth = Math.max(240, width - labelWidth - (detailed ? 12 : 8));
+    const x = (ms) => labelWidth + ((Math.min(Math.max(ms, from), to) - from) / spanMs) * plotWidth;
+    const msAtX = (px) => from + (Math.min(Math.max(px - labelWidth, 0), plotWidth) / plotWidth) * spanMs;
+
+    const workerOf = (sessionId, fallback) => workers.find((w) => w.sessionId === sessionId)?.workerId || fallback || sessionId;
+    const sites = detailed && timetableState.site ? [timetableState.site] : ['goofish', 'facebook'];
+    const showRuns = detailed ? timetableState.showRuns : true;
+    const showSchedules = detailed ? timetableState.showSchedules : true;
+    const showPaused = detailed ? timetableState.showPaused : false;
+    const outcomeFilter = detailed ? timetableState.outcome : '';
+
+    const filteredAttempts = attempts.filter((a) => {
+      const aSite = a.marketplace || (String(a.strategy).startsWith('facebook') ? 'facebook' : 'goofish');
+      if (!sites.includes(aSite)) return false;
+      const outcome = a.endedAt ? a.outcome : 'running';
+      if (outcomeFilter && outcome !== outcomeFilter) return false;
+      const start = Date.parse(a.startedAt);
+      const end = a.endedAt ? Date.parse(a.endedAt) : now;
+      return end >= from && start <= to;
+    });
+
     const lanes = [];
-    for (const marketplace of ['goofish', 'facebook']) {
-      const site = marketplace === 'goofish' ? 'Goofish' : 'Facebook';
-      const workerIds = new Set();
-      for (const worker of workers) {
-        if ((worker.marketplace || 'goofish') === marketplace) workerIds.add(worker.workerId);
+    for (const marketplace of sites) {
+      const siteName = marketplace === 'goofish' ? 'Goofish' : 'Facebook';
+      if (showRuns) {
+        const workerIds = new Set();
+        for (const w of workers) {
+          if ((w.marketplace || 'goofish') === marketplace) workerIds.add(w.workerId);
+        }
+        for (const a of filteredAttempts) {
+          const aSite = a.marketplace || (String(a.strategy).startsWith('facebook') ? 'facebook' : 'goofish');
+          if (aSite === marketplace) workerIds.add(workerOf(a.sessionId, a.workerId));
+        }
+        for (const workerId of workerIds) lanes.push({ kind: 'worker', marketplace, title: `${siteName} · ${workerId}`, workerId });
       }
-      for (const attempt of attempts) {
-        const attemptSite = attempt.marketplace || (String(attempt.strategy).startsWith('facebook') ? 'facebook' : 'goofish');
-        if (attemptSite === marketplace) workerIds.add(workerOf(attempt.sessionId, attempt.workerId));
-      }
-      for (const workerId of workerIds) lanes.push({ title: `${site} · ${workerId}`, workerId });
-      for (const schedule of payload.schedules || []) {
-        if (!schedule.enabled || marketplaceOf(schedule.task).toLowerCase() !== marketplace) continue;
-        const name = schedule.label || queryLabel(schedule.task);
-        lanes.push({ title: `${site} · ${name} (${intervalLabel(schedule.intervalMs).toLowerCase()})`, schedule });
+      if (showSchedules) {
+        for (const schedule of schedules) {
+          if (marketplaceOf(schedule.task).toLowerCase() !== marketplace) continue;
+          if (!schedule.enabled && !showPaused) continue;
+          const name = schedule.label || queryLabel(schedule.task);
+          const pausedSuffix = schedule.enabled ? '' : ' [paused]';
+          lanes.push({
+            kind: 'schedule',
+            marketplace,
+            title: `${siteName} · ${name} (${intervalLabel(schedule.intervalMs).toLowerCase()})${pausedSuffix}`,
+            schedule,
+          });
+        }
       }
     }
-    const height = Math.max(1, lanes.length) * laneHeight + 24;
-    const chart = svg('svg', { width, height, viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': 'Worker timeline' });
-    // hour grid and labels
-    for (let hour = Math.ceil(from / HOUR) * HOUR; hour <= to; hour += HOUR) {
-      chart.append(svg('line', { x1: x(hour), x2: x(hour), y1: 0, y2: height - 18, class: 'timeline-grid' }));
-      chart.append(svg('text', { x: x(hour), y: height - 4, class: 'timeline-tick', 'text-anchor': 'middle' },
-        new Date(hour).toLocaleTimeString(undefined, { hour: 'numeric' })));
+
+    const height = Math.max(1, lanes.length) * laneHeight + bottomPad;
+    const chart = svg('svg', {
+      width, height, viewBox: `0 0 ${width} ${height}`, role: 'img',
+      'aria-label': detailed ? 'Detailed worker timetable' : 'Worker timeline',
+    });
+
+    const tickStep = detailed ? timetableTickStepMs(spanMs) : HOUR;
+    let lastDay = '';
+    for (let t = Math.ceil(from / tickStep) * tickStep; t <= to; t += tickStep) {
+      const d = new Date(t);
+      const dayKey = `${d.getMonth() + 1}/${d.getDate()}`;
+      const isNewDay = dayKey !== lastDay;
+      lastDay = dayKey;
+      chart.append(svg('line', { x1: x(t), x2: x(t), y1: 0, y2: height - axisY, class: 'timeline-grid' }));
+      const labelText = detailed && (spanMs > 24 * HOUR || isNewDay)
+        ? d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', ...(tickStep < HOUR ? { minute: '2-digit' } : {}) })
+        : d.toLocaleTimeString(undefined, { hour: 'numeric', ...(tickStep < HOUR ? { minute: '2-digit' } : {}) });
+      chart.append(svg('text', {
+        x: x(t), y: height - (detailed ? 6 : 4),
+        class: detailed && isNewDay && spanMs > 18 * HOUR ? 'timeline-tick timeline-day-tick' : 'timeline-tick',
+        'text-anchor': 'middle',
+      }, labelText));
     }
+
     if (!lanes.length) {
-      chart.append(svg('text', { x: labelWidth, y: 16, class: 'timeline-empty' }, 'No task workers or schedules yet.'));
+      chart.append(svg('text', { x: labelWidth, y: detailed ? 20 : 16, class: 'timeline-empty' },
+        detailed ? 'No matching workers or schedules in this range.' : 'No task workers or schedules yet.'));
     }
+
+    const agendaItems = [];
+    const maxTitleChars = detailed ? 34 : 30;
     lanes.forEach((lane, index) => {
       const top = index * laneHeight;
-      chart.append(svg('text', { x: 0, y: top + 17, class: 'timeline-lane' }, lane.title.length > 30 ? `${lane.title.slice(0, 29)}…` : lane.title));
-      chart.append(svg('line', { x1: labelWidth, x2: width - 8, y1: top + laneHeight - 0.5, y2: top + laneHeight - 0.5, class: 'timeline-rule' }));
-      if (lane.schedule) {
+      chart.append(svg('text', { x: 0, y: top + (detailed ? 20 : 17), class: 'timeline-lane' },
+        lane.title.length > maxTitleChars ? `${lane.title.slice(0, maxTitleChars - 1)}…` : lane.title));
+      chart.append(svg('line', { x1: labelWidth, x2: width - (detailed ? 10 : 8), y1: top + laneHeight - 0.5, y2: top + laneHeight - 0.5, class: 'timeline-rule' }));
+
+      if (lane.kind === 'schedule') {
         const { schedule } = lane;
-        const first = Math.max(Date.parse(schedule.nextRunAt), now);
-        const tip = `${schedule.ref || ''} ${schedule.label || queryLabel(schedule.task)} · ${kindLabel(schedule.task)} · `
-          + `${intervalLabel(schedule.intervalMs).toLowerCase()} from ${dateLabel(first)} (click to edit)`;
-        const step = x(first + schedule.intervalMs) - x(first);
+        if (detailed && canWrite) {
+          const hit = svg('rect', { x: labelWidth, y: top + 1, width: plotWidth, height: laneHeight - 2, class: 'timeline-track-hit' });
+          hit.append(svg('title', {}, `Click to reschedule ${schedule.ref || schedule.id} to that time`));
+          hit.addEventListener('click', (event) => {
+            const rect = chart.getBoundingClientRect();
+            const clickMs = msAtX(event.clientX - rect.left);
+            openQuickScheduleEditor(schedule, Math.max(Date.now(), Math.round(clickMs / 60_000) * 60_000));
+          });
+          chart.append(hit);
+        }
+
+        const slotStart = Math.max(Date.parse(schedule.nextRunAt), now);
         const marks = [];
-        if (first <= to && step < 6) {
-          // too close together to tell apart: one band for "runs every few minutes from here on"
-          marks.push(svg('rect', { x: x(first), y: top + 9, width: Math.max(4, x(to) - x(first)), height: laneHeight - 18, rx: 2, class: 'timeline-planned' }));
-        } else {
-          for (let at = first; at <= to && marks.length < 200; at += schedule.intervalMs) {
-            marks.push(svg('rect', { x: x(at) - 2, y: top + 6, width: 4, height: laneHeight - 12, rx: 1, class: 'timeline-planned' }));
+        const stepPx = x(slotStart + schedule.intervalMs) - x(slotStart);
+        if (slotStart <= to) {
+          if (stepPx < (detailed ? 7 : 6)) {
+            marks.push({ at: slotStart, band: true });
+          } else {
+            for (let at = slotStart; at <= to && marks.length < (detailed ? 250 : 200); at += schedule.intervalMs) {
+              if (at >= from) marks.push({ at, band: false });
+            }
           }
         }
-        for (const mark of marks) {
-          mark.setAttribute('tabindex', '0');
+        if (detailed) {
+          for (let at = slotStart, count = 0; at <= to && count < 10; at += schedule.intervalMs, count += 1) {
+            if (at < from) continue;
+            agendaItems.push({
+              at,
+              kind: 'schedule',
+              site: lane.marketplace,
+              lane: schedule.ref || schedule.id,
+              label: `${schedule.label || queryLabel(schedule.task)} (${kindLabel(schedule.task)})`,
+              status: schedule.enabled ? `Planned · ${intervalLabel(schedule.intervalMs)}` : 'Paused',
+              schedule,
+            });
+          }
+        }
+        const tip = `${schedule.ref || ''} ${schedule.label || queryLabel(schedule.task)} · ${kindLabel(schedule.task)} · `
+          + `${intervalLabel(schedule.intervalMs).toLowerCase()} from ${dateLabel(slotStart)} (${detailed ? 'click to quick-edit' : 'click to edit'})`;
+        for (const item of marks) {
+          const markWidth = detailed ? 6 : 4;
+          const mark = item.band
+            ? svg('rect', {
+              x: x(item.at), y: top + (detailed ? 10 : 9), width: Math.max(markWidth, x(to) - x(item.at)), height: laneHeight - (detailed ? 20 : 18),
+              class: schedule.enabled ? 'timeline-planned' : 'timeline-planned-paused', tabindex: 0,
+            })
+            : svg('rect', {
+              x: x(item.at) - markWidth / 2, y: top + 6, width: markWidth, height: laneHeight - 12,
+              class: schedule.enabled ? 'timeline-planned' : 'timeline-planned-paused', tabindex: 0,
+            });
           mark.append(svg('title', {}, tip));
-          mark.addEventListener('click', () => { if (canWrite) startEdit(schedule); });
+          if (detailed) {
+            mark.addEventListener('mouseenter', () => { if (ttHoverInfo) ttHoverInfo.textContent = tip; });
+            mark.addEventListener('click', (event) => {
+              event.stopPropagation();
+              openQuickScheduleEditor(schedule, item.at);
+            });
+          } else {
+            mark.addEventListener('click', () => { if (canWrite) startEdit(schedule); });
+          }
           chart.append(mark);
         }
         return;
       }
-      for (const attempt of attempts.filter((entry) => workerOf(entry.sessionId, entry.workerId) === lane.workerId)) {
+
+      const laneAttempts = filteredAttempts.filter((entry) => workerOf(entry.sessionId, entry.workerId) === lane.workerId);
+      for (const attempt of laneAttempts) {
         const start = Date.parse(attempt.startedAt);
         const end = attempt.endedAt ? Date.parse(attempt.endedAt) : now;
-        if (end < from) continue;
         const left = x(start);
+        const barWidth = Math.max(detailed ? 4 : 3, x(end) - left);
         const bar = svg('rect', {
-          x: left, y: top + 5, width: Math.max(3, x(end) - left), height: laneHeight - 10, rx: 2,
+          x: left, y: top + (detailed ? 6 : 5), width: barWidth, height: laneHeight - (detailed ? 12 : 10),
           fill: attempt.endedAt ? OUTCOME_COLORS[attempt.outcome] || 'var(--muted)' : 'var(--accent)',
           class: 'timeline-run', tabindex: 0,
         });
-        bar.append(svg('title', {}, `${attempt.ref} ${attempt.label} · ${STRATEGY_LABELS[attempt.strategy] || attempt.strategy} · `
-          + `${attempt.endedAt ? attempt.outcome : 'running'} · ${durationLabel(attempt.startedAt, attempt.endedAt)}`));
+        const tip = `${attempt.ref} ${attempt.label} · ${STRATEGY_LABELS[attempt.strategy] || attempt.strategy} · `
+          + `${attempt.endedAt ? attempt.outcome : 'running'} · ${detailed ? `${dateLabel(start)} (` : ''}${durationLabel(attempt.startedAt, attempt.endedAt)}${detailed ? ')' : ''}`;
+        bar.append(svg('title', {}, tip));
+        if (detailed) bar.addEventListener('mouseenter', () => { if (ttHoverInfo) ttHoverInfo.textContent = tip; });
         bar.addEventListener('click', () => openDetails(attempt.taskId));
         chart.append(bar);
+        if (detailed && barWidth >= 56) {
+          const textLabel = attempt.ref || attempt.label || '';
+          chart.append(svg('text', { x: left + 4, y: top + 20, class: 'timeline-bar-label' }, textLabel.slice(0, Math.floor((barWidth - 8) / 6))));
+        }
+        if (detailed) {
+          agendaItems.push({
+            at: start,
+            kind: 'run',
+            site: lane.marketplace,
+            lane: lane.workerId,
+            label: `${attempt.ref} ${attempt.label}`,
+            status: `${attempt.endedAt ? attempt.outcome : 'running'} · ${durationLabel(attempt.startedAt, attempt.endedAt)}`,
+            taskId: attempt.taskId,
+          });
+        }
       }
     });
-    chart.append(svg('line', { x1: x(now), x2: x(now), y1: 0, y2: height - 18, class: 'timeline-now' }));
-    timelineElement.replaceChildren(chart);
-    if (prevScrollLeft) timelineElement.scrollLeft = prevScrollLeft;
+
+    if (now >= from && now <= to) {
+      chart.append(svg('line', { x1: x(now), x2: x(now), y1: 0, y2: height - axisY, class: 'timeline-now' }));
+    }
+    container.replaceChildren(chart);
+    if (prevScrollLeft) container.scrollLeft = prevScrollLeft;
+
+    if (detailed && ttAgendaBody && ttAgendaSummary) {
+      agendaItems.sort((a, b) => a.at - b.at);
+      ttAgendaSummary.textContent = `Timetable entries in range (${agendaItems.length})`;
+      if (!agendaItems.length) {
+        const emptyRow = el('tr');
+        const td = el('td', 'process-meta', 'No runs or planned slots in this range.');
+        td.colSpan = 6;
+        emptyRow.append(td);
+        ttAgendaBody.replaceChildren(emptyRow);
+      } else {
+        const rows = agendaItems.slice(0, 200).map((item) => {
+          const tr = el('tr');
+          tr.append(
+            el('td', '', dateLabel(item.at)),
+            el('td', '', item.site === 'facebook' ? 'Facebook' : 'Goofish'),
+            el('td', 'task-ref', item.lane),
+            el('td', 'tt-agenda-label', item.label),
+            el('td', '', item.status),
+          );
+          const actionTd = el('td');
+          if (item.kind === 'run') {
+            const btn = el('button', 'secondary', 'Details');
+            btn.type = 'button';
+            btn.addEventListener('click', () => openDetails(item.taskId));
+            actionTd.append(btn);
+          } else {
+            const btn = el('button', 'secondary', canWrite ? 'Edit' : 'View');
+            btn.type = 'button';
+            btn.addEventListener('click', () => openQuickScheduleEditor(item.schedule, item.at));
+            actionTd.append(btn);
+          }
+          tr.append(actionTd);
+          return tr;
+        });
+        ttAgendaBody.replaceChildren(...rows);
+      }
+    }
   }
+
+  function renderTimeline(payload) {
+    renderTimetableChart(payload, { mode: 'overview' });
+    if (activeTimelineTab === 'timetable') renderTimetableChart(payload, { mode: 'detailed' });
+  }
+
+  for (const btn of timelineTabButtons) {
+    btn.addEventListener('click', () => switchTimelineTab(btn.dataset.timelineTab));
+  }
+  openTimetableButton?.addEventListener('click', () => switchTimelineTab('timetable'));
+  for (const btn of ttPresetButtons) {
+    btn.addEventListener('click', () => {
+      const preset = btn.dataset.ttPreset;
+      if (!TT_PRESETS[preset]) return;
+      timetableState.preset = preset;
+      timetableState.spanMs = TT_PRESETS[preset];
+      timetableState.customFrom = null;
+      timetableState.customTo = null;
+      lastTimetableSigs.detailed = '';
+      syncTimetableControls();
+      void refresh();
+    });
+  }
+  for (const btn of ttShiftButtons) {
+    btn.addEventListener('click', () => {
+      const dir = btn.dataset.ttShift;
+      const { from, to } = timetableWindow();
+      const step = Math.round((to - from) * 0.5);
+      if (dir === 'now') {
+        timetableState.centerOffsetMs = 0;
+        timetableState.customFrom = null;
+        timetableState.customTo = null;
+      } else if (timetableState.customFrom && timetableState.customTo) {
+        const delta = dir === 'prev' ? -step : step;
+        timetableState.customFrom += delta;
+        timetableState.customTo += delta;
+      } else {
+        timetableState.centerOffsetMs += dir === 'prev' ? -step : step;
+      }
+      lastTimetableSigs.detailed = '';
+      syncTimetableControls();
+      void refresh();
+    });
+  }
+  ttRangeForm?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const fromVal = Date.parse(ttRangeForm.elements.namedItem('from')?.value || '');
+    const toVal = Date.parse(ttRangeForm.elements.namedItem('to')?.value || '');
+    if (!Number.isFinite(fromVal) || !Number.isFinite(toVal) || toVal <= fromVal) {
+      status.textContent = 'Choose a valid From and To time range.';
+      return;
+    }
+    timetableState.customFrom = fromVal;
+    timetableState.customTo = toVal;
+    lastTimetableSigs.detailed = '';
+    syncTimetableControls();
+    void refresh();
+  });
+  ttSiteSelect?.addEventListener('change', () => {
+    timetableState.site = ttSiteSelect.value;
+    lastTimetableSigs.detailed = '';
+    if (lastPayload) renderTimetableChart(lastPayload, { mode: 'detailed' });
+  });
+  ttOutcomeSelect?.addEventListener('change', () => {
+    timetableState.outcome = ttOutcomeSelect.value;
+    lastTimetableSigs.detailed = '';
+    if (lastPayload) renderTimetableChart(lastPayload, { mode: 'detailed' });
+  });
+  ttShowRuns?.addEventListener('change', () => {
+    timetableState.showRuns = ttShowRuns.checked;
+    lastTimetableSigs.detailed = '';
+    if (lastPayload) renderTimetableChart(lastPayload, { mode: 'detailed' });
+  });
+  ttShowSchedules?.addEventListener('change', () => {
+    timetableState.showSchedules = ttShowSchedules.checked;
+    lastTimetableSigs.detailed = '';
+    if (lastPayload) renderTimetableChart(lastPayload, { mode: 'detailed' });
+  });
+  ttShowPaused?.addEventListener('change', () => {
+    timetableState.showPaused = ttShowPaused.checked;
+    lastTimetableSigs.detailed = '';
+    if (lastPayload) renderTimetableChart(lastPayload, { mode: 'detailed' });
+  });
 
   // ---------------- one task: what it was, its attempts, and the events it produced
   const dialog = el('dialog', 'history-edit-dialog task-details-dialog');
@@ -802,7 +1297,12 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   // ---------------- loading
   function refresh() {
     if (inFlight) return inFlight;
-    inFlight = fetchJson('/api/tasks').then((payload) => {
+    let url = '/api/tasks';
+    if (activeTimelineTab === 'timetable') {
+      const { from, to } = timetableWindow();
+      url = `/api/tasks?timelineFrom=${encodeURIComponent(new Date(from).toISOString())}&timelineTo=${encodeURIComponent(new Date(to).toISOString())}`;
+    }
+    inFlight = fetchJson(url).then((payload) => {
       workers = payload.workers || [];
       readiness.textContent = readinessLabel('goofish', 'Goofish');
       facebookReadiness.textContent = readinessLabel('facebook', 'Facebook');
@@ -871,7 +1371,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       submit.disabled = !canWrite;
     }
   });
-  window.addEventListener('resize', () => { if (lastPayload) renderTimeline(lastPayload); });
+  window.addEventListener('resize', () => {
+    if (lastPayload) renderTimeline(lastPayload);
+  });
   syncForm();
 
   return {

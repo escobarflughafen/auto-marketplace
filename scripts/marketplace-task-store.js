@@ -1019,7 +1019,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         WHERE task.id = ?
       `, taskId))[0]));
     },
-    list() {
+    list(options = {}) {
       return transaction(async (query) => {
         const schedules = await query(`
           SELECT schedule.*, latest.id AS latest_id, latest.status AS latest_status, latest.created_at AS latest_created_at,
@@ -1045,16 +1045,35 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           LEFT JOIN marketplace_task_attempts AS latest_attempt ON latest_attempt.task_id = task.id AND latest_attempt.attempt = task.attempt
           ORDER BY task.created_at DESC, task.id LIMIT 100
         `);
-        // the last 12 hours of attempts, for the per-worker timeline
-        const timelineFrom = iso(clock() - 12 * 3_600_000);
-        const attempts = await query(`
-          SELECT attempt.*, task.envelope_json, task.schedule_id, worker.worker_id, worker.marketplace
-          FROM marketplace_task_attempts AS attempt
-          JOIN marketplace_tasks AS task ON task.id = attempt.task_id
-          LEFT JOIN marketplace_task_workers AS worker ON worker.session_id = attempt.session_id
-          WHERE attempt.started_at >= ? ORDER BY attempt.started_at DESC LIMIT 500
-        `, timelineFrom);
-        const now = iso(clock());
+        // attempts for the per-worker timeline (default last 12h, or custom [timelineFrom, timelineTo] up to 30d)
+        const currentMs = clock();
+        const parsedFrom = options?.timelineFrom != null ? Date.parse(options.timelineFrom) : NaN;
+        const parsedTo = options?.timelineTo != null ? Date.parse(options.timelineTo) : NaN;
+        const timelineFromMs = Number.isFinite(parsedFrom)
+          ? Math.max(currentMs - 30 * 24 * 3_600_000, parsedFrom)
+          : currentMs - 12 * 3_600_000;
+        const timelineFrom = iso(timelineFromMs);
+        const timelineToIso = Number.isFinite(parsedTo) && parsedTo >= timelineFromMs
+          ? iso(Math.min(parsedTo, timelineFromMs + 30 * 24 * 3_600_000))
+          : null;
+        const timelineLimit = timelineToIso || Number.isFinite(parsedFrom) ? 1500 : 500;
+        const attempts = timelineToIso
+          ? await query(`
+            SELECT attempt.*, task.envelope_json, task.schedule_id, worker.worker_id, worker.marketplace
+            FROM marketplace_task_attempts AS attempt
+            JOIN marketplace_tasks AS task ON task.id = attempt.task_id
+            LEFT JOIN marketplace_task_workers AS worker ON worker.session_id = attempt.session_id
+            WHERE attempt.started_at >= ? AND attempt.started_at <= ?
+            ORDER BY attempt.started_at DESC LIMIT ${timelineLimit}
+          `, timelineFrom, timelineToIso)
+          : await query(`
+            SELECT attempt.*, task.envelope_json, task.schedule_id, worker.worker_id, worker.marketplace
+            FROM marketplace_task_attempts AS attempt
+            JOIN marketplace_tasks AS task ON task.id = attempt.task_id
+            LEFT JOIN marketplace_task_workers AS worker ON worker.session_id = attempt.session_id
+            WHERE attempt.started_at >= ? ORDER BY attempt.started_at DESC LIMIT ${timelineLimit}
+          `, timelineFrom);
+        const now = iso(currentMs);
         const hostRows = await query(`
           SELECT h.*,
             CASE WHEN EXISTS (
@@ -1118,7 +1137,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           tasks: tasks.map(taskFromRow),
           timeline: {
             from: timelineFrom,
-            to: now,
+            to: timelineToIso || now,
             attempts: attempts.map((row) => {
               const task = JSON.parse(row.envelope_json);
               const strategySite = String(task.strategy || '').startsWith('facebook') ? 'facebook'
