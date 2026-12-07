@@ -7,7 +7,7 @@ const FACEBOOK_HOMEPAGE = { workerType: 'collector', strategy: 'facebook_homepag
 const FACEBOOK_SEARCH = { workerType: 'collector', strategy: 'facebook_search' };
 const FACEBOOK_EXPLORE = { workerType: 'collector', strategy: 'facebook_explore' };
 // The kinds of work people can queue or schedule from the Tasks page.
-const TASK_KINDS = new Set(['goofish_search', 'facebook_homepage', 'facebook_search', 'facebook_explore']);
+const TASK_KINDS = new Set(['goofish_search', 'facebook_homepage', 'facebook_search', 'facebook_explore', 'resolve_query']);
 // An idle worker's claim may wait this long for work (a long poll), so new work starts at once.
 const MAX_CLAIM_WAIT_MS = 25_000;
 

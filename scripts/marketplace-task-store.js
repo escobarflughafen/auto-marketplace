@@ -212,7 +212,7 @@ function positiveInteger(value, label) {
 // Short, stable names people can say and search for: the kind of work, then six
 // characters derived from the full ID (e.g. GS-4K2Q9Z for a Goofish search).
 const REF_PREFIX = {
-  goofish_search: 'GS', goofish_detail: 'GD', facebook_detail: 'FD', facebook_homepage: 'FH', facebook_search: 'FS', facebook_explore: 'FE',
+  goofish_search: 'GS', goofish_detail: 'GD', facebook_detail: 'FD', facebook_homepage: 'FH', facebook_search: 'FS', facebook_explore: 'FE', resolve_query: 'RQ',
 };
 function shortRef(prefix, id) {
   const digest = createHash('sha256').update(String(id)).digest();
@@ -383,7 +383,7 @@ function conflict(message, code) {
 
 // Use an owned SQLite connection. Serial transactions on this connection can
 // await the same SQL helpers as PostgreSQL without interleaving with app writes.
-async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryMs = 30_000, rng = Math.random, scheduleJitterRatio = 0.15, projectTaskResults }) {
+async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryMs = 30_000, rng = Math.random, scheduleJitterRatio = 0.15, projectTaskResults, onResolveQuerySchedule }) {
   const sqlite = pool ? null : new DatabaseSync(dbPath);
   const postgres = Boolean(pool);
   if (sqlite) sqlite.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
@@ -424,6 +424,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       for (const [name, type] of Object.entries({
         active_key: 'TEXT', preferred_profile: 'TEXT', preferred_worker: 'TEXT',
         deferred_attempts: 'INTEGER NOT NULL DEFAULT 0', lease_profile: 'TEXT',
+        group_id: 'TEXT',
       })) {
         if (postgres) await query(`ALTER TABLE marketplace_tasks ADD COLUMN IF NOT EXISTS ${name} ${type}`);
         else if (!columns.some((column) => column.name === name)) await query(`ALTER TABLE marketplace_tasks ADD COLUMN ${name} ${type}`);
@@ -443,6 +444,8 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       await query('DROP INDEX IF EXISTS marketplace_tasks_active_owner');
       await query(`CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_owner_browser
         ON marketplace_tasks(lease_owner, COALESCE(lease_profile, '')) WHERE status IN (${LEASED})`);
+      await query(`CREATE INDEX IF NOT EXISTS marketplace_tasks_group_created
+        ON marketplace_tasks(group_id, created_at DESC) WHERE group_id IS NOT NULL`);
     });
   } catch (error) {
     sqlite?.close();
@@ -457,12 +460,13 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     }
     positiveInteger(maxAttempts, 'maxAttempts');
     const envelope = JSON.stringify(task);
+    const groupId = task?.payload?.groupId ? String(task.payload.groupId).slice(0, 80) : null;
     const [inserted] = await query(`
-      INSERT INTO marketplace_tasks (id, envelope_json, schedule_id, active_key, preferred_profile, preferred_worker, status,
+      INSERT INTO marketplace_tasks (id, envelope_json, schedule_id, active_key, preferred_profile, preferred_worker, group_id, status,
         worker_type, strategy, created_at, ready_at, max_attempts)
-      VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO NOTHING RETURNING *
-    `, task.taskId, envelope, scheduleId, activeKey, preferredProfile, preferredWorker,
+    `, task.taskId, envelope, scheduleId, activeKey, preferredProfile, preferredWorker, groupId,
       task.workerType, task.strategy, now, readyAt || now, maxAttempts);
     if (inserted) return taskFromRow(inserted);
     const [previous] = await query('SELECT * FROM marketplace_tasks WHERE id = ?', task.taskId);
@@ -520,6 +524,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       ? payload.randomWalksBetweenSeeds
       : 1;
     const area = String(payload.area || '').trim();
+    const radiusKm = Number.isInteger(payload.radiusKm) ? payload.radiusKm : null;
     const maxItems = Number.isInteger(payload.maxItems) ? payload.maxItems : 60;
     const state = parseExplorerState(sched.state_json);
     const needsBagFallback = (state.randomWalksRemaining || 0) > 0
@@ -544,7 +549,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         querySource: plan.querySource,
         roundNumber: plan.roundNumber,
         area,
-        adapterArgs: buildFacebookExploreAdapterArgs({ query: plan.query, area, maxItems }),
+        adapterArgs: buildFacebookExploreAdapterArgs({ query: plan.query, area, radiusKm, maxItems }),
       },
     };
   }
@@ -916,9 +921,20 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           ${lock}
         `, now);
         const capSet = new Set(claimCapabilities.map((c) => `${c.workerType}:${c.strategy}`));
+        const hasResolverCap = claimCapabilities.some((c) => c.workerType === 'resolver');
         const blockedSiteSet = new Set(blockedSites);
         for (const sched of dueSchedules) {
           const parsed = JSON.parse(sched.envelope_json);
+          if (parsed.strategy === 'resolve_query') {
+            if (!hasResolverCap || typeof onResolveQuerySchedule !== 'function') continue;
+            const nextDelay = jitteredIntervalMs(Number(sched.interval_ms), rng, scheduleJitterRatio);
+            const [advanced] = await query(`
+              UPDATE marketplace_task_schedules SET next_run_at = ?
+              WHERE id = ? AND enabled = 1 AND next_run_at = ? RETURNING id
+            `, iso(nowMs + nextDelay), sched.id, sched.next_run_at);
+            if (!advanced) continue;
+            return { __resolveQuerySchedule: { scheduleId: sched.id, envelope: parsed } };
+          }
           if (!capSet.has(`${parsed.workerType}:${parsed.strategy}`)) continue;
           const site = strategySite(parsed.strategy);
           if (parsed.workerType === 'collector' && site && blockedSiteSet.has(site)) continue;
@@ -972,6 +988,16 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         VALUES (?, ?, ?, ?, ?)
       `, row.id, leased.attempt, leaseId, sessionId, now);
       return taskFromRow(leased);
+    }).then(async (result) => {
+      if (result?.__resolveQuerySchedule && typeof onResolveQuerySchedule === 'function') {
+        const fired = await onResolveQuerySchedule(result.__resolveQuerySchedule);
+        if (fired?.listingCount > 0) {
+          work.emit('work');
+          return claim({ sessionId, worker, hosts, capabilities, leaseMs, releaseOrphaned: false });
+        }
+        return null;
+      }
+      return result;
     });
   }
 
@@ -1039,10 +1065,10 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
   }
 
   return {
-    submit(task, { maxAttempts, readyAt, activeKey, preferredProfile, preferredWorker } = {}) {
+    submit(task, { scheduleId = null, maxAttempts, readyAt, activeKey, preferredProfile, preferredWorker } = {}) {
       const envelope = normalizeTaskEnvelope(task);
       if (readyAt != null) readyAt = iso(Date.parse(readyAt));
-      return transaction((query) => insertTask(query, envelope, { maxAttempts, readyAt, activeKey, preferredProfile, preferredWorker }, iso(clock())))
+      return transaction((query) => insertTask(query, envelope, { scheduleId, maxAttempts, readyAt, activeKey, preferredProfile, preferredWorker }, iso(clock())))
         .then(announceWork);
     },
     waitForWork,
@@ -1087,10 +1113,21 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         if (!row) return null;
         const [active] = await query(`SELECT id FROM marketplace_tasks WHERE schedule_id = ? AND status IN (${ACTIVE})`, id);
         if (active) throw conflict('This schedule already has a run queued or in progress.', 'schedule_run_active');
+        const stored = JSON.parse(row.envelope_json);
+        if (stored.strategy === 'resolve_query' && typeof onResolveQuerySchedule === 'function') {
+          return { __resolveQuerySchedule: { scheduleId: id, envelope: stored, manualTrigger: true } };
+        }
         const now = iso(clock());
         const task = await materializeScheduleTask(query, row, now, { manualTrigger: true });
         return insertTask(query, task, { scheduleId: id, maxAttempts: Number(row.max_attempts) }, now);
-      }).then(announceWork);
+      }).then(async (result) => {
+        if (result?.__resolveQuerySchedule) {
+          const fired = await onResolveQuerySchedule(result.__resolveQuerySchedule);
+          announceWork(fired);
+          return fired?.tasks?.[0] || { groupId: fired?.groupId || '', listingCount: fired?.listingCount || 0 };
+        }
+        return announceWork(result);
+      });
     },
     get(taskId) {
       return transaction(async (query) => taskFromRow((await query(`
@@ -1458,7 +1495,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       const cap = Math.min(Math.max(1, Number(limit) || 30), 100);
       return transaction(async (query) => {
         const rows = await query(`
-          SELECT id, envelope_json, status, created_at
+          SELECT id, group_id, envelope_json, status, created_at
           FROM marketplace_tasks
           WHERE worker_type = 'resolver'
           ORDER BY created_at DESC, id DESC
@@ -1469,7 +1506,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           let env;
           try { env = JSON.parse(row.envelope_json); } catch (_) { continue; }
           const payload = env?.payload || {};
-          const groupId = String(payload.groupId || payload.batch || '').trim();
+          const groupId = String(row.group_id || payload.groupId || payload.batch || '').trim();
           if (!groupId) continue;
           let group = groups.get(groupId);
           if (!group) {
@@ -1522,17 +1559,21 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       if (!target) return Promise.resolve({ groupId: '', cancelledCount: 0 });
       return transaction(async (query) => {
         const rows = await query(`
-          SELECT id, envelope_json, lease_id
+          SELECT id, group_id, envelope_json, lease_id
           FROM marketplace_tasks
           WHERE worker_type = 'resolver' AND status IN (${ACTIVE})
-        `);
+            AND (group_id = ? OR group_id IS NULL)
+        `, target);
         const now = iso(clock());
         let cancelledCount = 0;
         for (const row of rows) {
-          let env;
-          try { env = JSON.parse(row.envelope_json); } catch (_) { continue; }
-          const payload = env?.payload || {};
-          const rowGroupId = String(payload.groupId || payload.batch || '').trim();
+          let rowGroupId = String(row.group_id || '').trim();
+          if (!rowGroupId) {
+            let env;
+            try { env = JSON.parse(row.envelope_json); } catch (_) { continue; }
+            const payload = env?.payload || {};
+            rowGroupId = String(payload.groupId || payload.batch || '').trim();
+          }
           if (rowGroupId !== target) continue;
           const [updated] = await query(`
             UPDATE marketplace_tasks SET status = 'cancelled', lease_owner = NULL, lease_profile = NULL, lease_expires_at = NULL

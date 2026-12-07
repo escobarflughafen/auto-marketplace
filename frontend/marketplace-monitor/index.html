@@ -31,7 +31,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=resolve-groups-20261207">
+  <link rel="stylesheet" href="/app/styles.css?v=resolve-schedule-bar-20261207">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -116,31 +116,61 @@
           <div class="results-meta" id="resultsMeta"></div>
           <div class="results-bulk-bar" id="resultsBulkBar" role="toolbar" aria-label="Bulk resolve actions">
             <div class="results-bulk-left">
-              <button type="button" class="secondary" id="toggleSelectModeButton">Select</button>
+              <button type="button" class="secondary results-bulk-btn" id="toggleSelectModeButton">Select</button>
               <div class="results-selection-controls" id="resultsSelectionControls" hidden>
-                <button type="button" class="secondary" id="selectPageListingsButton">Select page</button>
-                <button type="button" class="secondary" id="clearSelectedListingsButton">Clear</button>
-                <span class="process-meta" id="selectedListingsCount">0 selected</span>
-                <button type="button" id="resultsResolveSelectedButton" disabled>Resolve selected</button>
+                <button type="button" class="secondary results-bulk-btn" id="selectPageListingsButton">Page</button>
+                <button type="button" class="secondary results-bulk-btn" id="clearSelectedListingsButton">Clear</button>
+                <span class="process-meta results-selected-count" id="selectedListingsCount">0 selected</span>
+                <button type="button" class="results-bulk-btn" id="resultsResolveSelectedButton" disabled>Resolve selected</button>
               </div>
             </div>
             <div class="results-bulk-right">
-              <label class="results-bulk-field">Scope
-                <select id="bulkResolveScope">
-                  <option value="unresolved" selected>Unresolved</option>
-                  <option value="all">All (skip 24h)</option>
-                  <option value="force">Force all</option>
-                </select>
-              </label>
-              <label class="results-bulk-field">Cap
-                <select id="bulkResolveLimit">
-                  <option value="25">25</option>
-                  <option value="50" selected>50</option>
-                  <option value="100">100</option>
-                  <option value="200">200</option>
-                </select>
-              </label>
-              <button type="button" class="secondary" id="resultsResolveFilteredButton" disabled>Resolve filtered</button>
+              <div class="results-popover-wrap" id="bulkOptionsWrap">
+                <button type="button" class="secondary results-bulk-btn results-options-btn" id="bulkOptionsToggleButton" aria-expanded="false" aria-controls="bulkOptionsPopover" title="Resolve scope and cap">
+                  <span class="results-options-text" id="bulkOptionsSummary">Unresolved · 50</span><span aria-hidden="true"> ▾</span>
+                </button>
+                <div class="results-popover" id="bulkOptionsPopover" hidden role="region" aria-label="Resolve options">
+                  <label class="results-popover-field">Scope
+                    <select id="bulkResolveScope">
+                      <option value="unresolved" selected>Unresolved</option>
+                      <option value="all">All (skip 24h)</option>
+                      <option value="force">Force all</option>
+                    </select>
+                  </label>
+                  <label class="results-popover-field">Max per run
+                    <select id="bulkResolveLimit">
+                      <option value="25">25</option>
+                      <option value="50" selected>50</option>
+                      <option value="100">100</option>
+                      <option value="200">200</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+              <button type="button" class="secondary results-bulk-btn" id="resultsResolveFilteredButton" disabled>Resolve filtered</button>
+              <div class="results-popover-wrap" id="bulkScheduleWrap">
+                <button type="button" class="secondary results-bulk-btn" id="bulkScheduleToggleButton" aria-expanded="false" aria-controls="bulkSchedulePopover" title="Schedule recurring resolve for this filter">Schedule</button>
+                <form class="results-popover results-schedule-popover" id="bulkSchedulePopover" hidden>
+                  <div class="results-popover-title">Schedule Resolve Query</div>
+                  <div class="process-meta" id="bulkScheduleQueryPreview"></div>
+                  <label class="results-popover-field">Label
+                    <input type="text" id="bulkScheduleLabelInput" maxlength="100" placeholder="e.g. Pentax 67 unresolved">
+                  </label>
+                  <label class="results-popover-field">Interval
+                    <select id="bulkScheduleIntervalSelect">
+                      <option value="900">Every 15 minutes</option>
+                      <option value="1800" selected>Every 30 minutes</option>
+                      <option value="3600">Hourly</option>
+                      <option value="21600">Every 6 hours</option>
+                      <option value="86400">Daily</option>
+                    </select>
+                  </label>
+                  <div class="results-popover-actions">
+                    <button type="submit" id="bulkScheduleSaveButton">Save schedule</button>
+                    <button type="button" class="secondary" id="bulkScheduleCancelButton">Cancel</button>
+                  </div>
+                </form>
+              </div>
             </div>
             <div class="process-meta results-bulk-status" id="resultsBulkStatus" role="status" hidden></div>
           </div>
@@ -475,7 +505,8 @@
               </select>
             </label>
             <label class="settings-field task-query-field"><span data-task-query-label>Search keywords</span><input type="text" name="query" required maxlength="300" placeholder="e.g. Pentax 67" disabled></label>
-            <label class="settings-field" data-task-explore-field hidden>Area<input type="text" name="area" maxlength="80" placeholder="e.g. vancouver" disabled></label>
+            <label class="settings-field" data-task-facebook-field hidden>Area<input type="text" name="area" maxlength="300" list="facebookAreaOptions" placeholder="Vancouver (default)" title="A city from the list, a Marketplace area like la, or a Marketplace URL copied after choosing the place in the Live browser" disabled><datalist id="facebookAreaOptions"></datalist></label>
+            <label class="settings-field" data-task-facebook-field hidden>Radius (km)<input type="number" name="radiusKm" min="1" max="500" step="1" inputmode="numeric" placeholder="65 (Facebook default)" disabled></label>
             <label class="settings-field" data-task-explore-field hidden>Random walks / seed<input type="number" name="randomWalksBetweenSeeds" min="0" max="20" step="1" inputmode="numeric" placeholder="1 (default)" disabled></label>
             <label class="settings-field">Max listings<input type="number" name="maxItems" min="1" step="1" inputmode="numeric" disabled></label>
             <label class="settings-field"><span id="taskScheduleLabel">Schedule</span>
@@ -916,6 +947,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=resolve-groups-20261207"></script>
+  <script type="module" src="/app/app.js?v=resolve-schedule-bar-20261207"></script>
 </body>
 </html>
