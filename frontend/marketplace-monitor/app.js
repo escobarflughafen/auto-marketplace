@@ -1,7 +1,7 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
 import { bindTaskQueue } from './task-queue.js?v=no-poll-flash-20261206';
 import { bindLocalWorkers } from './local-workers.js?v=no-poll-flash-20261206';
-import { createListingsViewer } from './listings-viewer.js?v=resolve-tray-20261207';
+import { createListingsViewer } from './listings-viewer.js?v=price-currency-20261207';
 import {
   listingDisplayTitle,
   listingHasFetchedDetail,

@@ -263,8 +263,16 @@ function titleFormatter(cell) {
 }
 
 function priceFormatter(cell) {
-  const row = cell.getData();
-  return escapeHtml(row.detail_price || (row.numeric_price != null ? formatListingMoney(Number(row.numeric_price), row.price_currency) : ''));
+  return escapeHtml(listingPriceText(cell.getData()));
+}
+
+// A bare "$120" says nothing about which dollar: show the currency the listing's
+// location gives it (price_currency), "USD 120". Marked prices (US$, CA$, ¥) stay as captured.
+function listingPriceText(row, empty = '') {
+  const known = /^[A-Z]{3}$/.test(row.price_currency || '') && row.price_currency !== 'UNK';
+  const bareDollar = /^\$\s?[\d,.]+$/.test(String(row.detail_price || '').trim());
+  if (row.detail_price && !(bareDollar && known && row.numeric_price != null)) return row.detail_price;
+  return row.numeric_price != null ? formatListingMoney(Number(row.numeric_price), row.price_currency) : empty;
 }
 
 function formatListingMoney(value, currency) {
@@ -1602,7 +1610,7 @@ export function createListingsViewer(config = {}) {
       : '<div class="empty-state">No worker screenshot yet. Click Resolve to capture full listing details and photos.</div>';
     loadListingPhotos(row.listing_id, Boolean(screenshotUrl));
 
-    const priceText = row.detail_price || (row.numeric_price != null ? formatListingMoney(Number(row.numeric_price), row.price_currency) : '—');
+    const priceText = listingPriceText(row, '—');
     const sourceRankText = [row.source || '—', row.last_seen_rank != null ? `#${row.last_seen_rank}` : ''].filter(Boolean).join(' · ');
     if (els.snapshotKpis) {
       const statusTone = row.detail_status === 'done' ? 'done' : row.detail_status === 'error' ? 'error' : 'processing';
