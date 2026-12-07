@@ -5171,14 +5171,15 @@ function createServer(options) {
     }
     return workers.map((worker) => {
       const workerHosts = bySession.get(worker.sessionId);
-      const currentTask = activeTasks.get(worker.sessionId) || null;
+      const currentTasks = activeTasks.get(worker.sessionId) || [];
+      const currentTask = currentTasks[0] || null;
       const workerPolicies = policies.get(worker.workerId) || null;
       const policy = workerPolicies?.all || null;
       if (!workerHosts && !currentTask && !workerPolicies) return worker;
       return {
         ...worker,
         ...(workerHosts ? { hosts: workerHosts } : {}),
-        ...(currentTask ? { currentTask } : {}),
+        ...(currentTask ? { currentTask, currentTasks } : {}),
         ...(policy ? { policy } : {}),
         ...(workerPolicies ? { policies: workerPolicies } : {}),
       };

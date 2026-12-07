@@ -1,7 +1,7 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
 import { bindTaskQueue } from './task-queue.js?v=no-poll-flash-20261206';
 import { bindLocalWorkers } from './local-workers.js?v=no-poll-flash-20261206';
-import { createListingsViewer } from './listings-viewer.js?v=backlog-table-20261206';
+import { createListingsViewer } from './listings-viewer.js?v=resolve-status-20261207';
 import {
   listingDisplayTitle,
   listingHasFetchedDetail,
@@ -10,7 +10,10 @@ import {
   listingResolveMode,
   listingSiteLink,
   mergeResolverStatuses,
-} from './listing-components.js?v=listing-site-link-20261204';
+  RESOLVE_TASK_DONE,
+  resolveTaskText,
+  resolveTaskTone,
+} from './listing-components.js?v=resolve-status-20261207';
 
 const WORKFLOW_DRAFTS_STORAGE_KEY = 'marketplace-monitor-workflow-drafts';
 const WORKFLOW_SELECTION_STORAGE_KEY = 'marketplace-monitor-selected-workflow';
@@ -97,6 +100,7 @@ const store = {
   matchModeRequestSeq: 0,
   recommendationResolutionTimers: new Map(),
   recommendationDetailItemKey: '',
+  recommendationDetailListingId: '',
   pendingRecommendationAction: null,
   eventRegistry: [],
   purchaseHistoryLoaded: false,
@@ -2133,6 +2137,7 @@ function isWorkflowTerminalStatus(status) {
 
 async function resolveListingItem(item) {
   if (!item?.listing_id) return;
+  showRecommendationResolve(item.listing_id, 'Sending to a worker…');
   try {
     const mode = listingResolveMode(item);
     const payload = await fetchJson('/api/listings/resolve', {
@@ -2150,6 +2155,7 @@ async function resolveListingItem(item) {
     }
     const taskId = payload.task?.task?.taskId || '';
     if (taskId) {
+      showRecommendationResolve(item.listing_id, 'Queued: waiting for a worker…');
       watchRecommendationTask(item, taskId);
       window.marketplaceFollowListingInLive?.(item.listing_id);
     }
@@ -2165,9 +2171,46 @@ async function resolveListingItem(item) {
       updateRecommendationItemInViews(nextItem);
       watchRecommendationResolution(nextItem, processId);
     }
+    if (!taskId && !processId) showRecommendationResolve(item.listing_id, 'Sent to a worker.', 'info', false);
     loadEventRegistry().catch(() => {});
   } catch (error) {
-    alert(error.message || 'Listing detail worker could not be started.');
+    showRecommendationResolve(item.listing_id, `Could not queue: ${error.message || 'the worker could not be started.'}`, 'error', false);
+  }
+}
+
+// What the Resolve buttons in the recommendation card and detail dialog show while the
+// task runs: the click gets an answer where it was made.
+const recommendationResolveStatus = new Map();   // listingId -> { text, tone, busy }
+
+function showRecommendationResolve(listingId, text, tone = 'processing', busy = true) {
+  if (!listingId) return;
+  recommendationResolveStatus.set(String(listingId), { text, tone, busy });
+  applyRecommendationResolve(listingId);
+}
+
+function applyRecommendationResolve(listingId) {
+  const id = String(listingId || '');
+  const status = recommendationResolveStatus.get(id);
+  if (!status) return;
+  const targets = [];
+  if (els.recommendationDetailDialog?.open && store.recommendationDetailListingId === id) {
+    targets.push([document.getElementById('recommendationResolveStatus'), els.recommendationDetailLinks?.querySelector('.recommendation-detail-resolve-button')]);
+  }
+  const card = els.recommendationCardPane?.querySelector('.recommendation-swipe-card');
+  if (card && card.dataset.listingId === id) {
+    targets.push([document.getElementById('recommendationCardResolveStatus'), document.getElementById('recommendationCardResolve')]);
+  }
+  for (const [banner, button] of targets) {
+    if (banner) {
+      banner.hidden = false;
+      banner.dataset.tone = status.tone || 'processing';
+      banner.textContent = status.text;
+    }
+    if (button) {
+      button.disabled = status.busy;
+      button.classList.toggle('is-busy', status.busy);
+      if (status.busy) button.textContent = 'Resolving…';
+    }
   }
 }
 
@@ -2240,7 +2283,8 @@ function watchRecommendationTask(item, taskId) {
     try {
       const { task } = await fetchJson(`/api/tasks/${encodeURIComponent(taskId)}`);
       failures = 0;
-      if (['succeeded', 'failed', 'cancelled'].includes(task?.status)) {
+      if (task) showRecommendationResolve(item.listing_id, resolveTaskText(task, Date.now() - startedAt), resolveTaskTone(task), !RESOLVE_TASK_DONE.includes(task.status));
+      if (RESOLVE_TASK_DONE.includes(task?.status)) {
         store.recommendationResolutionTimers.delete(key);
         await refreshRecommendationAfterResolution(item);
         return;
@@ -2254,7 +2298,7 @@ function watchRecommendationTask(item, taskId) {
     }
     store.recommendationResolutionTimers.set(key, setTimeout(poll, document.hidden ? 8000 : 1000));
   };
-  store.recommendationResolutionTimers.set(key, setTimeout(poll, 1000));
+  store.recommendationResolutionTimers.set(key, setTimeout(poll, 500));
 }
 
 function watchRecommendationResolution(item, processId) {
@@ -2404,6 +2448,7 @@ async function renderRecommendationSnapshotText(item) {
 function openRecommendationDetail(item) {
   if (!item || !els.recommendationDetailDialog) return;
   store.recommendationDetailItemKey = recommendationMatchKey(item);
+  store.recommendationDetailListingId = String(item.listing_id || '');
   const screenshotUrl = item.screenshotUrl ? apiUrl(item.screenshotUrl) : '';
   const snapshotUrl = item.snapshotUrl ? apiUrl(item.snapshotUrl) : '';
   els.recommendationDetailTitle.textContent = recommendationDisplayTitle(item);
@@ -2479,6 +2524,7 @@ function openRecommendationDetail(item) {
   els.recommendationDetailLinks.querySelector('.recommendation-detail-resolve-button')?.addEventListener('click', () => resolveListingItem(item));
   els.recommendationDetailLinks.querySelector('.recommendation-detail-save-button')?.addEventListener('click', () => openRecommendationAction(item, 'saved'));
   els.recommendationDetailLinks.querySelector('.recommendation-detail-dismiss-button')?.addEventListener('click', () => openRecommendationAction(item, 'dismissed'));
+  queueMicrotask(() => applyRecommendationResolve(item.listing_id));
   if (!els.recommendationDetailDialog.open) {
     els.recommendationDetailDialog.showModal();
   }
@@ -2653,7 +2699,7 @@ function renderRecommendationCardPane() {
   const terms = Array.isArray(item.matched_terms) ? item.matched_terms.join(', ') : '';
   const resolverStatus = listingResolverStatusText(item);
   const fetchedLabel = listingHasFetchedDetail(item) ? 'resolved' : 'not resolved';
-  els.recommendationCardPane.innerHTML = '<div class="recommendation-swipe-card">'
+  els.recommendationCardPane.innerHTML = `<div class="recommendation-swipe-card" data-listing-id="${html(item.listing_id || '')}">`
     + '<div class="recommendation-swipe-media">'
       + `<div class="recommendation-status-badge">${html(item.status || 'queued')}</div>`
       + (screenshotUrl
@@ -2664,6 +2710,7 @@ function renderRecommendationCardPane() {
       + `<div class="process-meta">${html(items.length)} preloaded${matchModeResolvedOnly() ? ' / resolved only' : ''}${store.matchModeLoading ? ' / loading next matches' : ''}</div>`
       + `<h3>${html(recommendationDisplayTitle(item))}</h3>`
       + (resolverStatus ? `<div class="resolver-live-status card-resolver-live-status">${html(resolverStatus)}</div>` : '')
+      + '<div class="view-progress-banner" id="recommendationCardResolveStatus" role="status" hidden></div>'
       + `<div class="process-meta">${html(item.history_title || item.record_id)} / ${html(fetchedLabel)}${terms ? ' / ' + html(terms) : ''}</div>`
       + `<div class="recommendation-price-stack"><div>Listing ${html(formatMoney(item.listing_price_cad) || '-')}</div><div>Purchase ${html(formatMoney(item.purchase_price_cad) || '-')}</div><div>Limit ${html(formatMoney(item.threshold_price_cad) || '-')}</div></div>`
       + '<div class="row-actions recommendation-card-actions">'
@@ -2677,6 +2724,7 @@ function renderRecommendationCardPane() {
   + '</div>';
   document.getElementById('recommendationCardView')?.addEventListener('click', () => openRecommendationDetail(item));
   document.getElementById('recommendationCardResolve')?.addEventListener('click', () => resolveListingItem(item));
+  applyRecommendationResolve(item.listing_id);
   document.getElementById('recommendationCardSave')?.addEventListener('click', async () => {
     try {
       await applyRecommendationAction(item, 'saved', {
@@ -5176,9 +5224,8 @@ function remoteWorkerRenderSignature(workers = store.remoteWorkers) {
       state: host.health?.state || '',
       jobs: host.health?.jobs ?? 0,
     })),
-    currentTask: worker.currentTask
-      ? [worker.currentTask.taskId, worker.currentTask.status, worker.currentTask.startedAt]
-      : null,
+    currentTasks: (worker.currentTasks?.length ? worker.currentTasks : [worker.currentTask].filter(Boolean))
+      .map((task) => [task.taskId, task.status, task.startedAt]),
     selected: worker.sessionId === store.selectedRemoteWorkerSessionId,
   })));
 }
@@ -5275,7 +5322,9 @@ function remoteWorkerRows(workers = store.remoteWorkers) {
     workerType: worker.workerType || '',
     strategy: worker.strategy || '',
     tasks: remoteWorkerTasksLabel(worker),
-    currentTask: remoteWorkerCurrentTaskLabel(worker.currentTask),
+    // one task per browser: a worker with several browsers can run several at once
+    currentTask: (worker.currentTasks?.length ? worker.currentTasks : [worker.currentTask].filter(Boolean))
+      .map(remoteWorkerCurrentTaskLabel).join('; ') || '—',
     pacing: remoteWorkerPolicySummary(worker),
     state: remoteWorkerStateLabel(worker),
     fsmState: remoteWorkerFsmState(worker),
@@ -5375,10 +5424,11 @@ function renderRemoteWorkerHealthTable(rows) {
 
 function remoteWorkerSelectedRows(selected) {
   if (!selected) return [];
-  const task = selected.currentTask;
+  const tasks = selected.currentTasks?.length ? selected.currentTasks : [selected.currentTask].filter(Boolean);
   const pacing = remoteWorkerPolicySummary(selected);
   return [
-    ...(task ? [['Current task', `${remoteWorkerCurrentTaskLabel(task)}${task.startedAt ? ` · started ${formatDate(task.startedAt)}` : ''}`]] : []),
+    ...tasks.map((task) => [tasks.length > 1 ? 'Running task' : 'Current task',
+      `${remoteWorkerCurrentTaskLabel(task)}${task.startedAt ? ` · started ${formatDate(task.startedAt)}` : ''}`]),
     ...(pacing !== '—' ? [['Pacing policy', pacing]] : []),
     ['Registered', formatDate(selected.registeredAt)],
     ['Last seen', formatDate(selected.lastSeenAt)],

@@ -17,6 +17,7 @@ const {
   readListingTitle,
   slugify,
   waitForListingPage,
+  waitForListingReadable,
   writeListingDetailHtmlArtifact,
 } = require('./marketplace-utils');
 const { canonicalizeListingUrl, extractListingId } = require('./marketplace-homepage-db');
@@ -143,10 +144,13 @@ function detailInaccessibleError(reason) {
 async function captureDetail(context, page, listing, options = {}, deps = {}) {
   const log = deps.log || (() => {});
   const captureDir = options.captureDir;
-  // Task captures skip the pause after navigation: waitForListingPage below waits for the
-  // listing itself and settles once it is there.
-  const activePage = await deps.safeGoto(context, page, listing.href, options.taskCapture ? { settleTimeMs: 0 } : undefined);
+  // Task captures read the listing as soon as its title and price are on screen, instead
+  // of waiting for the whole page to load and then pausing: about 1.5s rather than 5-10s.
+  const activePage = await deps.safeGoto(context, page, listing.href, options.taskCapture
+    ? { waitUntil: 'commit', loadState: null, readySelectors: [], settleTimeMs: 0 }
+    : undefined);
   if (options.taskCapture) {
+    await (deps.waitForListingReadable || waitForListingReadable)(activePage);
     // No sign-in needed: a listing is a public page. A verification wall on a signed-in
     // profile blocks the whole profile; a page that is not this listing (a login page,
     // say) only fails this task.
@@ -157,9 +161,11 @@ async function captureDetail(context, page, listing, options = {}, deps = {}) {
     if (classifyUrl(activePage.url()).listingId !== String(listing.listing_id)) {
       throw detailInaccessibleError(`Facebook showed ${new URL(activePage.url()).pathname} instead of the listing`);
     }
+  } else {
+    await waitForListingPage(activePage);
   }
-  await waitForListingPage(activePage);
-  await expandMarketplaceListingDetails(activePage, { logger: log });
+  // "See more" opens in place: a short pause is enough for a task capture.
+  await expandMarketplaceListingDetails(activePage, { logger: log, ...(options.taskCapture && { settleTimeMs: 250 }) });
 
   const bodyText = cleanText(await activePage.locator('body').innerText().catch(() => ''));
   const unavailable = await detectListingUnavailablePage(activePage, bodyText);

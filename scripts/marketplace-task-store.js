@@ -76,8 +76,6 @@ const SCHEMA = [
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_schedule
     ON marketplace_tasks(schedule_id) WHERE status IN (${ACTIVE})`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_owner
-    ON marketplace_tasks(lease_owner) WHERE status IN (${LEASED})`,
   `CREATE INDEX IF NOT EXISTS marketplace_tasks_dispatch
     ON marketplace_tasks(worker_type, strategy, ready_at, id) WHERE status = 'queued'`,
   `CREATE INDEX IF NOT EXISTS marketplace_tasks_expiry
@@ -440,6 +438,11 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       }
       await query(`CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_key
         ON marketplace_tasks(active_key) WHERE active_key IS NOT NULL AND status IN (${ACTIVE})`);
+      // One running task per worker and browser (it was one per worker): a worker with
+      // several browsers runs a task on each. A lease without a browser counts as one.
+      await query('DROP INDEX IF EXISTS marketplace_tasks_active_owner');
+      await query(`CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_owner_browser
+        ON marketplace_tasks(lease_owner, COALESCE(lease_profile, '')) WHERE status IN (${LEASED})`);
     });
   } catch (error) {
     sqlite?.close();
@@ -704,11 +707,14 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         LEFT JOIN marketplace_task_attempts AS attempt
           ON attempt.task_id = task.id AND attempt.attempt = task.attempt
         WHERE task.status IN (${LEASED}) AND task.lease_owner IS NOT NULL AND task.lease_expires_at > ?
+        ORDER BY attempt.started_at, task.id
       `, now);
+      // every task a worker is running: one per browser
       const out = new Map();
       for (const row of rows) {
         const envelope = JSON.parse(row.envelope_json);
-        out.set(row.lease_owner, {
+        if (!out.has(row.lease_owner)) out.set(row.lease_owner, []);
+        out.get(row.lease_owner).push({
           taskId: row.id,
           ref: taskRef(envelope.strategy, row.id),
           label: taskLabel(envelope),
@@ -784,7 +790,13 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       if (releaseOrphaned) {
         await releaseSessionLeasesInTx(query, sessionId, nowMs, 'Worker restarted before finishing');
       }
-      const [busy] = await query(`SELECT id FROM marketplace_tasks WHERE lease_owner = ? AND status IN (${LEASED})`, sessionId);
+      // A worker that reports its browsers runs one task per browser (each host's profile
+      // lease is checked below); an older worker runs one task at a time.
+      const [busy] = await query(`
+        SELECT id FROM marketplace_tasks WHERE lease_owner = ? AND status IN (${LEASED})
+          ${hostList ? 'AND lease_profile IS NULL' : ''}
+        LIMIT 1
+      `, sessionId);
       if (busy) return null;
 
       let allSitesBlocked = false;
@@ -863,7 +875,8 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
                     OR (task.preferred_profile IS NULL AND preferred.worker_id = task.preferred_worker))
                   AND NOT EXISTS (
                     SELECT 1 FROM marketplace_tasks AS busy
-                    WHERE (busy.lease_owner = preferred.session_id OR busy.lease_profile = preferred.profile_id)
+                    WHERE (busy.lease_profile = preferred.profile_id
+                        OR (busy.lease_owner = preferred.session_id AND busy.lease_profile IS NULL))
                       AND busy.status IN (${LEASED})
                   )
               )

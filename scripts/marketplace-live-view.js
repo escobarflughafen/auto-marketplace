@@ -418,14 +418,15 @@ function createLiveViewApi(options = {}, env = process.env) {
   const RUN_RESUME_MS = 30 * 60 * 1000;
   const runPrefix = (browserId) => `live-${browserId}-`;
   const newRunId = (browserId) => `${runPrefix(browserId)}${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}`;
-  const collectDbReady = () => Boolean(options.db) && (!options.dbDialect || options.dbDialect === 'sqlite');
-  function recentRuns(browserId, limit = 20) {
+  // SQLite, or the PostgreSQL runtime (its pool and stores); see marketplace-manual-capture.js
+  const collectDbReady = () => Boolean(options.db) && (options.dbDialect !== 'postgres' || Boolean(options.db.pool));
+  async function recentRuns(browserId, limit = 20) {
     if (!collectDbReady()) return [];
-    return require('./marketplace-homepage-db').listListingEventRuns(options.db, { prefix: runPrefix(browserId), limit });
+    return require('./marketplace-manual-capture').listCollectRuns(options.db, { prefix: runPrefix(browserId), limit });
   }
-  function currentRun(browserId, { create = false } = {}) {
+  async function currentRun(browserId, { create = false } = {}) {
     if (collectRuns.has(browserId)) return collectRuns.get(browserId);
-    const latest = recentRuns(browserId, 1)[0];
+    const latest = (await recentRuns(browserId, 1))[0];
     let runId = latest && Date.now() - Date.parse(latest.last_event_at) < RUN_RESUME_MS ? latest.run_id : '';
     if (!runId && create) runId = newRunId(browserId);
     if (runId) collectRuns.set(browserId, runId);
@@ -527,9 +528,7 @@ function createLiveViewApi(options = {}, env = process.env) {
   // ---- collect the page on screen (see marketplace-manual-capture.js)
   async function capturePage(browser, page) {
     if (!options.db) throw Object.assign(new Error('Page collection is not available here'), { status: 501 });
-    if (options.dbDialect && options.dbDialect !== 'sqlite') {
-      throw Object.assign(new Error('Page collection needs the SQLite deployment'), { status: 501 });
-    }
+    if (!collectDbReady()) throw Object.assign(new Error('Page collection is not available here'), { status: 501 });
     const { chromium } = require('playwright');
     const { captureMarketplacePage } = require('./marketplace-manual-capture');
     const remote = await chromium.connectOverCDP(`http://127.0.0.1:${browser.port}`, { timeout: 10000 });
@@ -539,7 +538,7 @@ function createLiveViewApi(options = {}, env = process.env) {
         const info = await session.send('Target.getTargetInfo').catch(() => null);
         await session.detach().catch(() => {});
         if (info?.targetInfo?.targetId === page.targetId) {
-          const runId = currentRun(browser.id, { create: true });
+          const runId = await currentRun(browser.id, { create: true });
           const tapped = tap.responses(browser.id, page.targetId);
           const result = await captureMarketplacePage(candidate, options.db, { rootDir, runId, workerId: `live-view:${browser.id}`, browserId: browser.id, tapped });
           log(`live_view_page_collected browser=${browser.id} run=${runId} type=${result.type} stored=${result.stored} cards=${result.cards ?? ''} listing=${result.listingId || ''} related=${result.relatedCards ?? ''} tapped=${tapped.length} reloaded=${result.reloaded ?? ''}`);
@@ -717,7 +716,7 @@ function createLiveViewApi(options = {}, env = process.env) {
         const inUse = running || (exists && chromiumProfileInUse(dir));
         return { name, ...meta, exists, running, inUse };
       });
-      writeJson(response, 200, { enabled, settings, canControl: Boolean(access.canWrite), canCollect: Boolean(options.db) && (!options.dbDialect || options.dbDialect === 'sqlite'), profiles, profileDetails, browsers });
+      writeJson(response, 200, { enabled, settings, canControl: Boolean(access.canWrite), canCollect: collectDbReady(), profiles, profileDetails, browsers });
       return true;
     }
 
@@ -887,26 +886,29 @@ function createLiveViewApi(options = {}, env = process.env) {
 
     // collect sessions: the listings collected at a browser, and the events, per run (read-only tokens may look)
     if (pathname === '/api/live-collected' && request.method === 'GET') {
-      if (!collectDbReady()) { writeJson(response, 501, { error: 'Collected listings need the SQLite deployment' }); return true; }
+      if (!collectDbReady()) { writeJson(response, 501, { error: 'Collected listings are not available here' }); return true; }
       const browserId = String(requestUrl.searchParams.get('browser') || '');
       if (!SAFE_ID.test(browserId)) { writeJson(response, 400, { error: 'browser is required' }); return true; }
-      const current = currentRun(browserId);
-      const asked = String(requestUrl.searchParams.get('run') || '');
-      const runId = asked && asked.startsWith(runPrefix(browserId)) ? asked : current;
-      const db = require('./marketplace-homepage-db');
-      writeJson(response, 200, {
-        browser: browserId,
-        currentRunId: current,
-        runId,
-        runs: recentRuns(browserId),
-        items: runId ? db.listRunListings(options.db, runId) : [],
-        events: runId ? db.listRunEvents(options.db, runId) : [],
-      });
+      try {
+        const current = await currentRun(browserId);
+        const asked = String(requestUrl.searchParams.get('run') || '');
+        const runId = asked && asked.startsWith(runPrefix(browserId)) ? asked : current;
+        const collected = require('./marketplace-manual-capture');
+        const [runs, items, events] = await Promise.all([
+          recentRuns(browserId),
+          runId ? collected.listCollectedListings(options.db, runId) : [],
+          runId ? collected.listCollectedEvents(options.db, runId) : [],
+        ]);
+        writeJson(response, 200, { browser: browserId, currentRunId: current, runId, runs, items, events });
+      } catch (error) {
+        log(`live_view_collected_read_failed browser=${browserId} error=${JSON.stringify(error.message)}`);
+        writeJson(response, 500, { error: `Could not read the collected listings: ${error.message}` });
+      }
       return true;
     }
     if (pathname === '/api/live-collected/new' && request.method === 'POST') {
       if (!access.canWrite) { writeAuthError(response, access); return true; }
-      if (!collectDbReady()) { writeJson(response, 501, { error: 'Collected listings need the SQLite deployment' }); return true; }
+      if (!collectDbReady()) { writeJson(response, 501, { error: 'Collected listings are not available here' }); return true; }
       let body;
       try { body = await readJsonBody(request); } catch (error) { writeJson(response, 400, { error: error.message }); return true; }
       const browserId = String(body.browser || '');

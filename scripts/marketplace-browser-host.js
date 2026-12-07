@@ -287,6 +287,11 @@ async function resolveListing(context, listing, capture) {
       },
     });
     activePage = result.page || activePage;
+    // A capture now reads the listing before the page has finished loading: give the main
+    // photo a moment to paint so the screenshot is not blank.
+    await Promise.resolve(activePage.waitForFunction?.(() => Array.from(document.images)
+      .some((img) => img.getBoundingClientRect().width >= 200 && img.complete && img.naturalWidth > 0),
+    undefined, { timeout: 800, polling: 50 })).catch(() => {});
     const shot = await activePage.screenshot({ type: 'jpeg', quality: 60, timeout: 10_000 }).catch(() => null);
     return {
       title: result.detailRecord.title,

@@ -7,7 +7,10 @@ import {
   listingResolveMode,
   listingSiteLink,
   mergeResolverStatuses,
-} from './listing-components.js?v=listing-site-link-20261204';
+  RESOLVE_TASK_DONE,
+  resolveTaskText,
+  resolveTaskTone,
+} from './listing-components.js?v=resolve-status-20261207';
 
 const SORT_BY_FIELD = {
   listing_id: 'id',
@@ -2440,7 +2443,6 @@ export function createListingsViewer(config = {}) {
 
   // Single-listing Resolve/Update runs as a queued task: follow it, then reload
   // the table (same page) so the row and its open detail pane show the result.
-  const RESOLVE_TASK_DONE = ['succeeded', 'failed', 'cancelled'];
   const resolveTaskTimers = new Map();
 
   function resolveTaskMessage(task, listingId) {
@@ -2450,25 +2452,6 @@ export function createListingsViewer(config = {}) {
     if (task.status === 'cancelled') return `${what}: cancelled.`;
     if (task.status === 'failed') return `${what}: failed${task.lastError ? ` - ${task.lastError}` : ''}.`;
     return `${what}: a worker is opening it - the Live tab shows the page.`;
-  }
-
-  function paneResolveText(task, elapsedMs) {
-    const ref = task.ref ? `${task.ref} ` : '';
-    if (task.status === 'succeeded') return `${ref}Resolved.`;
-    if (task.status === 'failed') return `${ref}Failed${task.lastError ? `: ${task.lastError}` : '.'}`;
-    if (task.status === 'cancelled') return `${ref}Cancelled.`;
-    if (task.status === 'queued') {
-      const retry = task.attempt > 0 ? ` (try ${task.attempt + 1} of ${task.maxAttempts}${task.lastError ? `; last: ${task.lastError}` : ''})` : '';
-      const slow = elapsedMs > 15_000 && !task.attempt ? ' No worker has taken it yet; check the Workers tab.' : '';
-      return `${ref}Waiting for a worker…${retry}${slow}`;
-    }
-    return `${ref}A worker is opening the listing…`;
-  }
-
-  function paneResolveTone(task) {
-    if (task.status === 'succeeded') return 'done';
-    if (task.status === 'failed' || task.status === 'cancelled') return 'error';
-    return 'processing';
   }
 
   function watchResolveTask(taskId, listingId) {
@@ -2492,7 +2475,7 @@ export function createListingsViewer(config = {}) {
         lastStatus = task.status;
         renderResolveControls(resolveTaskMessage(task, listingId));
       }
-      if (task) showPaneResolve(listingId, paneResolveText(task, Date.now() - startedAt), paneResolveTone(task), !RESOLVE_TASK_DONE.includes(task.status));
+      if (task) showPaneResolve(listingId, resolveTaskText(task, Date.now() - startedAt), resolveTaskTone(task), !RESOLVE_TASK_DONE.includes(task.status));
       if (task && RESOLVE_TASK_DONE.includes(task.status)) {
         resolveTaskTimers.delete(taskId);
         await state.table?.replaceData?.();
