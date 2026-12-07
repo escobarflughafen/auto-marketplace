@@ -867,7 +867,7 @@ async function main() {
     `backlog_start db_path=${options.dbPath} mode=${options.drain ? 'drain' : options.once ? 'once' : 'continuous'} poll_interval_seconds=${options.pollIntervalSeconds} poll_jitter_min=${options.pollJitterMin} poll_jitter_max=${options.pollJitterMax} item_delay_seconds=${options.itemDelaySeconds} item_jitter_min=${options.itemJitterMin} item_jitter_max=${options.itemJitterMax} batch_size=${options.batchSize} limit=${options.limit} status_filter=${options.statusFilter || 'all'} source_filter=${options.sourceFilter || 'n/a'} keyword_filter=${options.keywordFilter || 'n/a'} backlog_order=${options.backlogOrder} seen_time_field=${options.seenTimeField} seen_after=${options.seenAfter || 'n/a'} seen_before=${options.seenBefore || 'n/a'} listing_ids=${options.listingIds.length} resolve_inactive=${options.resolveInactive} worker_id=${options.workerId} headless=${options.headless} auth_mode=${options.authMode} use_credentials=${options.useCredentials} screenshot_format=${options.screenshotFormat} screenshot_quality=${options.screenshotQuality} screenshot_full_page=${options.screenshotFullPage} artifact_budget_kb=${options.artifactBudgetKb} capture_thumbnails=${options.captureThumbnails} worker_screenshot_interval_seconds=${options.workerScreenshotIntervalSeconds} worker_screenshot_history_limit=${options.workerScreenshotHistoryLimit} worker_screenshot_format=${options.workerScreenshotFormat} worker_screenshot_quality=${options.workerScreenshotQuality}`,
   );
 
-  const { db } = openMarketplaceHomepageDatabase(options.dbPath);
+  const { db } = openMarketplaceHomepageDatabase({ dbPath: options.dbPath, dialect: 'sqlite' });
   const lifecycle = {
     shutdownRequested: false,
     signal: '',

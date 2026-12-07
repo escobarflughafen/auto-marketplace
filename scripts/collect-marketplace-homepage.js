@@ -783,7 +783,7 @@ async function runCycle(page, db, options, lifecycle = null) {
 // feed, or the keyword searches in options.keywordTargets. It works in the browser's tab
 // and leaves the results on screen, so the Live view shows what the worker is doing.
 async function runFacebookCollectTask(context, options) {
-  const { db } = openMarketplaceHomepageDatabase(options.dbPath);
+  const { db } = openMarketplaceHomepageDatabase({ dbPath: options.dbPath, dialect: 'sqlite' });
   try {
     const page = context.pages().find((candidate) => !candidate.isClosed()) || await context.newPage();
     const result = await runCycle(page, db, options);
@@ -820,7 +820,7 @@ async function main() {
     `collector_start db_path=${options.dbPath} refresh_seconds=${options.refreshSeconds} refresh_jitter_min=${options.refreshJitterMin} refresh_jitter_max=${options.refreshJitterMax} target_mode=${options.keywordTargets.length ? 'keyword_targets' : 'homepage'} keyword_targets=${options.keywordTargets.length} max_items=${options.collectAll ? 'all' : options.maxItems} collect_all=${options.collectAll} first_load_only=${options.firstLoadOnly} initial_load_wait_ms=${options.initialLoadWaitMs} headless=${options.headless} location="${options.location || ''}" radius_miles=${options.radiusMiles} auth_mode=${options.authMode} use_credentials=${options.useCredentials} worker_id=${options.workerId} worker_screenshot_interval_seconds=${options.workerScreenshotIntervalSeconds} worker_screenshot_history_limit=${options.workerScreenshotHistoryLimit} worker_screenshot_format=${options.workerScreenshotFormat} worker_screenshot_quality=${options.workerScreenshotQuality}`,
   );
 
-  const { db } = openMarketplaceHomepageDatabase(options.dbPath);
+  const { db } = openMarketplaceHomepageDatabase({ dbPath: options.dbPath, dialect: 'sqlite' });
   const resolvedUserDataDir = path.isAbsolute(options.userDataDir)
     ? options.userDataDir
     : path.join(process.cwd(), options.userDataDir);

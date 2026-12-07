@@ -235,3 +235,21 @@ test('marketplace-task-store persists facebook_explore seeding, random-walk cand
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('openMarketplaceHomepageDatabase honors explicit sqlite dialect even when MARKETPLACE_DB_DIALECT=postgres', () => {
+  const { openMarketplaceHomepageDatabase, closeMarketplaceHomepageDatabase } = require('../scripts/marketplace-homepage-db');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-sqlite-override-'));
+  const dbPath = path.join(dir, 'scratch.db');
+  const prev = process.env.MARKETPLACE_DB_DIALECT;
+  process.env.MARKETPLACE_DB_DIALECT = 'postgres';
+  try {
+    const opened = openMarketplaceHomepageDatabase({ dbPath, dialect: 'sqlite' });
+    assert.equal(opened.dialect, 'sqlite');
+    assert.equal(typeof opened.db.prepare, 'function');
+    closeMarketplaceHomepageDatabase(opened.db);
+  } finally {
+    if (prev === undefined) delete process.env.MARKETPLACE_DB_DIALECT;
+    else process.env.MARKETPLACE_DB_DIALECT = prev;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

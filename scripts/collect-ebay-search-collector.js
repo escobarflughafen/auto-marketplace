@@ -938,7 +938,7 @@ async function main() {
     `ebay_search_collector_start db_path=${options.dbPath} seed_query="${options.query}" seed_queries=${JSON.stringify(options.seedQueries)} max_pages=${options.maxPages} min_price=${options.minPrice ?? ''} max_price=${options.maxPrice ?? ''} refresh_seconds=${options.refreshSeconds} refresh_jitter_min=${options.refreshJitterMin} refresh_jitter_max=${options.refreshJitterMax} max_items=${options.collectAll ? 'all' : options.maxItems} collect_all=${options.collectAll} headless=${options.headless} worker_id=${options.workerId} worker_screenshot_interval_seconds=${options.workerScreenshotIntervalSeconds} worker_screenshot_history_limit=${options.workerScreenshotHistoryLimit} worker_screenshot_format=${options.workerScreenshotFormat} worker_screenshot_quality=${options.workerScreenshotQuality}`,
   );
 
-  const { db } = openMarketplaceHomepageDatabase(options.dbPath);
+  const { db } = openMarketplaceHomepageDatabase({ dbPath: options.dbPath, dialect: 'sqlite' });
   const resolvedUserDataDir = path.isAbsolute(options.userDataDir)
     ? options.userDataDir
     : path.join(process.cwd(), options.userDataDir);

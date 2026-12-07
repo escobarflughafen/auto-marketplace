@@ -319,7 +319,7 @@ async function handleCommands(page, db, options, state) {
 }
 
 async function run(options) {
-  const { db } = openMarketplaceHomepageDatabase(options.dbPath);
+  const { db } = openMarketplaceHomepageDatabase({ dbPath: options.dbPath, dialect: 'sqlite' });
   const resolvedUserDataDir = resolvePath(options.userDataDir);
   let browser = null;
   let context = null;
