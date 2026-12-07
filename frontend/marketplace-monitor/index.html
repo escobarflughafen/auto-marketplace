@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=adaptive-detail-20261206">
+  <link rel="stylesheet" href="/app/styles.css?v=fb-explore-20261207">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -413,6 +413,7 @@
               <select name="kind" disabled>
                 <option value="search">Search</option>
                 <option value="homepage">Homepage</option>
+                <option value="explore">Explore</option>
               </select>
             </label>
             <label class="settings-field">Site
@@ -421,7 +422,9 @@
                 <option value="facebook">Facebook</option>
               </select>
             </label>
-            <label class="settings-field task-query-field">Search keywords<input type="text" name="query" required maxlength="300" placeholder="e.g. Pentax 67" disabled></label>
+            <label class="settings-field task-query-field"><span data-task-query-label>Search keywords</span><input type="text" name="query" required maxlength="300" placeholder="e.g. Pentax 67" disabled></label>
+            <label class="settings-field" data-task-explore-field hidden>Area<input type="text" name="area" maxlength="80" placeholder="e.g. vancouver" disabled></label>
+            <label class="settings-field" data-task-explore-field hidden>Random walks / seed<input type="number" name="randomWalksBetweenSeeds" min="0" max="20" step="1" inputmode="numeric" placeholder="1 (default)" disabled></label>
             <label class="settings-field">Max listings<input type="number" name="maxItems" min="1" step="1" inputmode="numeric" disabled></label>
             <label class="settings-field"><span id="taskScheduleLabel">Schedule</span>
               <select name="frequency" aria-labelledby="taskScheduleLabel" disabled></select>
@@ -477,6 +480,7 @@
               <option value="">Any</option>
               <option value="search">Search</option>
               <option value="homepage">Homepage</option>
+              <option value="explore">Explore</option>
               <option value="detail">Resolve</option>
             </select></label>
             <button type="reset" class="secondary">Clear</button>
@@ -861,6 +865,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=adaptive-detail-20261206"></script>
+  <script type="module" src="/app/app.js?v=fb-explore-20261207"></script>
 </body>
 </html>

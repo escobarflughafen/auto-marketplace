@@ -84,8 +84,10 @@ function parseKeywordTargets(rawValue) {
     if (!keyword) {
       throw new Error(`Expected --keyword-targets row ${index + 1} to include keyword`);
     }
+    const area = normalizeOptionalText(row.area);
     const target = {
       keyword,
+      ...(area ? { area } : {}),
       location: normalizeOptionalText(row.location),
       minPrice: parseOptionalPositiveInteger(row.minPrice ?? row.min_price, `keyword target ${index + 1} minPrice`),
       maxPrice: parseOptionalPositiveInteger(row.maxPrice ?? row.max_price, `keyword target ${index + 1} maxPrice`),
@@ -101,6 +103,9 @@ function parseKeywordTargets(rawValue) {
 }
 
 function marketplaceAreaForKeywordTarget(target, fallbackLocation = '') {
+  if (target.area) {
+    return getKnownMarketplaceAreaFromLocation(target.area) || String(target.area).trim().toLowerCase();
+  }
   return getKnownMarketplaceAreaFromLocation(target.location)
     || getKnownMarketplaceAreaFromLocation(fallbackLocation)
     || '';

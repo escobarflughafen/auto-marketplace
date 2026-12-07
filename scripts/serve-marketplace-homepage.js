@@ -1,6 +1,12 @@
 const { summarizeListingPriceCounts, normalizeCountRows } = require('./marketplace-price-review');
 const { createLocalWorkers, createLocalWorkersApi } = require('./marketplace-local-workers');
 const { createLiveViewApi } = require('./marketplace-live-view');
+const {
+  buildFacebookExploreAdapterArgs,
+  normalizeFacebookArea,
+  parseRandomWalksBetweenSeeds,
+  parseSeedQueries,
+} = require('./marketplace-facebook-explorer');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
@@ -4219,6 +4225,42 @@ function buildMarketplaceTask(id, body = {}) {
     ];
     return buildScheduledGoofishTask(id, { ...body, args });
   }
+  if (kind === 'facebook_explore') {
+    const seedQueries = parseSeedQueries(body.seedQueries ?? body.query);
+    if (!seedQueries.length) throw workflowArgError('Facebook explore needs at least one seed keyword.');
+    const area = normalizeFacebookArea(body.area ?? body.location ?? '');
+    const randomWalksBetweenSeeds = parseRandomWalksBetweenSeeds(body.randomWalksBetweenSeeds);
+    const maxItems = taskMaxItems(body, FACEBOOK_TASK_DEFAULT_ITEMS, FACEBOOK_TASK_MAX_ITEMS);
+    const adapterArgs = buildFacebookExploreAdapterArgs({ query: seedQueries[0], area, maxItems });
+    const dedupeInput = { seedQueries, area, randomWalksBetweenSeeds, maxItems };
+    return normalizeTaskEnvelope({
+      exchangeType: 'task',
+      schemaVersion: 'remote-worker-task@1',
+      taskId: id,
+      taskSource: 'marketplace-workflow',
+      taskType: 'collect_search_results',
+      workerType: 'collector',
+      strategy: kind,
+      dedupeKey: `${kind}:${crypto.createHash('sha256').update(safeJson(dedupeInput)).digest('hex')}`,
+      entityType: 'workflow_run',
+      entityId: kind,
+      lease: { requestedSeconds: 900 },
+      payload: {
+        kind,
+        workflowLabel: 'Facebook explore',
+        source: 'search',
+        query: seedQueries[0],
+        seedQueries,
+        area,
+        randomWalksBetweenSeeds,
+        maxItems,
+        workerType: 'collector',
+        strategy: kind,
+        adapterArgs,
+        requestedBy: 'web-ui',
+      },
+    });
+  }
   if (kind !== 'facebook_homepage' && kind !== 'facebook_search') throw workflowArgError('Unknown kind of task.');
   const search = kind === 'facebook_search';
   const query = String(body.query || '').trim().slice(0, 300);
@@ -4855,6 +4897,10 @@ const TASK_OBSERVATION_SITES = {
     href: (listingId) => `https://www.facebook.com/marketplace/item/${listingId}/`,
   },
   facebook_search: {
+    site: 'Facebook', idPattern: /^[0-9]{6,25}$/, profileKey: 'facebookProfileId', source: () => 'search',
+    href: (listingId) => `https://www.facebook.com/marketplace/item/${listingId}/`,
+  },
+  facebook_explore: {
     site: 'Facebook', idPattern: /^[0-9]{6,25}$/, profileKey: 'facebookProfileId', source: () => 'search',
     href: (listingId) => `https://www.facebook.com/marketplace/item/${listingId}/`,
   },

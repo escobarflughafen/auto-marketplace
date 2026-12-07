@@ -5,8 +5,9 @@ const GOOFISH_RESOLVE = { workerType: 'resolver', strategy: 'goofish_detail' };
 const FACEBOOK_RESOLVE = { workerType: 'resolver', strategy: 'facebook_detail' };
 const FACEBOOK_HOMEPAGE = { workerType: 'collector', strategy: 'facebook_homepage' };
 const FACEBOOK_SEARCH = { workerType: 'collector', strategy: 'facebook_search' };
+const FACEBOOK_EXPLORE = { workerType: 'collector', strategy: 'facebook_explore' };
 // The kinds of work people can queue or schedule from the Tasks page.
-const TASK_KINDS = new Set(['goofish_search', 'facebook_homepage', 'facebook_search']);
+const TASK_KINDS = new Set(['goofish_search', 'facebook_homepage', 'facebook_search', 'facebook_explore']);
 // An idle worker's claim may wait this long for work (a long poll), so new work starts at once.
 const MAX_CLAIM_WAIT_MS = 25_000;
 
@@ -111,11 +112,11 @@ function registeredHostsFromCapabilities(capabilities) {
       const canResolve = kinds.has('resolve_backlog_listing');
       const siteCapabilities = site === 'goofish'
         ? [...(canCollect ? [GOOFISH_SEARCH] : []), ...(canResolve ? [GOOFISH_RESOLVE] : [])]
-        : [...(canResolve ? [FACEBOOK_RESOLVE] : []), ...(canCollect ? [FACEBOOK_HOMEPAGE, FACEBOOK_SEARCH] : [])];
+        : [...(canResolve ? [FACEBOOK_RESOLVE] : []), ...(canCollect ? [FACEBOOK_HOMEPAGE, FACEBOOK_SEARCH, FACEBOOK_EXPLORE] : [])];
       // Facebook listings and searches open signed out, so a profile for any other site can
       // run them in its browser (a Facebook profile already has them as its own work).
       const publicCapabilities = site !== 'facebook'
-        ? [...(canResolve ? [FACEBOOK_RESOLVE] : []), ...(canCollect ? [FACEBOOK_SEARCH] : [])]
+        ? [...(canResolve ? [FACEBOOK_RESOLVE] : []), ...(canCollect ? [FACEBOOK_SEARCH, FACEBOOK_EXPLORE] : [])]
         : [];
       if (!siteCapabilities.length && !publicCapabilities.length) continue;
       hosts.push({
@@ -145,7 +146,7 @@ function registeredHostsFromCapabilities(capabilities) {
     hosts.push({
       profileId: String(capabilities.facebookProfileId || ''),
       site: 'facebook',
-      capabilities: [FACEBOOK_RESOLVE, ...(canCollect ? [FACEBOOK_HOMEPAGE, FACEBOOK_SEARCH] : [])],
+      capabilities: [FACEBOOK_RESOLVE, ...(canCollect ? [FACEBOOK_HOMEPAGE, FACEBOOK_SEARCH, FACEBOOK_EXPLORE] : [])],
       publicCapabilities: [],
       resolving: true,
     });

@@ -5,6 +5,12 @@ const { isDeepStrictEqual } = require('node:util');
 const { DatabaseSync } = require('node:sqlite');
 const { normalizeTaskEnvelope } = require('./remote-worker-contracts');
 const { runPostgresTransaction } = require('./marketplace-postgres-runtime');
+const {
+  buildFacebookExploreAdapterArgs,
+  chooseNextExploreRound,
+  extractRandomWalkCandidates,
+  parseExplorerState,
+} = require('./marketplace-facebook-explorer');
 
 const ACTIVE = "'queued', 'leased', 'running', 'syncing'";
 const LEASED = "'leased', 'running', 'syncing'";
@@ -18,7 +24,8 @@ const SCHEMA = [
     interval_ms BIGINT NOT NULL CHECK (interval_ms > 0),
     next_run_at TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1,
-    max_attempts INTEGER NOT NULL CHECK (max_attempts > 0)
+    max_attempts INTEGER NOT NULL CHECK (max_attempts > 0),
+    state_json TEXT
   )`,
   `CREATE TABLE IF NOT EXISTS marketplace_tasks (
     id TEXT PRIMARY KEY,
@@ -207,7 +214,7 @@ function positiveInteger(value, label) {
 // Short, stable names people can say and search for: the kind of work, then six
 // characters derived from the full ID (e.g. GS-4K2Q9Z for a Goofish search).
 const REF_PREFIX = {
-  goofish_search: 'GS', goofish_detail: 'GD', facebook_detail: 'FD', facebook_homepage: 'FH', facebook_search: 'FS',
+  goofish_search: 'GS', goofish_detail: 'GD', facebook_detail: 'FD', facebook_homepage: 'FH', facebook_search: 'FS', facebook_explore: 'FE',
 };
 function shortRef(prefix, id) {
   const digest = createHash('sha256').update(String(id)).digest();
@@ -427,6 +434,10 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       else if (!(await query('PRAGMA table_info(marketplace_task_workers)')).some((column) => column.name === 'marketplace')) {
         await query("ALTER TABLE marketplace_task_workers ADD COLUMN marketplace TEXT NOT NULL DEFAULT 'goofish'");
       }
+      if (postgres) await query('ALTER TABLE marketplace_task_schedules ADD COLUMN IF NOT EXISTS state_json TEXT');
+      else if (!(await query('PRAGMA table_info(marketplace_task_schedules)')).some((column) => column.name === 'state_json')) {
+        await query('ALTER TABLE marketplace_task_schedules ADD COLUMN state_json TEXT');
+      }
       await query(`CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_key
         ON marketplace_tasks(active_key) WHERE active_key IS NOT NULL AND status IN (${ACTIVE})`);
     });
@@ -476,6 +487,65 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     }
   }
 
+  async function pickRandomBagKeyword(query, excludeKeyword = '') {
+    const hasTable = postgres
+      ? Boolean((await query("SELECT to_regclass('search_title_bag') AS tbl"))[0]?.tbl)
+      : Boolean((await query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'search_title_bag'"))[0]?.name);
+    if (!hasTable) return '';
+    const exclude = String(excludeKeyword || '').trim().toLowerCase();
+    const rows = exclude
+      ? await query('SELECT keyword FROM search_title_bag WHERE times_seen >= 1 AND normalized_keyword != ? ORDER BY RANDOM() LIMIT 1', exclude)
+      : await query('SELECT keyword FROM search_title_bag WHERE times_seen >= 1 ORDER BY RANDOM() LIMIT 1');
+    return rows[0]?.keyword ? String(rows[0].keyword) : '';
+  }
+
+  async function materializeScheduleTask(query, sched, now, extraPayload = {}) {
+    const parsed = JSON.parse(sched.envelope_json);
+    if (parsed.strategy !== 'facebook_explore') {
+      return {
+        ...parsed,
+        taskId: randomUUID(),
+        createdAt: now,
+        payload: { ...(parsed.payload || {}), ...extraPayload },
+      };
+    }
+    const payload = parsed.payload || {};
+    const seedQueries = Array.isArray(payload.seedQueries) && payload.seedQueries.length
+      ? payload.seedQueries
+      : (payload.query ? [payload.query] : []);
+    const randomWalksBetweenSeeds = Number.isInteger(payload.randomWalksBetweenSeeds)
+      ? payload.randomWalksBetweenSeeds
+      : 1;
+    const area = String(payload.area || '').trim();
+    const maxItems = Number.isInteger(payload.maxItems) ? payload.maxItems : 60;
+    const state = parseExplorerState(sched.state_json);
+    const needsBagFallback = (state.randomWalksRemaining || 0) > 0
+      && (!Array.isArray(state.randomWalkCandidates) || state.randomWalkCandidates.length === 0);
+    const bagKeyword = needsBagFallback ? await pickRandomBagKeyword(query, state.lastQuery || '') : '';
+    const plan = chooseNextExploreRound({
+      seedQueries,
+      randomWalksBetweenSeeds,
+      state,
+      bagKeyword,
+      rng,
+    });
+    await query('UPDATE marketplace_task_schedules SET state_json = ? WHERE id = ?', JSON.stringify(plan.nextState), sched.id);
+    return {
+      ...parsed,
+      taskId: randomUUID(),
+      createdAt: now,
+      payload: {
+        ...payload,
+        ...extraPayload,
+        query: plan.query,
+        querySource: plan.querySource,
+        roundNumber: plan.roundNumber,
+        area,
+        adapterArgs: buildFacebookExploreAdapterArgs({ query: plan.query, area, maxItems }),
+      },
+    };
+  }
+
   function materializeDue(nowMs = clock()) {
     const now = iso(nowMs);
     return transaction(async (query) => {
@@ -495,7 +565,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           WHERE id = ? AND enabled = 1 AND next_run_at = ? RETURNING id
         `, iso(nowMs + Number(row.interval_ms)), row.id, row.next_run_at);
         if (!updated) continue;
-        const task = { ...JSON.parse(row.envelope_json), taskId: randomUUID(), createdAt: now };
+        const task = await materializeScheduleTask(query, row, now);
         tasks.push(await insertTask(query, task, { scheduleId: row.id, maxAttempts: Number(row.max_attempts) }, now));
       }
       return tasks;
@@ -845,7 +915,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
             WHERE id = ? AND enabled = 1 AND next_run_at = ? RETURNING id
           `, iso(nowMs + nextDelay), sched.id, sched.next_run_at);
           if (!advanced) continue;
-          const task = { ...parsed, taskId: randomUUID(), createdAt: now };
+          const task = await materializeScheduleTask(query, sched, now);
           const matchingHosts = eligibleHosts.filter((host) => host.claimable.some(
             (cap) => cap.workerType === task.workerType && cap.strategy === task.strategy,
           ));
@@ -943,6 +1013,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       intervalMs: Number(row.interval_ms),
       nextRunAt: row.next_run_at,
       enabled: Number(row.enabled) === 1,
+      ...(row.state_json ? { explorerState: parseExplorerState(row.state_json) } : {}),
       latestTask: row.latest_id ? {
         id: row.latest_id,
         ref: taskRef(task.strategy, row.latest_id),
@@ -1004,8 +1075,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         const [active] = await query(`SELECT id FROM marketplace_tasks WHERE schedule_id = ? AND status IN (${ACTIVE})`, id);
         if (active) throw conflict('This schedule already has a run queued or in progress.', 'schedule_run_active');
         const now = iso(clock());
-        const stored = JSON.parse(row.envelope_json);
-        const task = { ...stored, taskId: randomUUID(), createdAt: now, payload: { ...(stored.payload || {}), manualTrigger: true } };
+        const task = await materializeScheduleTask(query, row, now, { manualTrigger: true });
         return insertTask(query, task, { scheduleId: id, maxAttempts: Number(row.max_attempts) }, now);
       }).then(announceWork);
     },
@@ -1310,6 +1380,16 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           await query('UPDATE marketplace_task_attempts SET ended_at = ?, outcome = ?, error = ? WHERE lease_id = ?',
             iso(now), success ? 'succeeded' : 'failed', error, lease.leaseId);
           const finishedEnvelope = JSON.parse(rows[0].envelope_json);
+          if (success && rows[0].schedule_id != null && rows[0].strategy === 'facebook_explore' && observations.length) {
+            const candidates = extractRandomWalkCandidates(observations);
+            if (candidates.length) {
+              const [schedRow] = await query('SELECT state_json FROM marketplace_task_schedules WHERE id = ?', rows[0].schedule_id);
+              if (schedRow) {
+                const nextState = { ...parseExplorerState(schedRow.state_json), randomWalkCandidates: candidates };
+                await query('UPDATE marketplace_task_schedules SET state_json = ? WHERE id = ?', JSON.stringify(nextState), rows[0].schedule_id);
+              }
+            }
+          }
           if (rows[0].schedule_id != null && rows[0].worker_type === 'collector' && !finishedEnvelope?.payload?.manualTrigger) {
             const finishedWorkerId = worker?.worker_id
               || (await query('SELECT worker_id FROM marketplace_task_workers WHERE session_id = ? LIMIT 1', lease.sessionId))[0]?.worker_id
