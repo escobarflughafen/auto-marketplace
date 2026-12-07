@@ -769,6 +769,7 @@ export function createListingsViewer(config = {}) {
     snapshotMeta: document.getElementById('snapshotMeta'),
     snapshotImageWrap: document.getElementById('snapshotImageWrap'),
     snapshotResolveStatus: document.getElementById('snapshotResolveStatus'),
+    snapshotKpis: document.getElementById('snapshotKpis'),
     snapshotDetails: document.getElementById('snapshotDetails'),
     snapshotLinks: document.getElementById('snapshotLinks'),
     listingStatusTools: document.getElementById('listingStatusTools'),
@@ -1527,65 +1528,152 @@ export function createListingsViewer(config = {}) {
     els.snapshotPanel.style.setProperty('--snapshot-top', `${top}px`);
   }
 
-  function renderSnapshotPanel(row) {
+  function syncListingRestUrl(listingId, { replace = false } = {}) {
+    const nextHash = listingId
+      ? `#/listings/${encodeURIComponent(listingId)}`
+      : '#/listings';
+    if (window.location.hash === nextHash) return;
+    if (window.location.pathname && /^\/listings\/[^/]+$/.test(window.location.pathname) && !listingId) {
+      window.history.replaceState(null, '', `/${window.location.search}${nextHash}`);
+      return;
+    }
+    if (replace) window.history.replaceState(null, '', nextHash);
+    else window.history.pushState(null, '', nextHash);
+  }
+
+  function renderSnapshotPanel(row, options = {}) {
     if (!row) {
+      const wasOpen = Boolean(state.selectedSnapshotListingId);
       state.selectedSnapshotListingId = '';
       els.snapshotPanel.hidden = true;
       els.listingsMain.classList.remove('snapshot-open');
       document.body.classList.remove('listing-pov-open');
       els.snapshotPanel.style.removeProperty('--snapshot-top');
+      if (wasOpen && options.syncUrl !== false && /^#\/listings\/(?!backlog$|resolve-queue$|queue-audit$)[^/]+$/.test(window.location.hash)) {
+        syncListingRestUrl('', { replace: Boolean(options.replaceUrl) });
+      }
+      setTimeout(() => resizeListingsTable(), 0);
       return;
     }
 
     const drill = snapshotDrillQueries(row);
     const resolved = isResolvedPovRow(row);
+    const titleText = displayTitleForRow(row);
     state.selectedSnapshotListingId = row.listing_id || '';
     els.snapshotPanel.hidden = false;
     els.listingsMain.classList.add('snapshot-open');
     document.body.classList.add('listing-pov-open');
+    if (options.syncUrl !== false && row.listing_id) {
+      syncListingRestUrl(row.listing_id, { replace: Boolean(options.replaceUrl) });
+    }
     positionSnapshotPanel();
-    els.snapshotTitle.textContent = displayTitleForRow(row);
+    els.snapshotTitle.textContent = titleText;
     els.snapshotMeta.textContent = `${row.listing_id} · ${row.detail_status} · ${row.source || 'unknown source'}${row.source_keyword ? ' · ' + row.source_keyword : ''}`;
     const screenshotUrl = row.screenshotUrl ? apiUrl(row.screenshotUrl) : '';
     const snapshotUrl = row.snapshotUrl ? apiUrl(row.snapshotUrl) : '';
+    els.snapshotImageWrap.classList.toggle('is-empty', !screenshotUrl);
     els.snapshotImageWrap.innerHTML = screenshotUrl
       ? `<a href="${escapeHtml(screenshotUrl)}" target="_blank" rel="noreferrer"><img class="snapshot-image" src="${escapeHtml(screenshotUrl)}" alt="Worker screenshot for ${escapeHtml(row.listing_id)}"></a>`
-      : '<div class="empty-state">Worker screenshot appears after detail capture. Current row data is shown below.</div>';
+      : '<div class="empty-state">No worker screenshot yet. Click Resolve to capture full listing details and photos.</div>';
     loadListingPhotos(row.listing_id, Boolean(screenshotUrl));
-    const details = [
-      resolved ? null : ['Detail capture', 'Available row data is shown until capture completes.'],
-      ['Status', row.detail_status, drill.status],
-      ['Resolver', listingResolverStatusText(row)],
-      ['Resolver started', formatDate(row.resolver_workflow_started_at)],
-      ['Resolver updated', formatDate(row.resolver_workflow_updated_at || row.resolver_updated_at)],
-      ['Title', displayTitleForRow(row)],
-      ['Card title', row.card_title],
-      ['Card text', row.card_text],
-      ['Price', row.detail_price || (row.numeric_price != null ? formatListingMoney(Number(row.numeric_price), row.price_currency) : '')],
-      ['Location', row.detail_location, drill.location],
-      ['Condition', row.detail_condition],
-      ['Seller', row.detail_seller_name, drill.seller],
-      ['Source', row.source, drill.source],
-      ['Keyword', row.source_keyword, drill.keyword],
-      ['Rank', row.last_seen_rank],
-      ['Attempts', row.detail_attempts],
-      ['Last error', row.detail_last_error],
-      ['First seen', formatDate(row.first_seen_at)],
-      ['Last seen', formatDate(row.last_seen_at)],
-      ['Completed', formatDate(row.detail_completed_at)],
-    ].filter((item) => item && item[1] !== undefined && item[1] !== null && item[1] !== '');
-    els.snapshotDetails.innerHTML = details.map(([label, value, drillQuery]) => (
-      `<dt>${escapeHtml(label)}</dt><dd>${drillQuery ? drillLink(value, drillQuery) : escapeHtml(value)}</dd>`
+
+    const priceText = row.detail_price || (row.numeric_price != null ? formatListingMoney(Number(row.numeric_price), row.price_currency) : '—');
+    const sourceRankText = [row.source || '—', row.last_seen_rank != null ? `#${row.last_seen_rank}` : ''].filter(Boolean).join(' · ');
+    if (els.snapshotKpis) {
+      const statusTone = row.detail_status === 'done' ? 'done' : row.detail_status === 'error' ? 'error' : 'processing';
+      els.snapshotKpis.innerHTML = [
+        `<div class="snapshot-kpi"><span class="snapshot-kpi-label">Price</span><strong class="snapshot-kpi-value">${escapeHtml(priceText)}</strong></div>`,
+        `<div class="snapshot-kpi"><span class="snapshot-kpi-label">Status</span><strong class="snapshot-kpi-value snapshot-kpi-${statusTone}">${escapeHtml(row.detail_status || 'pending')}</strong></div>`,
+        `<div class="snapshot-kpi"><span class="snapshot-kpi-label">Source · Rank</span><strong class="snapshot-kpi-value">${escapeHtml(sourceRankText)}</strong></div>`,
+        `<div class="snapshot-kpi"><span class="snapshot-kpi-label">Last seen</span><strong class="snapshot-kpi-value">${escapeHtml(formatDate(row.last_seen_at) || '—')}</strong></div>`,
+      ].join('');
+    }
+
+    const filterEntries = (list) => list.filter((item) => item && item[1] !== undefined && item[1] !== null && item[1] !== '');
+    const sections = [
+      {
+        title: 'Listing Info',
+        rows: filterEntries([
+          ['Price', priceText !== '—' ? priceText : ''],
+          ['Location', row.detail_location, drill.location],
+          ['Condition', row.detail_condition],
+          ['Seller', row.detail_seller_name, drill.seller],
+          row.card_title && row.card_title.trim() !== titleText.trim() ? ['Card title', row.card_title] : null,
+          ['Card text', row.card_text],
+        ]),
+      },
+      {
+        title: 'Discovery & Capture',
+        rows: filterEntries([
+          resolved ? null : ['Detail capture', 'Available row data is shown until capture completes.'],
+          ['Status', row.detail_status, drill.status],
+          ['Resolver', listingResolverStatusText(row)],
+          ['Source', row.source, drill.source],
+          ['Keyword', row.source_keyword, drill.keyword],
+          ['Rank', row.last_seen_rank],
+          ['Attempts', row.detail_attempts],
+          ['Last error', row.detail_last_error],
+        ]),
+      },
+      {
+        title: 'Timeline',
+        rows: filterEntries([
+          ['First seen', formatDate(row.first_seen_at)],
+          ['Last seen', formatDate(row.last_seen_at)],
+          ['Completed', formatDate(row.detail_completed_at)],
+          ['Resolver started', formatDate(row.resolver_workflow_started_at)],
+          ['Resolver updated', formatDate(row.resolver_workflow_updated_at || row.resolver_updated_at)],
+        ]),
+      },
+    ].filter((section) => section.rows.length > 0);
+
+    els.snapshotDetails.innerHTML = sections.map((section) => (
+      `<section class="snapshot-detail-section">`
+      + `<h3 class="snapshot-section-heading">${escapeHtml(section.title)}</h3>`
+      + `<dl class="detail-list">`
+      + section.rows.map(([label, value, drillQuery]) => (
+        `<dt>${escapeHtml(label)}</dt><dd>${drillQuery ? drillLink(value, drillQuery) : escapeHtml(value)}</dd>`
+      )).join('')
+      + `</dl></section>`
     )).join('');
+
     els.snapshotLinks.innerHTML = [
-      row.listing_id ? `<button type="button" class="secondary snapshot-resolve-button" data-listing-id="${escapeHtml(row.listing_id)}">${escapeHtml(listingResolveActionLabel(row))}</button>` : '',
-      drill.cheaperSameKeyword ? drillLink('Cheaper, same keyword', drill.cheaperSameKeyword) : '',
-      drill.cheaperNearby ? drillLink('Cheaper nearby', drill.cheaperNearby) : '',
+      row.listing_id ? `<button type="button" class="snapshot-resolve-button" data-listing-id="${escapeHtml(row.listing_id)}">${escapeHtml(listingResolveActionLabel(row))}</button>` : '',
       listingSiteLink(row.href, escapeHtml),
       snapshotUrl ? `<a class="button-link" href="${escapeHtml(snapshotUrl)}" target="_blank" rel="noreferrer">Snapshot</a>` : '',
       screenshotUrl ? `<a class="button-link" href="${escapeHtml(screenshotUrl)}" target="_blank" rel="noreferrer">Screenshot</a>` : '',
+      drill.cheaperSameKeyword ? drillLink('Cheaper, same keyword', drill.cheaperSameKeyword) : '',
+      drill.cheaperNearby ? drillLink('Cheaper nearby', drill.cheaperNearby) : '',
     ].filter(Boolean).join('');
     applyPaneResolveStatus(row.listing_id);
+  }
+
+  async function openListingById(listingId, options = {}) {
+    const id = String(listingId || '').trim();
+    if (!id) {
+      renderSnapshotPanel(null, { syncUrl: false });
+      return;
+    }
+    const existing = state.rows.find((item) => item.listing_id === id)
+      || state.backlogRows.find((item) => item.listing_id === id)
+      || state.resolveQueueItems.find((item) => item.listing_id === id);
+    if (existing) {
+      renderSnapshotPanel(existing, options);
+      return;
+    }
+    try {
+      const payload = await fetchJson(`/api/listings/${encodeURIComponent(id)}`);
+      if (payload?.item) {
+        renderSnapshotPanel(payload.item, options);
+      }
+    } catch (error) {
+      renderSnapshotPanel({
+        listing_id: id,
+        detail_status: 'error',
+        card_title: `Listing ${id}`,
+        detail_last_error: error?.message || 'Could not load listing.',
+      }, options);
+    }
   }
 
   // What the pane's Resolve button shows while its task runs: the click gets an answer
@@ -3019,14 +3107,30 @@ export function createListingsViewer(config = {}) {
       await applyQuery(nextQuery);
     });
 
-    document.getElementById('closeSnapshotButton').addEventListener('click', () => {
+    const closeSnapshot = () => {
       state.selectedSnapshotListingId = '';
       renderSnapshotPanel(null);
+    };
+    document.getElementById('closeSnapshotButton').addEventListener('click', closeSnapshot);
+    document.getElementById('backToListingsButton')?.addEventListener('click', closeSnapshot);
+    document.getElementById('copySnapshotUrlButton')?.addEventListener('click', async (event) => {
+      const id = state.selectedSnapshotListingId;
+      if (!id) return;
+      const btn = event.currentTarget;
+      const restUrl = `${window.location.origin}/listings/${encodeURIComponent(id)}`;
+      try {
+        await navigator.clipboard.writeText(restUrl);
+        btn.textContent = 'Copied URL';
+        setTimeout(() => { btn.textContent = 'Copy URL'; }, 1500);
+      } catch {
+        window.prompt('Item URL:', restUrl);
+      }
     });
     els.snapshotPanel.addEventListener('click', (event) => {
       const drillButton = event.target.closest('[data-drill-query]');
       if (!drillButton) return;
       event.preventDefault();
+      renderSnapshotPanel(null);
       applyQuery(drillButton.dataset.drillQuery);
     });
     els.snapshotLinks.addEventListener('click', (event) => {
@@ -3120,6 +3224,8 @@ export function createListingsViewer(config = {}) {
     toggleSavedQueryOverview,
     setListingView,
     activeListingView,
+    openListingById,
+    closeListingDetail: () => renderSnapshotPanel(null, { syncUrl: false }),
     refreshAllListingsIfTotalChanged,
   };
 }

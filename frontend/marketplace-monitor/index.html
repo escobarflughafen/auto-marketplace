@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=top-progress-20261206">
+  <link rel="stylesheet" href="/app/styles.css?v=item-detail-page-20261206">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -108,21 +108,31 @@
           <div id="listingsTable" class="utility-table"></div>
         </div>
         <aside class="card snapshot-panel" id="snapshotPanel" hidden role="dialog" aria-labelledby="snapshotTitle">
+          <div class="snapshot-topbar">
+            <button type="button" class="secondary snapshot-back-button" id="backToListingsButton">← Back to listings</button>
+            <div class="snapshot-topbar-actions">
+              <button type="button" class="secondary" id="copySnapshotUrlButton">Copy URL</button>
+              <button type="button" class="secondary" id="closeSnapshotButton">Close</button>
+            </div>
+          </div>
           <div class="snapshot-header">
             <div>
-              <div class="label">Worker View</div>
+              <div class="label">Item Detail · Worker View</div>
               <h2 id="snapshotTitle">Listing snapshot</h2>
               <div class="process-meta" id="snapshotMeta"></div>
             </div>
-            <button type="button" class="secondary" id="closeSnapshotButton">Close</button>
           </div>
           <div class="view-progress-banner snapshot-resolve-status" id="snapshotResolveStatus" role="status" hidden></div>
+          <div class="builder-actions snapshot-action-bar" id="snapshotLinks"></div>
+          <div class="snapshot-kpis" id="snapshotKpis"></div>
           <div class="snapshot-grid">
-            <div class="snapshot-image-wrap" id="snapshotImageWrap"></div>
-            <div>
-              <div class="label">Details</div>
-              <dl class="detail-list" id="snapshotDetails"></dl>
-              <div class="builder-actions" id="snapshotLinks"></div>
+            <div class="snapshot-media-col">
+              <div class="label snapshot-col-label">Visual Evidence</div>
+              <div class="snapshot-image-wrap" id="snapshotImageWrap"></div>
+            </div>
+            <div class="snapshot-details-col">
+              <div class="label snapshot-col-label">Structured Details</div>
+              <div class="snapshot-details-groups" id="snapshotDetails"></div>
             </div>
           </div>
         </aside>
@@ -851,6 +861,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=top-progress-20261206"></script>
+  <script type="module" src="/app/app.js?v=item-detail-page-20261206"></script>
 </body>
 </html>

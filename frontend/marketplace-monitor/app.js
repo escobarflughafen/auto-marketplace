@@ -6793,11 +6793,29 @@ async function syncWorkflowsInBackground() {
   }
 }
 
+const RESERVED_LISTING_SEGMENTS = new Set(['backlog', 'resolve-queue', 'queue-audit']);
+
+function extractListingDetailId(value = window.location.hash) {
+  const rawHash = String(value || '').replace(/^#/, '').split('?')[0].replace(/\/+$/, '');
+  const hashMatch = rawHash.match(/^\/listings\/([^/]+)$/);
+  if (hashMatch && !RESERVED_LISTING_SEGMENTS.has(hashMatch[1])) {
+    try { return decodeURIComponent(hashMatch[1]); } catch { return hashMatch[1]; }
+  }
+  const pathMatch = String(window.location.pathname || '').replace(/\/+$/, '').match(/^\/listings\/([^/]+)$/);
+  if (pathMatch && !RESERVED_LISTING_SEGMENTS.has(pathMatch[1])) {
+    try { return decodeURIComponent(pathMatch[1]); } catch { return pathMatch[1]; }
+  }
+  return '';
+}
+
 function normalizeRoute(value = window.location.hash) {
   const raw = String(value || '').replace(/^#/, '').trim();
   const pathOnly = raw.split('?')[0].replace(/\/+$/, '') || DEFAULT_ROUTE;
   if (pathOnly === '/backlog') return '/listings/backlog';
   if (pathOnly === '/ops') return '/tasks';
+  if (/^\/listings\/[^/]+$/.test(pathOnly) && !RESERVED_LISTING_SEGMENTS.has(pathOnly.slice('/listings/'.length))) {
+    return pathOnly;
+  }
   return ROUTES[pathOnly] ? pathOnly : DEFAULT_ROUTE;
 }
 
@@ -6842,8 +6860,9 @@ function updateLocationRoute(routePath, options = {}) {
 }
 
 function activateRouteView(routePath, options = {}) {
+  const listingDetailId = extractListingDetailId(routePath);
   const normalized = normalizeRoute(routePath);
-  const route = ROUTES[normalized] || ROUTES[DEFAULT_ROUTE];
+  const route = ROUTES[normalized] || (listingDetailId ? ROUTES['/listings'] : ROUTES[DEFAULT_ROUTE]);
   for (const item of document.querySelectorAll('.tab')) {
     item.classList.toggle('active', item.dataset.panel === route.panel);
   }
@@ -6855,6 +6874,11 @@ function activateRouteView(routePath, options = {}) {
   document.body.classList.toggle('route-live', route.panel === 'livePanel');
   if (route.listingView) {
     listingsViewer.setListingView(route.listingView, { load: false, notify: false }).catch(() => {});
+  }
+  if (listingDetailId) {
+    listingsViewer.openListingById(listingDetailId, { syncUrl: false }).catch(() => {});
+  } else {
+    listingsViewer.closeListingDetail?.();
   }
   if (route.historyView) {
     setHistoryView(route.historyView);

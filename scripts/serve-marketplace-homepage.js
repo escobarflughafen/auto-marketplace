@@ -5170,7 +5170,7 @@ function createServer(options) {
       return;
     }
 
-    if (requestUrl.pathname === '/') {
+    if (requestUrl.pathname === '/' || /^\/listings\/[^/]+$/.test(requestUrl.pathname)) {
       serveStaticFrontend(response, 'index.html');
       return;
     }
@@ -5919,6 +5919,20 @@ function createServer(options) {
       writeJson(response, 200, {
         items: await listListingResolverAssignmentsAsync(db, normalizeListingIds(listingIds)),
       });
+      return;
+    }
+
+    const singleListingMatch = requestUrl.pathname.match(/^\/api\/listings\/([^/]+)$/);
+    if (singleListingMatch && request.method === 'GET') {
+      const listingId = decodeURIComponent(singleListingMatch[1]).trim();
+      const row = isPostgresRuntimeDb(db)
+        ? (await db.pool.query('SELECT * FROM homepage_listings WHERE listing_id = $1 LIMIT 1', [listingId])).rows[0] || null
+        : db.prepare('SELECT * FROM homepage_listings WHERE listing_id = ? LIMIT 1').get(listingId) || null;
+      if (!row) {
+        writeJson(response, 404, { error: `Listing ${listingId} not found.` });
+        return;
+      }
+      writeJson(response, 200, { item: enrichRowPaths(row) });
       return;
     }
 
