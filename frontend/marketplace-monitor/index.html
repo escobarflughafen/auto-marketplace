@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=unified-timetable-20261206">
+  <link rel="stylesheet" href="/app/styles.css?v=tasks-subtabs-20261206">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -388,12 +388,12 @@
       </section>
 
       <section class="panel" id="opsPanel">
+      <nav class="subtabs tasks-subtabs" role="tablist" aria-label="Tasks views">
+        <button type="button" class="subtab active" role="tab" aria-selected="true" data-timeline-tab="overview">Tasks</button>
+        <button type="button" class="subtab" role="tab" aria-selected="false" data-timeline-tab="timetable">Timetable</button>
+      </nav>
       <div class="ops-grid">
         <section class="card task-queue-card" id="taskQueue" aria-label="Marketplace tasks">
-          <div class="tasks-page-subtabs" role="tablist" aria-label="Tasks views">
-            <button type="button" class="timeline-subtab is-active" role="tab" aria-selected="true" data-timeline-tab="overview">Tasks</button>
-            <button type="button" class="timeline-subtab" role="tab" aria-selected="false" data-timeline-tab="timetable">Timetable</button>
-          </div>
           <p class="process-meta" data-task-status role="status"></p>
           <div data-timeline-panel="overview">
           <h2 data-task-form-title>New task</h2>
@@ -849,6 +849,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=unified-timetable-20261206"></script>
+  <script type="module" src="/app/app.js?v=tasks-subtabs-20261206"></script>
 </body>
 </html>

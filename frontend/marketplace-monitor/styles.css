@@ -4010,12 +4010,6 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   stroke-width: 1.5;
   outline: none;
 }
-.tasks-page-subtabs {
-  display: inline-flex;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  margin-bottom: 10px;
-}
 .timeline-section-head {
   display: flex;
   flex-wrap: wrap;
@@ -4026,30 +4020,6 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 }
 .timeline-section-head h3 {
   margin: 0;
-}
-.timeline-subtabs {
-  display: inline-flex;
-  border: 1px solid var(--line);
-  background: var(--surface);
-}
-.timeline-subtab {
-  border: 0;
-  border-right: 1px solid var(--line);
-  background: transparent;
-  color: var(--ink);
-  padding: 5px 14px;
-  font-size: 12px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  cursor: pointer;
-}
-.timeline-subtab:last-child {
-  border-right: 0;
-}
-.timeline-subtab.is-active {
-  background: var(--button-bg);
-  color: var(--button-ink);
 }
 .timetable-panel {
   margin-top: 4px;

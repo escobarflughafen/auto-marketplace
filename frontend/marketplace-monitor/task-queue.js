@@ -170,7 +170,8 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const taskElement = root.querySelector('[data-task-runs]');
   const timelineElement = root.querySelector('[data-task-timeline]');
   const timetableElement = root.querySelector('[data-task-timetable]');
-  const timelineTabButtons = [...root.querySelectorAll('[data-timeline-tab]')];
+  const panelScope = root.closest('.panel') || root;
+  const timelineTabButtons = [...panelScope.querySelectorAll('[data-timeline-tab]')];
   const openTimetableButton = root.querySelector('[data-open-timetable]');
   const timelinePanels = [...root.querySelectorAll('[data-timeline-panel]')];
   const ttPresetButtons = [...root.querySelectorAll('[data-tt-preset]')];
@@ -591,7 +592,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   function syncTimetableControls() {
     for (const btn of timelineTabButtons) {
       const active = btn.dataset.timelineTab === activeTimelineTab;
-      btn.classList.toggle('is-active', active);
+      btn.classList.toggle('active', active);
       btn.setAttribute('aria-selected', String(active));
     }
     for (const panel of timelinePanels) {
