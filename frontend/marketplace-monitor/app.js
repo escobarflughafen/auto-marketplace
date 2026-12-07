@@ -1,7 +1,7 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
 import { bindTaskQueue } from './task-queue.js?v=no-poll-flash-20261206';
 import { bindLocalWorkers } from './local-workers.js?v=no-poll-flash-20261206';
-import { createListingsViewer } from './listings-viewer.js?v=backlog-table-20261206';
+import { createListingsViewer } from './listings-viewer.js?v=price-currency-20261207';
 import {
   listingDisplayTitle,
   listingHasFetchedDetail,
@@ -10,7 +10,14 @@ import {
   listingResolveMode,
   listingSiteLink,
   mergeResolverStatuses,
-} from './listing-components.js?v=listing-site-link-20261204';
+} from './listing-components.js?v=resolve-status-20261207';
+import {
+  configureResolveStatus,
+  onResolveStatus,
+  resolveStatusFor,
+  setResolveStatus,
+  trackResolveTask,
+} from './resolve-status.js?v=resolve-tray-20261207';
 
 const WORKFLOW_DRAFTS_STORAGE_KEY = 'marketplace-monitor-workflow-drafts';
 const WORKFLOW_SELECTION_STORAGE_KEY = 'marketplace-monitor-selected-workflow';
@@ -45,6 +52,12 @@ const ROUTES = {
 const listingsViewer = createListingsViewer({
   routeQuerySource,
   onSavedQueriesChanged: handleSavedQueriesChanged,
+});
+
+// One tray shows every resolve this tab starts, whatever view is open; a click opens the listing.
+configureResolveStatus({
+  fetchJson,
+  onOpen: (listingId) => { window.location.hash = `#/listings/${encodeURIComponent(listingId)}`; },
 });
 
 function readJsonStorage(key, fallback) {
@@ -97,6 +110,7 @@ const store = {
   matchModeRequestSeq: 0,
   recommendationResolutionTimers: new Map(),
   recommendationDetailItemKey: '',
+  recommendationDetailListingId: '',
   pendingRecommendationAction: null,
   eventRegistry: [],
   purchaseHistoryLoaded: false,
@@ -229,6 +243,38 @@ function normalizeTheme(value) {
   return ['escobarflughafen-blanc', 'classic', 'escobarflughafen-noir', 'terminal'].includes(theme)
     ? theme
     : 'escobarflughafen-blanc';
+}
+
+const DEFAULT_KEY_COLOR = '#fccc0a';
+const KEY_COLOR_PRESETS = [
+  { hex: '#fccc0a', label: 'Light Orange (Default)' },
+  { hex: '#ff6319', label: 'MTA Orange' },
+  { hex: '#0039a6', label: 'MTA Blue' },
+  { hex: '#00933c', label: 'MTA Green' },
+  { hex: '#ee352e', label: 'MTA Red' },
+];
+
+function normalizeKeyColor(value) {
+  const text = String(value || '').trim().toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(text) ? text : DEFAULT_KEY_COLOR;
+}
+
+function getSavedKeyColor() {
+  return normalizeKeyColor(localStorage.getItem('marketplace-monitor-key-color') || DEFAULT_KEY_COLOR);
+}
+
+function setKeyColor(value) {
+  const color = normalizeKeyColor(value);
+  document.documentElement.style.setProperty('--key-orange', color);
+  document.documentElement.style.setProperty('--accent-strong', color);
+  localStorage.setItem('marketplace-monitor-key-color', color);
+  const input = document.getElementById('keyColorInput');
+  if (input && input.value.toLowerCase() !== color) input.value = color;
+  const hexEl = document.getElementById('keyColorHex');
+  if (hexEl) hexEl.textContent = color.toUpperCase();
+  for (const swatch of document.querySelectorAll('[data-key-color-preset]')) {
+    swatch.classList.toggle('is-active', swatch.dataset.keyColorPreset?.toLowerCase() === color);
+  }
 }
 
 function setTheme(value) {
@@ -2101,6 +2147,7 @@ function isWorkflowTerminalStatus(status) {
 
 async function resolveListingItem(item) {
   if (!item?.listing_id) return;
+  showRecommendationResolve(item.listing_id, 'Sending to a worker…');
   try {
     const mode = listingResolveMode(item);
     const payload = await fetchJson('/api/listings/resolve', {
@@ -2118,7 +2165,7 @@ async function resolveListingItem(item) {
     }
     const taskId = payload.task?.task?.taskId || '';
     if (taskId) {
-      watchRecommendationTask(item, taskId);
+      watchRecommendationTask(item, taskId, payload.task?.ref || '');
       window.marketplaceFollowListingInLive?.(item.listing_id);
     }
     const processId = payload.process?.id || payload.process?.run_id || '';
@@ -2133,9 +2180,45 @@ async function resolveListingItem(item) {
       updateRecommendationItemInViews(nextItem);
       watchRecommendationResolution(nextItem, processId);
     }
+    if (!taskId && !processId) showRecommendationResolve(item.listing_id, 'Sent to a worker.', 'info', false);
     loadEventRegistry().catch(() => {});
   } catch (error) {
-    alert(error.message || 'Listing detail worker could not be started.');
+    showRecommendationResolve(item.listing_id, `Could not queue: ${error.message || 'the worker could not be started.'}`, 'error', false);
+  }
+}
+
+// The recommendation card and detail dialog draw the shared resolve status
+// (resolve-status.js) of the listing they show; the tray shows every resolve.
+function showRecommendationResolve(listingId, text, tone = 'processing', busy = true) {
+  setResolveStatus(listingId, { text, tone, busy });
+}
+
+onResolveStatus((listingId) => applyRecommendationResolve(listingId));
+
+function applyRecommendationResolve(listingId) {
+  const id = String(listingId || '');
+  const status = resolveStatusFor(id);
+  if (!status) return;
+  const targets = [];
+  if (els.recommendationDetailDialog?.open && store.recommendationDetailListingId === id) {
+    targets.push([document.getElementById('recommendationResolveStatus'), els.recommendationDetailLinks?.querySelector('.recommendation-detail-resolve-button')]);
+  }
+  const card = els.recommendationCardPane?.querySelector('.recommendation-swipe-card');
+  if (card && card.dataset.listingId === id) {
+    targets.push([document.getElementById('recommendationCardResolveStatus'), document.getElementById('recommendationCardResolve')]);
+  }
+  for (const [banner, button] of targets) {
+    if (banner) {
+      banner.hidden = false;
+      banner.dataset.tone = status.tone || 'processing';
+      banner.textContent = status.text;
+    }
+    if (button) {
+      if (!button.dataset.label) button.dataset.label = button.textContent;
+      button.disabled = status.busy;
+      button.classList.toggle('is-busy', status.busy);
+      button.textContent = status.busy ? 'Resolving…' : button.dataset.label;
+    }
   }
 }
 
@@ -2197,32 +2280,13 @@ window.marketplaceFollowListingInLive = (listingId) => {
 };
 
 // A single-listing resolve is a queued task: refresh the item once it is done.
-function watchRecommendationTask(item, taskId) {
-  const key = recommendationMatchKey(item);
-  if (!key || !taskId) return;
-  const existing = store.recommendationResolutionTimers.get(key);
-  if (existing) clearTimeout(existing);
-  const startedAt = Date.now();
-  let failures = 0;
-  const poll = async () => {
-    try {
-      const { task } = await fetchJson(`/api/tasks/${encodeURIComponent(taskId)}`);
-      failures = 0;
-      if (['succeeded', 'failed', 'cancelled'].includes(task?.status)) {
-        store.recommendationResolutionTimers.delete(key);
-        await refreshRecommendationAfterResolution(item);
-        return;
-      }
-    } catch (_error) {
-      failures += 1;
-    }
-    if (failures >= 5 || Date.now() - startedAt > 60 * 60_000) {
-      store.recommendationResolutionTimers.delete(key);
-      return;
-    }
-    store.recommendationResolutionTimers.set(key, setTimeout(poll, document.hidden ? 8000 : 1000));
-  };
-  store.recommendationResolutionTimers.set(key, setTimeout(poll, 1000));
+function watchRecommendationTask(item, taskId, ref = '') {
+  trackResolveTask(taskId, {
+    listingId: item.listing_id,
+    ref,
+    title: recommendationDisplayTitle(item),
+    onDone: () => refreshRecommendationAfterResolution(item),
+  });
 }
 
 function watchRecommendationResolution(item, processId) {
@@ -2372,6 +2436,7 @@ async function renderRecommendationSnapshotText(item) {
 function openRecommendationDetail(item) {
   if (!item || !els.recommendationDetailDialog) return;
   store.recommendationDetailItemKey = recommendationMatchKey(item);
+  store.recommendationDetailListingId = String(item.listing_id || '');
   const screenshotUrl = item.screenshotUrl ? apiUrl(item.screenshotUrl) : '';
   const snapshotUrl = item.snapshotUrl ? apiUrl(item.snapshotUrl) : '';
   els.recommendationDetailTitle.textContent = recommendationDisplayTitle(item);
@@ -2447,6 +2512,7 @@ function openRecommendationDetail(item) {
   els.recommendationDetailLinks.querySelector('.recommendation-detail-resolve-button')?.addEventListener('click', () => resolveListingItem(item));
   els.recommendationDetailLinks.querySelector('.recommendation-detail-save-button')?.addEventListener('click', () => openRecommendationAction(item, 'saved'));
   els.recommendationDetailLinks.querySelector('.recommendation-detail-dismiss-button')?.addEventListener('click', () => openRecommendationAction(item, 'dismissed'));
+  queueMicrotask(() => applyRecommendationResolve(item.listing_id));
   if (!els.recommendationDetailDialog.open) {
     els.recommendationDetailDialog.showModal();
   }
@@ -2621,7 +2687,7 @@ function renderRecommendationCardPane() {
   const terms = Array.isArray(item.matched_terms) ? item.matched_terms.join(', ') : '';
   const resolverStatus = listingResolverStatusText(item);
   const fetchedLabel = listingHasFetchedDetail(item) ? 'resolved' : 'not resolved';
-  els.recommendationCardPane.innerHTML = '<div class="recommendation-swipe-card">'
+  els.recommendationCardPane.innerHTML = `<div class="recommendation-swipe-card" data-listing-id="${html(item.listing_id || '')}">`
     + '<div class="recommendation-swipe-media">'
       + `<div class="recommendation-status-badge">${html(item.status || 'queued')}</div>`
       + (screenshotUrl
@@ -2632,6 +2698,7 @@ function renderRecommendationCardPane() {
       + `<div class="process-meta">${html(items.length)} preloaded${matchModeResolvedOnly() ? ' / resolved only' : ''}${store.matchModeLoading ? ' / loading next matches' : ''}</div>`
       + `<h3>${html(recommendationDisplayTitle(item))}</h3>`
       + (resolverStatus ? `<div class="resolver-live-status card-resolver-live-status">${html(resolverStatus)}</div>` : '')
+      + '<div class="view-progress-banner" id="recommendationCardResolveStatus" role="status" hidden></div>'
       + `<div class="process-meta">${html(item.history_title || item.record_id)} / ${html(fetchedLabel)}${terms ? ' / ' + html(terms) : ''}</div>`
       + `<div class="recommendation-price-stack"><div>Listing ${html(formatMoney(item.listing_price_cad) || '-')}</div><div>Purchase ${html(formatMoney(item.purchase_price_cad) || '-')}</div><div>Limit ${html(formatMoney(item.threshold_price_cad) || '-')}</div></div>`
       + '<div class="row-actions recommendation-card-actions">'
@@ -2645,6 +2712,7 @@ function renderRecommendationCardPane() {
   + '</div>';
   document.getElementById('recommendationCardView')?.addEventListener('click', () => openRecommendationDetail(item));
   document.getElementById('recommendationCardResolve')?.addEventListener('click', () => resolveListingItem(item));
+  applyRecommendationResolve(item.listing_id);
   document.getElementById('recommendationCardSave')?.addEventListener('click', async () => {
     try {
       await applyRecommendationAction(item, 'saved', {
@@ -4377,6 +4445,10 @@ function renderPerformanceDashboard() {
 
 function renderGeneralSettings() {
   const currentTheme = normalizeTheme(localStorage.getItem('marketplace-monitor-theme') || document.documentElement.dataset.theme);
+  const currentKeyColor = getSavedKeyColor();
+  const swatchesHtml = KEY_COLOR_PRESETS.map((preset) => (
+    `<button type="button" class="key-color-swatch${preset.hex === currentKeyColor ? ' is-active' : ''}" data-key-color-preset="${preset.hex}" title="${html(preset.label)}" aria-label="${html(preset.label)}" style="background:${preset.hex}"></button>`
+  )).join('');
   return '<section class="settings-section">'
     + '<div class="worker-control-section-title">Display</div>'
     + '<div class="settings-grid">'
@@ -4386,6 +4458,13 @@ function renderGeneralSettings() {
     + `<option value="escobarflughafen-noir"${currentTheme === 'escobarflughafen-noir' ? ' selected' : ''}>Escobarflughafen Noir</option>`
     + `<option value="terminal"${currentTheme === 'terminal' ? ' selected' : ''}>Terminal</option>`
     + '</select></label>'
+    + '<div class="settings-field"><span>Key colour</span>'
+    + '<div class="key-color-control">'
+    + `<input type="color" id="keyColorInput" value="${html(currentKeyColor)}" aria-label="Key colour">`
+    + `<span class="key-color-hex" id="keyColorHex">${html(currentKeyColor.toUpperCase())}</span>`
+    + `<div class="key-color-swatches">${swatchesHtml}</div>`
+    + '<button type="button" class="secondary" id="keyColorResetButton">Reset</button>'
+    + '</div></div>'
     + '</div>'
     + '</section>'
     + '<section class="settings-section">'
@@ -4411,6 +4490,17 @@ function renderSettings() {
   document.getElementById('themeSelect')?.addEventListener('change', (event) => {
     setTheme(event.target.value);
   });
+  document.getElementById('keyColorInput')?.addEventListener('input', (event) => {
+    setKeyColor(event.target.value);
+  });
+  document.getElementById('keyColorResetButton')?.addEventListener('click', () => {
+    setKeyColor(DEFAULT_KEY_COLOR);
+  });
+  for (const swatch of els.settingsContent.querySelectorAll('[data-key-color-preset]')) {
+    swatch.addEventListener('click', () => {
+      setKeyColor(swatch.dataset.keyColorPreset || DEFAULT_KEY_COLOR);
+    });
+  }
   for (const button of els.settingsContent.querySelectorAll('[data-settings-view]')) {
     button.addEventListener('click', () => {
       store.settingsView = button.dataset.settingsView || 'general';
@@ -5122,9 +5212,8 @@ function remoteWorkerRenderSignature(workers = store.remoteWorkers) {
       state: host.health?.state || '',
       jobs: host.health?.jobs ?? 0,
     })),
-    currentTask: worker.currentTask
-      ? [worker.currentTask.taskId, worker.currentTask.status, worker.currentTask.startedAt]
-      : null,
+    currentTasks: (worker.currentTasks?.length ? worker.currentTasks : [worker.currentTask].filter(Boolean))
+      .map((task) => [task.taskId, task.status, task.startedAt]),
     selected: worker.sessionId === store.selectedRemoteWorkerSessionId,
   })));
 }
@@ -5221,7 +5310,9 @@ function remoteWorkerRows(workers = store.remoteWorkers) {
     workerType: worker.workerType || '',
     strategy: worker.strategy || '',
     tasks: remoteWorkerTasksLabel(worker),
-    currentTask: remoteWorkerCurrentTaskLabel(worker.currentTask),
+    // one task per browser: a worker with several browsers can run several at once
+    currentTask: (worker.currentTasks?.length ? worker.currentTasks : [worker.currentTask].filter(Boolean))
+      .map(remoteWorkerCurrentTaskLabel).join('; ') || '—',
     pacing: remoteWorkerPolicySummary(worker),
     state: remoteWorkerStateLabel(worker),
     fsmState: remoteWorkerFsmState(worker),
@@ -5321,10 +5412,11 @@ function renderRemoteWorkerHealthTable(rows) {
 
 function remoteWorkerSelectedRows(selected) {
   if (!selected) return [];
-  const task = selected.currentTask;
+  const tasks = selected.currentTasks?.length ? selected.currentTasks : [selected.currentTask].filter(Boolean);
   const pacing = remoteWorkerPolicySummary(selected);
   return [
-    ...(task ? [['Current task', `${remoteWorkerCurrentTaskLabel(task)}${task.startedAt ? ` · started ${formatDate(task.startedAt)}` : ''}`]] : []),
+    ...tasks.map((task) => [tasks.length > 1 ? 'Running task' : 'Current task',
+      `${remoteWorkerCurrentTaskLabel(task)}${task.startedAt ? ` · started ${formatDate(task.startedAt)}` : ''}`]),
     ...(pacing !== '—' ? [['Pacing policy', pacing]] : []),
     ['Registered', formatDate(selected.registeredAt)],
     ['Last seen', formatDate(selected.lastSeenAt)],
@@ -7365,6 +7457,27 @@ function summarizeRecentTaskMetrics(tasks, nowMs = Date.now()) {
   return { ok1h, err1h, items1h };
 }
 
+function formatShortAgo(isoTime) {
+  const ts = Date.parse(isoTime || '');
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
+
+function buildLiveProfileUrl(profileId) {
+  const url = new URL('/app/live.html', window.location.origin);
+  const params = new URLSearchParams(window.location.search);
+  const token = params.get('token') || params.get('apiToken');
+  if (token) url.searchParams.set('token', token);
+  url.searchParams.set('profile', profileId);
+  return url.toString();
+}
+
 function renderHeroMonitorPopover(payload) {
   const popover = document.getElementById('heroMonitorPopover');
   if (!popover || popover.hidden || !payload) return;
@@ -7373,6 +7486,9 @@ function renderHeroMonitorPopover(payload) {
   const workers = Array.isArray(payload.workers) ? payload.workers : [];
   const runningTasks = tasks.filter((t) => ['leased', 'running', 'syncing'].includes(t?.status));
   const queuedTasks = tasks.filter((t) => t?.status === 'queued');
+  const recentTasks = tasks
+    .filter((t) => ['succeeded', 'failed', 'cancelled'].includes(t?.status))
+    .slice(0, 5);
   const enabledSchedules = schedules.filter((s) => s?.enabled);
   const readyWorkers = workers.filter((w) => ['ready', 'busy'].includes(w?.readiness)).length;
   const recent = summarizeRecentTaskMetrics(tasks);
@@ -7382,10 +7498,15 @@ function renderHeroMonitorPopover(payload) {
       const elapsed = formatShortElapsed(t.startedAt || t.createdAt);
       const label = String(t.label || t.task?.payload?.query || t.task?.strategy || 'Task');
       const stateTag = t.status === 'syncing' ? 'saving' : t.status === 'leased' ? 'starting' : 'running';
+      const taskId = t.task?.taskId || '';
+      const liveHref = t.browserProfileId ? buildLiveProfileUrl(t.browserProfileId) : '';
       return '<div class="hero-monitor-item is-running">'
+        + `<button type="button" class="hero-monitor-item-btn" data-hero-task-id="${html(taskId)}" title="Open task details">`
         + `<span class="hero-monitor-item-ref">${html(t.ref || 'RUN')}</span>`
         + `<span class="hero-monitor-item-main" title="${html(label)}">${html(label)}</span>`
         + `<span class="hero-monitor-item-meta">${html(stateTag)}${elapsed ? ` · ${html(elapsed)}` : ''}</span>`
+        + '</button>'
+        + (liveHref ? `<a class="hero-monitor-live-link" href="${html(liveHref)}" target="_blank" rel="noopener">Live ↗</a>` : '')
         + '</div>';
     }).join('')
     : '<div class="hero-monitor-empty">No tasks currently running.</div>';
@@ -7393,39 +7514,91 @@ function renderHeroMonitorPopover(payload) {
   const queuedHtml = queuedTasks.length
     ? queuedTasks.slice(0, 4).map((t) => {
       const label = String(t.label || t.task?.payload?.query || t.task?.strategy || 'Task');
+      const taskId = t.task?.taskId || '';
       return '<div class="hero-monitor-item is-queued">'
+        + `<button type="button" class="hero-monitor-item-btn" data-hero-task-id="${html(taskId)}" title="Open task details">`
         + `<span class="hero-monitor-item-ref">${html(t.ref || 'Q')}</span>`
         + `<span class="hero-monitor-item-main" title="${html(label)}">${html(label)}</span>`
         + '<span class="hero-monitor-item-meta">queued</span>'
+        + '</button>'
         + '</div>';
     }).join('')
     : '';
 
+  const recentHtml = recentTasks.length
+    ? recentTasks.map((t) => {
+      const label = String(t.label || t.task?.payload?.query || t.task?.strategy || 'Task');
+      const taskId = t.task?.taskId || '';
+      const isOk = t.status === 'succeeded';
+      const isErr = t.status === 'failed';
+      const icon = isOk ? '✓' : isErr ? '✕' : '–';
+      const count = Number(t?.result?.count);
+      const summary = isErr
+        ? 'failed'
+        : Number.isFinite(count)
+          ? `${count} items`
+          : (t.status || 'done');
+      const ago = formatShortAgo(t.endedAt || t.createdAt);
+      return `<div class="hero-monitor-item is-recent${isErr ? ' is-error' : isOk ? ' is-ok' : ''}">`
+        + `<button type="button" class="hero-monitor-item-btn" data-hero-task-id="${html(taskId)}" title="Open task details">`
+        + `<span class="hero-monitor-item-ref"><span class="hero-monitor-outcome">${icon}</span> ${html(t.ref || 'TASK')}</span>`
+        + `<span class="hero-monitor-item-main" title="${html(label)}">${html(label)}</span>`
+        + `<span class="hero-monitor-item-meta">${html(summary)}${ago ? ` · ${html(ago)}` : ''}</span>`
+        + '</button>'
+        + '</div>';
+    }).join('')
+    : '<div class="hero-monitor-empty">No recent completed tasks.</div>';
+
   popover.innerHTML = '<div class="hero-monitor-head">'
     + '<span class="hero-monitor-title">Running Status Monitor</span>'
-    + `<button type="button" class="secondary hero-monitor-open-btn" data-hero-open-tasks>Open Tasks →</button>`
+    + '<nav class="hero-monitor-nav" aria-label="Quick jump">'
+    + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/tasks" data-hero-subtab="schedules">Schedules</button>'
+    + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/tasks" data-hero-subtab="timetable">Timetable</button>'
+    + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/tasks" data-hero-subtab="history">Past Tasks</button>'
+    + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/workers">Workers</button>'
+    + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/live">Browsers</button>'
+    + '</nav>'
     + '</div>'
     + '<div class="hero-monitor-kpis">'
-    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">Running</div><div class="hero-monitor-kpi-val">${runningTasks.length}</div></div>`
-    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">Queued</div><div class="hero-monitor-kpi-val">${queuedTasks.length}</div></div>`
-    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">Workers</div><div class="hero-monitor-kpi-val">${readyWorkers}/${workers.length}</div></div>`
-    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">1h Done</div><div class="hero-monitor-kpi-val">${recent.ok1h}${recent.err1h ? ` / ${recent.err1h} err` : ''}</div></div>`
+    + `<button type="button" class="hero-monitor-kpi" data-hero-nav="/tasks" data-hero-subtab="history"><div class="hero-monitor-kpi-label">Running</div><div class="hero-monitor-kpi-val">${runningTasks.length}</div></button>`
+    + `<button type="button" class="hero-monitor-kpi" data-hero-nav="/tasks" data-hero-subtab="history"><div class="hero-monitor-kpi-label">Queued</div><div class="hero-monitor-kpi-val">${queuedTasks.length}</div></button>`
+    + `<button type="button" class="hero-monitor-kpi" data-hero-nav="/workers"><div class="hero-monitor-kpi-label">Workers</div><div class="hero-monitor-kpi-val">${readyWorkers}/${workers.length}</div></button>`
+    + `<button type="button" class="hero-monitor-kpi" data-hero-nav="/tasks" data-hero-subtab="history"><div class="hero-monitor-kpi-label">1h Done</div><div class="hero-monitor-kpi-val">${recent.ok1h}${recent.err1h ? ` / ${recent.err1h} err` : ''}</div></button>`
     + '</div>'
     + '<div><div class="hero-monitor-section-title">In Progress</div><div class="hero-monitor-list">' + runningHtml + '</div></div>'
     + (queuedHtml ? '<div><div class="hero-monitor-section-title">Up Next (Queued)</div><div class="hero-monitor-list">' + queuedHtml + '</div></div>' : '')
+    + '<div><div class="hero-monitor-section-head"><span class="hero-monitor-section-title">Recent Tasks</span><button type="button" class="hero-monitor-inline-link" data-hero-nav="/tasks" data-hero-subtab="history">View all →</button></div><div class="hero-monitor-list">' + recentHtml + '</div></div>'
     + '<div class="hero-monitor-foot">'
-    + `<span>1h collected: <strong>${recent.items1h.toLocaleString()}</strong> listings · <strong>${enabledSchedules.length}</strong> active schedules</span>`
+    + `<span>1h collected: <strong>${recent.items1h.toLocaleString()}</strong> listings · <button type="button" class="hero-monitor-inline-link" data-hero-nav="/tasks" data-hero-subtab="schedules"><strong>${enabledSchedules.length}</strong> active schedules</button></span>`
     + '<span>Live · 1s</span>'
     + '</div>';
 
-  popover.querySelector('[data-hero-open-tasks]')?.addEventListener('click', async () => {
-    closeHeroMonitorPopover();
-    try {
-      await navigateToRoute('/tasks');
-    } catch (error) {
-      alert(error.message || 'Tasks route could not be loaded.');
-    }
-  });
+  for (const navBtn of popover.querySelectorAll('[data-hero-nav]')) {
+    navBtn.addEventListener('click', async () => {
+      const route = navBtn.dataset.heroNav || '/tasks';
+      const subtab = navBtn.dataset.heroSubtab || '';
+      closeHeroMonitorPopover();
+      try {
+        await navigateToRoute(route);
+        if (subtab) window.dispatchEvent(new CustomEvent('marketplace:tasks-subtab', { detail: { tab: subtab } }));
+      } catch (error) {
+        alert(error.message || 'Route could not be loaded.');
+      }
+    });
+  }
+  for (const taskBtn of popover.querySelectorAll('[data-hero-task-id]')) {
+    taskBtn.addEventListener('click', async () => {
+      const taskId = taskBtn.dataset.heroTaskId;
+      if (!taskId) return;
+      closeHeroMonitorPopover();
+      try {
+        await navigateToRoute('/tasks');
+        window.dispatchEvent(new CustomEvent('marketplace:open-task-details', { detail: { taskId } }));
+      } catch (error) {
+        alert(error.message || 'Task details could not be opened.');
+      }
+    });
+  }
 }
 
 function renderHeroWorkStatus(payload) {
@@ -7529,7 +7702,8 @@ function scheduleHeroWorkStatusSync() {
   });
   const poll = async () => {
     if (heroWorkStatusInFlight || document.visibilityState === 'hidden' || !hasApiToken()) return;
-    if (activeRoute === '/tasks') return; // task-queue.js polls /api/tasks and dispatches marketplace:tasks-updated
+    // the Tasks page polls /api/tasks itself (task-queue.js) and dispatches marketplace:tasks-updated
+    if (normalizeRoute(window.location.hash) === '/tasks') return;
     heroWorkStatusInFlight = true;
     try {
       const payload = await fetchJson('/api/tasks');

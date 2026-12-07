@@ -352,8 +352,23 @@ test('Resolve follows its task, asks Live to show the page, and refreshes the li
     const follow = JSON.parse(await page.evaluate(() => localStorage.getItem('marketplaceLiveFollow')));
     assert.equal(follow.listingId, 'mock-listing-01');
 
+    // the pane's banner and the tray both show the task while it waits
+    await page.waitForFunction(() => document.querySelector('#snapshotResolveStatus')?.textContent.includes('Waiting for a worker'), null, { timeout: 5_000 });
+    await page.locator('.resolve-tray .resolve-tray-item[data-tone="processing"]').waitFor({ timeout: 5_000 });
+    // the tray does not depend on the pane: it stays after the pane closes, on another tab
+    await page.keyboard.press('Escape');
+    await page.locator('#snapshotPanel').waitFor({ state: 'hidden', timeout: 5_000 });
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.locator('.resolve-tray .resolve-tray-item').waitFor({ timeout: 5_000 });
+    assert.match(await page.locator('.resolve-tray').innerText(), /Waiting for a worker/);
+
     Object.assign(mockServer.listings[0], { detail_status: 'done' });
     mockServer.state.taskStatus = 'succeeded';
+    await page.locator('.resolve-tray .resolve-tray-item[data-tone="done"]').waitFor({ timeout: 10_000 });
+    assert.match(await page.locator('.resolve-tray').innerText(), /Resolved/);
+    // a click on the tray opens the listing
+    await page.locator('.resolve-tray .resolve-tray-open').click();
+    await page.locator('#snapshotPanel:not([hidden])').waitFor({ timeout: 5_000 });
     await page.waitForFunction(() => document.querySelector('#snapshotMeta')?.textContent.includes('done'), null, { timeout: 10_000 });
   } finally {
     await browser.close();
@@ -366,6 +381,28 @@ async function expectTextIncludes(page, selector, expected) {
   assert.match(text, new RegExp(expected));
 }
 
+
+test('the header monitor shows running work on every page, not only Tasks', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  try {
+    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: {
+      tasks: [{ ref: 'FD-ABC123', label: 'Resolve Facebook listing', status: 'running', startedAt: new Date().toISOString(), task: { strategy: 'facebook_detail' } }],
+      schedules: [],
+      workers: [{ readiness: 'ready' }],
+    } }));
+    await page.goto(`${baseUrl}/?token=test-token#/listings`);
+    const monitor = page.locator('#heroWorkStatus');
+    await monitor.waitFor({ state: 'visible', timeout: 10_000 });
+    assert.equal(await monitor.getAttribute('data-state'), 'working');
+    assert.match(await monitor.innerText(), /FD-ABC123/);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
 
 test('Tasks and Workers separate task setup from worker lifecycle controls', async () => {
   const mockServer = createMockMarketplaceMonitorServer();
@@ -526,11 +563,13 @@ test('Tasks page queues and schedules every kind, edits and deletes schedules, a
     await page.getByText('Schedule deleted.').waitFor();
     assert.equal(schedules.length, 0);
 
-    // the timeline shows the worker and its run
-    await page.locator('[data-task-timeline] svg').getByText('Facebook · fb-worker').waitFor();
-    assert.equal(await page.locator('[data-task-timeline] .timeline-run').count(), 1);
+    // the timetable shows the worker and its run
+    await page.getByRole('tab', { name: 'Timetable' }).click();
+    await page.locator('[data-task-timetable] svg').getByText('Facebook · fb-worker').waitFor();
+    assert.equal(await page.locator('[data-task-timetable] .timeline-run').count(), 1);
 
-    // a task opens with its attempts and the listings it touched
+    // a task opens with its attempts and the listings it touched in Past Tasks
+    await page.getByRole('tab', { name: 'Past Tasks' }).click();
     const taskTable = page.getByRole('table', { name: 'Tasks' });
     const facebookTask = taskTable.getByRole('row').filter({ hasText: 'Facebook camera' });
     await facebookTask.getByText('Next available Facebook worker').waitFor();
@@ -606,6 +645,7 @@ test('a running task opens its assigned profile directly in Live View', async ()
     await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [task], total: 1, page: 1, lastPage: 1, size: 25, canWrite: false } }));
     await page.route(/\/api\/tasks\/active-task\?/, (route) => route.fulfill({ json: { task } }));
     await page.goto(baseUrl + '/?token=read-token#/tasks');
+    await page.getByRole('tab', { name: 'Past Tasks' }).click();
     const row = page.getByRole('row').filter({ hasText: 'Pentax 67' });
     const link = row.getByRole('link', { name: 'Go to Live View' });
     await link.waitFor();
@@ -743,14 +783,15 @@ test('Worker timeline keeps Overview and offers Detailed timetable with range co
     });
 
     await page.goto(`${baseUrl}/?token=test-token#/tasks`);
-    // Tasks sub-tab (with compact Overview timeline) is active by default
-    await page.locator('[data-task-timeline] svg[aria-label="Worker timeline"]').waitFor();
+    // Schedules sub-tab is active by default; Timetable and Past Tasks are hidden
+    assert.equal(await page.locator('[data-timeline-panel="schedules"]').isHidden(), false);
     assert.equal(await page.locator('[data-timeline-panel="timetable"]').isHidden(), true);
+    assert.equal(await page.locator('[data-timeline-panel="history"]').isHidden(), true);
 
     // Switch to full-page Timetable sub-tab
     await page.getByRole('tab', { name: 'Timetable' }).click();
     await page.locator('[data-task-timetable] svg[aria-label="Detailed worker timetable"]').waitFor();
-    assert.equal(await page.locator('[data-timeline-panel="overview"]').isHidden(), true);
+    assert.equal(await page.locator('[data-timeline-panel="schedules"]').isHidden(), true);
 
     // Change range preset to 24h -> triggers /api/tasks?timelineFrom=...&timelineTo=...
     await page.locator('[data-tt-preset="24h"]').click();

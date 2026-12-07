@@ -22,6 +22,7 @@ const {
   extractListingContent,
   readListingDetailPanelText,
   urlMatchesMarketplaceArea,
+  waitForListingReadable,
 } = require('../scripts/marketplace-utils');
 
 test('buildChromiumLaunchOptions appends configured Chromium args without duplicates', () => {
@@ -171,6 +172,42 @@ test('safeGotoWithOptions retries transient timeout failures', async () => {
   assert.equal(newPageCount, 1);
 });
 
+test('a task capture navigates without waiting for the page to load', async () => {
+  const page = createMockPage('fast');
+  await safeGotoWithOptions({}, page, 'https://www.facebook.com/marketplace/item/1/', {
+    waitUntil: 'commit', loadState: null, readySelectors: [], settleTimeMs: 0,
+  });
+  assert.deepEqual(page.state.calls.map((call) => call.type), ['goto']);
+  assert.equal(page.state.calls[0].options.waitUntil, 'commit');
+});
+
+test('waitForListingReadable returns once the title and price show, or after a grace on other pages', async () => {
+  const never = new Promise(() => {});
+  let ready;
+  const listing = {
+    waitForFunction: (_fn, _arg, options) => { assert.equal(options.polling, 50); return new Promise((resolve) => { ready = resolve; }); },
+    waitForLoadState: () => never,
+    waitForTimeout: () => never,
+  };
+  const pending = waitForListingReadable(listing);
+  ready();
+  assert.equal(await pending, 'readable', 'no need to wait for the page to load');
+
+  const sold = {
+    waitForFunction: () => never,
+    waitForLoadState: async () => {},
+    waitForTimeout: async (ms) => { assert.equal(ms, 1500); },
+  };
+  assert.equal(await waitForListingReadable(sold), 'loaded', 'a page with no listing is read once it has loaded');
+
+  const broken = {
+    waitForFunction: async () => { throw new Error('Timeout'); },
+    waitForLoadState: () => never,
+    waitForTimeout: () => never,
+  };
+  assert.equal(await waitForListingReadable(broken), 'timeout');
+});
+
 test('waitForPageReady waits for load state, selector visibility, body text, and settle delay', async () => {
   const page = createMockPage('ready', {
     visibleSelectors: ['main'],
@@ -315,6 +352,16 @@ test('radius helpers normalize miles and generate label patterns', () => {
   assert.ok(patterns.some((pattern) => pattern.test('10 miles')));
   assert.ok(patterns.some((pattern) => pattern.test('10 mi')));
   assert.ok(patterns.some((pattern) => pattern.test('16 km')));
+});
+
+test('extractListingContent reads prices in any currency, not only CA$', () => {
+  const us = extractListingContent('商品交易小组 Pentax Auto 110 Camera US$ 85 2 周前 · Alameda, CA 发消息 详细信息 商品状况 二手 - 成色尚可');
+  assert.equal(us.title, 'Pentax Auto 110 Camera');
+  assert.equal(us.price, 'US$ 85');
+  assert.equal(us.location, 'Alameda, CA');
+  const reduced = extractListingContent('Marketplace Spotmatic SP Kit $205$250 Available · San Jose, CA Message Details');
+  assert.deepEqual([reduced.title, reduced.price, reduced.previousPrice], ['Spotmatic SP Kit', '$205', '$250']);
+  assert.equal(extractListingContent('Marketplace Leica M6 €1,800 Berlin Message').price, '€1,800');
 });
 
 test('extractListingContent parses localized sold listing details without folding description into condition', () => {

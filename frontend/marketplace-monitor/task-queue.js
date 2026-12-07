@@ -201,7 +201,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   let lastPayload = null;
   let editing = null;   // the schedule the form is editing
   let timer;
-  let activeTimelineTab = 'overview';
+  let activeTimelineTab = 'schedules';
   const timetableState = {
     preset: '12h',
     spanMs: 12 * HOUR,
@@ -266,6 +266,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   }
 
   function startEdit(schedule) {
+    if (activeTimelineTab !== 'schedules') switchTimelineTab('schedules');
     editing = schedule;
     const strategy = strategyOf(schedule.task) in KINDS ? strategyOf(schedule.task) : 'goofish_search';
     [site.value, kind.value] = strategy.split('_');
@@ -675,16 +676,17 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   }
 
   function switchTimelineTab(tab) {
-    activeTimelineTab = tab === 'timetable' ? 'timetable' : 'overview';
+    activeTimelineTab = ['schedules', 'timetable', 'history'].includes(tab) ? tab : 'schedules';
     syncTimetableControls();
     if (activeTimelineTab === 'timetable') {
       lastTimetableSigs.detailed = '';
+      if (lastPayload) renderTimetableChart(lastPayload, { mode: 'detailed' });
       void refresh();
+    } else if (activeTimelineTab === 'history') {
+      taskRunTable.update();
+      taskRunTable.redraw();
     } else {
       scheduleTable.redraw();
-      taskRunTable.redraw();
-      lastTimetableSigs.overview = '';
-      if (lastPayload) renderTimeline(lastPayload);
     }
   }
 
@@ -767,7 +769,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     fullEditBtn.type = 'button';
     fullEditBtn.disabled = !canWrite;
     fullEditBtn.addEventListener('click', () => {
-      switchTimelineTab('overview');
+      switchTimelineTab('schedules');
       startEdit(schedule);
     });
 
@@ -1104,13 +1106,23 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   }
 
   function renderTimeline(payload) {
-    renderTimetableChart(payload, { mode: 'overview' });
+    if (timelineElement) renderTimetableChart(payload, { mode: 'overview' });
     if (activeTimelineTab === 'timetable') renderTimetableChart(payload, { mode: 'detailed' });
   }
 
   for (const btn of timelineTabButtons) {
     btn.addEventListener('click', () => switchTimelineTab(btn.dataset.timelineTab));
   }
+  window.addEventListener('marketplace:tasks-subtab', (event) => {
+    const targetTab = event.detail?.tab;
+    if (targetTab) switchTimelineTab(targetTab);
+  });
+  window.addEventListener('marketplace:open-task-details', (event) => {
+    const taskId = event.detail?.taskId;
+    if (!taskId) return;
+    switchTimelineTab('history');
+    void openDetails(taskId);
+  });
   openTimetableButton?.addEventListener('click', () => switchTimelineTab('timetable'));
   for (const btn of ttPresetButtons) {
     btn.addEventListener('click', () => {

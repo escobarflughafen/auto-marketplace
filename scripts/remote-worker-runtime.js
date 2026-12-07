@@ -549,7 +549,12 @@ class RemoteWorkerRuntime {
     this.shutdownRequested = false;
     this.shutdownSignal = new AbortController();
     this.drainRequested = getState(this.db, 'workerControl', {}).drained === true;
-    this.activeTaskAttempt = null;
+    // One task per browser: running tasks by lease, the browsers they hold, a claim
+    // the host is holding open for a free browser, and the heartbeat while any task runs.
+    this.activeTasks = new Map();
+    this.busyProfiles = new Set();
+    this.heldClaim = null;
+    this.workTimers = null;
     this.cleanedOrphanedLeases = false;
     this.browserHosts = new Map();
     if (Array.isArray(options.browserHosts)) {
@@ -593,7 +598,8 @@ class RemoteWorkerRuntime {
         changed = true;
       } else {
         activeIds.add(item.profileId);
-        if (existing.dynamic && existing.site !== item.site && existing.host?.health?.()?.state !== 'busy') {
+        if (existing.dynamic && existing.site !== item.site && existing.host?.health?.()?.state !== 'busy'
+          && !this.busyProfiles.has(item.profileId)) {
           existing.site = item.site;
           changed = true;
         }
@@ -601,7 +607,8 @@ class RemoteWorkerRuntime {
     }
     for (const [id, entry] of [...this.browserHosts.entries()]) {
       if (!entry.dynamic || activeIds.has(id)) continue;
-      if (entry.host?.health?.()?.state === 'busy') continue;
+      // a browser holding a task (claimed, or running it) stays until the task ends
+      if (entry.host?.health?.()?.state === 'busy' || this.busyProfiles.has(id)) continue;
       this.browserHosts.delete(id);
       void entry.host?.close?.().catch(() => null);
       changed = true;
@@ -629,11 +636,12 @@ class RemoteWorkerRuntime {
   requestShutdown() {
     this.shutdownRequested = true;
     this.shutdownSignal.abort();
-    const attempt = this.activeTaskAttempt;
-    if (attempt && this.sessionId) {
-      this.activeTaskAttempt = null;
-      void this.taskLease(attempt, 'defer', { reason: 'draining' }).catch(() => null);
+    if (this.sessionId) {
+      for (const { attempt } of this.activeTasks.values()) {
+        void this.taskLease(attempt, 'defer', { reason: 'draining' }).catch(() => null);
+      }
     }
+    this.activeTasks.clear();
   }
 
   close() {
@@ -1282,6 +1290,8 @@ class RemoteWorkerRuntime {
       const health = rawHealth && typeof rawHealth === 'object'
         ? { profileId: entry.profileId, site: entry.site, ...rawHealth }
         : { profileId: entry.profileId, site: entry.site, state: 'stopped' };
+      // held for a task from claim to finish (the browser itself is busy only while it runs)
+      if (this.busyProfiles.has(entry.profileId)) health.state = 'busy';
       const siteReadiness = { [entry.site]: readiness };
       if (entry.site !== 'facebook' && runsPublicFacebook(entry)) {
         const fbReadiness = this.hostSiteReadiness(entry, 'facebook');
@@ -1300,6 +1310,7 @@ class RemoteWorkerRuntime {
   hasClaimableHost() {
     if (this.drainRequested || this.shutdownRequested) return false;
     for (const entry of this.browserHosts.values()) {
+      if (this.busyProfiles.has(entry.profileId) || entry.host?.profileBusy?.()) continue;
       const own = this.hostSiteReadiness(entry, entry.site);
       if (['ready', 'unknown'].includes(own)) return true;
       if (own === 'blocked' && entry.site !== 'facebook' && runsPublicFacebook(entry)
@@ -1323,7 +1334,8 @@ class RemoteWorkerRuntime {
       const assigned = this.browserHosts.get(assignedProfileId);
       if (assigned && canRun(assigned)) return assigned;
     }
-    const candidates = [...this.browserHosts.values()].filter(canRun);
+    const free = [...this.browserHosts.values()].filter((entry) => canRun(entry) && !this.busyProfiles.has(entry.profileId));
+    const candidates = free.length ? free : [...this.browserHosts.values()].filter(canRun);
     if (!candidates.length) return null;
     const rank = (entry) => {
       const own = this.hostSiteReadiness(entry, entry.site);
@@ -1361,6 +1373,30 @@ class RemoteWorkerRuntime {
     }, attempt?.task?.taskId, action);
   }
 
+  // A finished task's result is kept until the host has it, one per lease, so results
+  // from browsers running side by side do not overwrite each other.
+  saveTaskCompletion(completion) {
+    const all = { ...(getState(this.db, 'taskCompletions', {}) || {}) };
+    all[completion.attempt.leaseId] = completion;
+    setState(this.db, 'taskCompletions', all);
+  }
+
+  clearTaskCompletion(attempt) {
+    const all = { ...(getState(this.db, 'taskCompletions', {}) || {}) };
+    delete all[attempt.leaseId];
+    setState(this.db, 'taskCompletions', all);
+    // the single slot older versions used
+    const legacy = getState(this.db, 'goofishTaskCompletion');
+    if (legacy?.attempt?.leaseId === attempt.leaseId) setState(this.db, 'goofishTaskCompletion', null);
+  }
+
+  pendingTaskCompletions() {
+    const all = Object.values(getState(this.db, 'taskCompletions', {}) || {});
+    const legacy = getState(this.db, 'goofishTaskCompletion');
+    if (legacy?.attempt && !all.some((completion) => completion?.attempt?.leaseId === legacy.attempt.leaseId)) all.push(legacy);
+    return all.filter((completion) => completion?.attempt && completion.output && !this.activeTasks.has(completion.attempt.leaseId));
+  }
+
   async publishTaskCompletion(completion) {
     const { attempt, output } = completion;
     try {
@@ -1369,13 +1405,13 @@ class RemoteWorkerRuntime {
           reason: output.defer,
           ...(output.profileId && { profileId: output.profileId }),
         });
-        setState(this.db, 'goofishTaskCompletion', null);
+        this.clearTaskCompletion(attempt);
         return result.attempt;
       }
       if (output.error == null && !completion.syncing) {
         await this.taskLease(attempt, 'sync');
         completion.syncing = true;
-        setState(this.db, 'goofishTaskCompletion', completion);
+        this.saveTaskCompletion(completion);
       }
       let result;
       try {
@@ -1384,11 +1420,11 @@ class RemoteWorkerRuntime {
         if (output.error != null || ![400, 413].includes(error.status)) throw error;
         result = await this.taskLease(attempt, 'finish', { error: error.message });
       }
-      setState(this.db, 'goofishTaskCompletion', null);
+      this.clearTaskCompletion(attempt);
       return result.attempt;
     } catch (error) {
       if (error.body?.error?.code === 'stale_task_lease') {
-        setState(this.db, 'goofishTaskCompletion', null);
+        this.clearTaskCompletion(attempt);
         return { status: 'lease_lost', task: attempt.task };
       }
       throw error;
@@ -1455,7 +1491,7 @@ class RemoteWorkerRuntime {
     const task = normalizeTaskEnvelope(attempt.task);
     if (this.drainRequested || this.shutdownRequested) {
       const completion = { attempt, output: { defer: 'draining' } };
-      setState(this.db, 'goofishTaskCompletion', completion);
+      this.saveTaskCompletion(completion);
       return this.publishTaskCompletion(completion);
     }
     try {
@@ -1466,7 +1502,8 @@ class RemoteWorkerRuntime {
     }
     const entry = this.selectHostForTask(task, attempt.browserProfileId || '');
     const site = taskSite(task);
-    this.activeTaskAttempt = attempt;
+    const heldProfile = entry && !this.busyProfiles.has(entry.profileId) ? entry.profileId : '';
+    if (heldProfile) this.busyProfiles.add(heldProfile);
     let renewal;
     let leaseLost = false;
     const timer = setInterval(() => {
@@ -1496,13 +1533,112 @@ class RemoteWorkerRuntime {
       }
       if (leaseLost) return { status: 'lease_lost', task };
       const completion = { attempt, output };
-      setState(this.db, 'goofishTaskCompletion', completion);
+      this.saveTaskCompletion(completion);
       return await this.publishTaskCompletion(completion);
     } finally {
-      if (this.activeTaskAttempt === attempt) this.activeTaskAttempt = null;
+      if (heldProfile) this.busyProfiles.delete(heldProfile);
       clearInterval(timer);
       await renewal;
     }
+  }
+
+  // Starts a leased task in the background: its browser is held until it finishes, and the
+  // worker heartbeats as working while any task runs.
+  startLeasedTask(attempt) {
+    const reserved = attempt.browserProfileId && this.browserHosts.has(attempt.browserProfileId) ? attempt.browserProfileId : '';
+    if (reserved) this.busyProfiles.add(reserved);
+    this.beginWork();
+    const done = this.runLeasedBrowserTask(attempt)
+      .then((result) => ({ result }), (error) => ({ error }))
+      .finally(() => {
+        this.activeTasks.delete(attempt.leaseId);
+        if (reserved) this.busyProfiles.delete(reserved);
+        if (!this.activeTasks.size) this.endWork();
+      });
+    this.activeTasks.set(attempt.leaseId, { attempt, done });
+    return done;
+  }
+
+  beginWork() {
+    if (this.workTimers) return;
+    const state = () => (this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'working');
+    let heartbeat;
+    let controls;
+    const tick = () => {
+      if (!heartbeat) heartbeat = this.sendHeartbeat(state()).catch(() => null).finally(() => { heartbeat = null; });
+    };
+    const poll = () => {
+      if (!controls) controls = this.pollCommands({ controlsOnly: true }).catch(() => null).finally(() => { controls = null; });
+    };
+    tick();
+    this.workTimers = {
+      heartbeat: setInterval(tick, this.options.heartbeatIntervalMs || 30000),
+      controls: setInterval(poll, this.options.pollIntervalMs || 5000),
+    };
+  }
+
+  endWork() {
+    if (!this.workTimers) return;
+    clearInterval(this.workTimers.heartbeat);
+    clearInterval(this.workTimers.controls);
+    this.workTimers = null;
+  }
+
+  // Asks the host for work for the free browsers. The host may hold the claim open (a long
+  // poll) until there is work; the claim is kept across rounds so its answer is never lost.
+  claimForFreeBrowser(waitMs) {
+    if (!this.heldClaim) {
+      this.heldClaim = this.taskLease(null, undefined, waitMs ? { waitMs } : {})
+        .then((reply) => {
+          if (reply?.attempt) this.startLeasedTask(reply.attempt);
+          return { attempt: reply?.attempt || null, waited: Boolean(reply?.waited) };
+        }, (error) => ({ error }))
+        .finally(() => { this.heldClaim = null; });
+    }
+    return this.heldClaim;
+  }
+
+  // One task per free browser: claims until every free browser has work or the queue has
+  // none, then waits for a task to finish while a held claim looks for more. Returns once
+  // nothing runs (the last finished task's result), or after a minute so the worker's other
+  // upkeep (commands, uploads, registration) still happens while tasks keep coming.
+  async runBrowserTasks() {
+    const once = Boolean(this.options.once);
+    const waitMs = once || this.drainRequested ? 0 : this.taskWaitMs;
+    const startedAt = Date.now();
+    let taskResult = null;
+    let finished = false;
+    // With nothing running, one claim each round even with no free browser: it tells the
+    // host each browser's state (blocked, draining, busy) and the host decides.
+    let reported = this.activeTasks.size > 0;
+    for (;;) {
+      // fill the free browsers without waiting while others already have work
+      while (!this.heldClaim && (this.hasClaimableHost() || (!reported && !this.activeTasks.size))) {
+        reported = true;
+        const reply = await this.claimForFreeBrowser(this.activeTasks.size ? 0 : waitMs);
+        if (reply.error) throw reply.error;
+        if (reply.attempt || reply.waited) this.skipPause = true;
+        if (!reply.attempt) break;
+      }
+      if (!this.activeTasks.size) break;
+      if (finished && !once && Date.now() - startedAt >= 60_000) break;
+      // a task finishing, or work arriving for a free browser, ends the wait
+      if (!once && waitMs && !this.heldClaim && this.hasClaimableHost()) this.claimForFreeBrowser(waitMs);
+      const outcome = await Promise.race([
+        ...[...this.activeTasks.values()].map(({ done }) => done.then((task) => ({ task }))),
+        ...(this.heldClaim ? [this.heldClaim.then((claim) => ({ claim }))] : []),
+      ]);
+      if (outcome.claim?.error) throw outcome.claim.error;
+      if (outcome.task) {
+        if (outcome.task.error) throw outcome.task.error;
+        taskResult = outcome.task.result;
+        finished = true;
+        this.skipPause = true;
+      }
+    }
+    await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining'
+      : this.activeTasks.size ? 'working' : 'idle');
+    return taskResult;
   }
 
   async whileWorking(execute) {
@@ -1536,12 +1672,13 @@ class RemoteWorkerRuntime {
     this.syncProfilePool();
     const registration = await this.registerSession();
     await this.sendHeartbeat(this.shutdownRequested ? 'stopping'
-      : this.drainRequested ? 'draining' : registration.resumed ? 'idle' : 'starting');
+      : this.drainRequested ? 'draining' : this.activeTasks.size ? 'working' : registration.resumed ? 'idle' : 'starting');
     await this.syncPendingUploads({ drainAll: true });
     await this.syncPendingCommandAcks();
-    const pendingTask = this.hasBrowserHosts && getState(this.db, 'goofishTaskCompletion');
-    if (pendingTask?.attempt && pendingTask.output) await this.publishTaskCompletion(pendingTask);
-    if (this.hasBrowserHosts && !this.cleanedOrphanedLeases && !this.activeTaskAttempt) {
+    if (this.hasBrowserHosts) {
+      for (const pending of this.pendingTaskCompletions()) await this.publishTaskCompletion(pending);
+    }
+    if (this.hasBrowserHosts && !this.cleanedOrphanedLeases && !this.activeTasks.size) {
       this.cleanedOrphanedLeases = true;
       await this.sendHeartbeat(this.shutdownRequested ? 'stopping'
         : this.drainRequested ? 'draining' : 'idle', { releaseOrphaned: true }).catch(() => null);
@@ -1600,33 +1737,7 @@ class RemoteWorkerRuntime {
       };
     }
     if (this.hasBrowserHosts) {
-      let taskResult = null;
-      const waitMs = this.options.once || this.drainRequested ? 0 : this.taskWaitMs;
-      const { attempt, waited } = await this.taskLease(null, undefined, waitMs ? { waitMs } : {});
-      // The host held the claim until there was work or a command (or the wait ran out), so
-      // go straight round again; after a task, too, so queued work runs back to back. A host
-      // that does not hold claims answers without "waited", and the usual pause applies.
-      this.skipPause = Boolean(attempt || waited);
-      if (attempt) {
-        taskResult = await this.whileWorking(() => this.runLeasedBrowserTask(attempt));
-        await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
-        const usedHost = attempt.browserProfileId ? this.browserHosts.get(attempt.browserProfileId) : null;
-        const blockedAfterTask = usedHost
-          ? this.hostSiteReadiness(usedHost, usedHost.site) === 'blocked'
-          : [...this.browserHosts.values()].some((entry) => this.hostSiteReadiness(entry, entry.site) === 'blocked');
-        if (blockedAfterTask && this.hasClaimableHost()) {
-          // A host blocked on its own site may still take public pages, or another host on
-          // this worker may be ready; claim once more so eligible queued work runs now.
-          const next = await this.taskLease();
-          if (next?.attempt) {
-            taskResult = await this.whileWorking(() => this.runLeasedBrowserTask(next.attempt));
-            this.skipPause = true;
-            await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
-          }
-        }
-      } else {
-        await this.sendHeartbeat(this.shutdownRequested ? 'stopping' : this.drainRequested ? 'draining' : 'idle');
-      }
+      const taskResult = await this.runBrowserTasks();
       return { sessionId: this.sessionId, taskResult, drainRequested: this.drainRequested };
     }
     const claimsResult = await this.claimWork();

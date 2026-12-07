@@ -777,7 +777,7 @@
     $('tapHint').textContent = tapText;
     $('tapHint').hidden = !tapText;
     $('autoCollect').disabled = !(state.canControl && state.canCollect);
-    $('collectBar').title = state.canCollect ? '' : 'Collecting pages needs the admin token and the SQLite deployment';
+    $('collectBar').title = state.canCollect ? '' : 'Collecting pages needs the admin token';
   }
 
   function logCollected(text, ok) {
@@ -1123,7 +1123,7 @@
   function renderEvents(events) {
     const groups = groupEvents(events);
     setText($('eventsCount'), groups.length ? `(${groups.length})` : '');
-    const sig = JSON.stringify(groups.map((g) => g.map((e) => [e.event_id, e.event_at, e.event_type, e.listing_id, e.error])));
+    const sig = JSON.stringify(groups.map((g) => g.events.map((e) => [e.event_id, e.event_at, e.event_type, e.listing_id, e.error])));
     if (sig === lastEventsSig) return;
     lastEventsSig = sig;
     const panel = $('eventsPanel');

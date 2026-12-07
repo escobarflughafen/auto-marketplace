@@ -21,12 +21,17 @@
         ? candidate
         : 'escobarflughafen-blanc';
       document.documentElement.dataset.theme = theme;
+      const savedKeyColor = localStorage.getItem('marketplace-monitor-key-color');
+      if (savedKeyColor && /^#[0-9a-f]{6}$/i.test(savedKeyColor)) {
+        document.documentElement.style.setProperty('--key-orange', savedKeyColor);
+        document.documentElement.style.setProperty('--accent-strong', savedKeyColor);
+      }
       const colorScheme = theme === 'escobarflughafen-noir' || theme === 'terminal' ? 'dark' : 'light';
       document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', colorScheme);
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=orange-sticky-banner-20261207">
+  <link rel="stylesheet" href="/app/styles.css?v=resolve-tray-20261207">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -408,13 +413,14 @@
 
       <section class="panel" id="opsPanel">
       <nav class="subtabs tasks-subtabs" role="tablist" aria-label="Tasks views">
-        <button type="button" class="subtab active" role="tab" aria-selected="true" data-timeline-tab="overview">Tasks</button>
+        <button type="button" class="subtab active" role="tab" aria-selected="true" data-timeline-tab="schedules">Schedules</button>
         <button type="button" class="subtab" role="tab" aria-selected="false" data-timeline-tab="timetable">Timetable</button>
+        <button type="button" class="subtab" role="tab" aria-selected="false" data-timeline-tab="history">Past Tasks</button>
       </nav>
       <div class="ops-grid">
         <section class="card task-queue-card" id="taskQueue" aria-label="Marketplace tasks">
           <p class="process-meta" data-task-status role="status"></p>
-          <div data-timeline-panel="overview">
+          <div data-timeline-panel="schedules">
           <h2 data-task-form-title>New task</h2>
           <form class="task-queue-form">
             <label class="settings-field">Kind
@@ -458,15 +464,12 @@
           <p class="process-meta" data-task-readiness>Checking worker availability…</p>
           <p class="process-meta" data-facebook-readiness>Checking Facebook worker availability…</p>
 
-          <div class="timeline-section-head">
-            <h3>Worker timeline</h3>
-            <button type="button" class="secondary" data-open-timetable>Open full timetable →</button>
-          </div>
-          <p class="process-meta">The last and next 6 hours. Each worker’s bars are its runs (click one for its details). Each schedule’s yellow marks are the runs it will start (click to edit the schedule).</p>
-          <div class="task-timeline" data-task-timeline></div>
           <h3>Schedules</h3>
           <div class="utility-table" data-task-schedules aria-label="Schedules"></div>
-          <h3>Tasks</h3>
+          </div>
+
+          <div data-timeline-panel="history" hidden>
+          <h3>Past Tasks</h3>
           <p class="process-meta">Every task, newest first. Search by words, listing, error, worker or ID (like GS-1A2B3C), narrow by status, site or kind, and sort by a column. Click a task for its attempts and the listings it found. Resolve on a listing also queues a task here.</p>
           <form class="task-run-filters" data-task-run-filters role="search">
             <label class="settings-field task-run-search">Search<input type="search" name="q" maxlength="200" placeholder="e.g. Pentax, GS-1A2B3C, timeout" autocomplete="off"></label>
@@ -875,6 +878,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=orange-sticky-banner-20261207"></script>
+  <script type="module" src="/app/app.js?v=price-currency-20261207"></script>
 </body>
 </html>

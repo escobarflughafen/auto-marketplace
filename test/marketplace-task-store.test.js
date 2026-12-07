@@ -266,6 +266,40 @@ test('a worker with two hosts prefers the task preferred profile and falls back 
   assert.equal(second.browserProfileId, 'gf-1', 'falls back to the other available host when the preferred profile is busy');
 });
 
+test('a worker runs one task per browser at once, and an older worker one task at a time', async (t) => {
+  const env = setup(t);
+  const store = await env.open();
+  for (const id of ['long-1', 'long-2', 'long-3']) await store.submit(envelope(id, id));
+  const host = (profileId, readiness = 'ready') => ({
+    profileId, site: 'goofish', readiness, capabilities: [capability], publicCapabilities: [], resolving: false,
+  });
+  const claim = (hosts) => store.claim({ sessionId: 'pool-session', worker: { id: 'pool-worker' }, hosts });
+
+  const first = await claim([host('gf-1'), host('gf-2')]);
+  const second = await claim([host('gf-1'), host('gf-2')]);
+  assert.deepEqual([first.task.taskId, second.task.taskId], ['long-1', 'long-2'], 'the second browser gets work while the first runs');
+  assert.notEqual(first.browserProfileId, second.browserProfileId);
+  assert.equal(await claim([host('gf-1'), host('gf-2')]), null, 'no third task: both browsers have one');
+
+  const running = (await store.listActiveTasksBySession()).get('pool-session');
+  assert.deepEqual(running.map((task) => task.taskId).sort(), ['long-1', 'long-2']);
+  assert.deepEqual(running.map((task) => task.browserProfileId).sort(), ['gf-1', 'gf-2']);
+
+  // a browser that finishes takes the next task while the other keeps running
+  await store.start(credentials(first));
+  await store.sync(credentials(first));
+  await store.finish(credentials(first), { result: { count: 1 } });
+  const third = await claim([host('gf-1'), host('gf-2')]);
+  assert.equal(third.task.taskId, 'long-3');
+  assert.equal(third.browserProfileId, first.browserProfileId);
+
+  // a worker that does not report browsers keeps one task at a time
+  for (const id of ['old-1', 'old-2']) await store.submit(envelope(id, id));
+  const older = worker('older-session');
+  assert.equal((await store.claim(older)).task.taskId, 'old-1');
+  assert.equal(await store.claim(older), null);
+});
+
 test('a restarted worker session immediately releases orphaned running leases without burning retries', async (t) => {
   const env = setup(t);
   const store = await env.open();

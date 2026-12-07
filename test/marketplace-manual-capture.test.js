@@ -112,3 +112,46 @@ test('session queries read one run through the run index, not the whole event ta
     assert.doesNotMatch(plan, /SCAN listing_events(?! USING)/, plan);
   }
 });
+
+test('on PostgreSQL a collect writes through the stores in one transaction', async () => {
+  const statements = [];
+  let released = 0;
+  const client = { query: async (sql) => { statements.push(sql); return { rows: [] }; }, release: () => { released += 1; } };
+  const db = { dialect: 'postgres', pool: { connect: async () => client }, stores: {} };
+  const calls = [];
+  const listings = new Map();
+  const storeFor = (bound) => {
+    assert.equal(bound, client, 'the stores use the transaction client, not the pool');
+    return {
+      upsertListing: async (card, options) => {
+        calls.push(['upsert', card.listingId, options.source, options.sourceKeyword]);
+        const row = { listing_id: card.listingId, href: `https://www.facebook.com/marketplace/item/${card.listingId}/` };
+        const outcome = listings.has(card.listingId) ? 'existing_same' : 'new';
+        listings.set(card.listingId, row);
+        return { row, outcome };
+      },
+      upsertSearchKeyword: async (listingId, keyword) => { calls.push(['keyword', listingId, keyword]); },
+      appendEvent: async (event) => { calls.push(['event', event.listingId, event.eventType, event.workflowRunId]); },
+    };
+  };
+  const cards = [
+    { listingId: '111', href: 'https://www.facebook.com/marketplace/item/111/', lines: ['US$ 900', 'Pentax 67 body'], text: 'US$ 900 | Pentax 67 body', photos: [] },
+  ];
+  const page = fakePage('https://www.facebook.com/marketplace/sanfrancisco/search?query=pentax%2067', cards);
+  const r = await captureMarketplacePage(page, db, { rootDir: os.tmpdir(), runId: 'live-fb-1', storeFor });
+  assert.equal(r.stored, true);
+  assert.deepEqual(r.outcomes, { new: 1 });
+  assert.deepEqual(calls, [
+    ['upsert', '111', 'search', 'pentax 67'],
+    ['keyword', '111', 'pentax 67'],
+    ['event', '111', 'listing_observed', 'live-fb-1'],
+  ]);
+  assert.deepEqual(statements, ['BEGIN', 'COMMIT']);
+  assert.equal(released, 1);
+
+  // a failed write rolls the collect back and still returns the connection
+  const failing = () => ({ upsertListing: async () => { throw new Error('database went away'); } });
+  await assert.rejects(captureMarketplacePage(page, db, { rootDir: os.tmpdir(), storeFor: failing }), /database went away/);
+  assert.deepEqual(statements.slice(2), ['BEGIN', 'ROLLBACK']);
+  assert.equal(released, 2);
+});

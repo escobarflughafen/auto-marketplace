@@ -18,12 +18,37 @@ const markers = Object.entries(CURRENCIES).flatMap(([currency, prefixes]) => (
 ));
 const fallbackCurrency = "CASE WHEN source = 'goofish' OR href LIKE '%goofish.com/%' THEN 'CNY' ELSE 'UNK' END";
 
+// A bare "$" means the seller's local dollar: read it from where the listing is, the
+// ", BC" or ", CA" a location ends with. Canadian provinces and territories, then US
+// states; "CA" is California. Facebook listings with no such location stay CAD.
+const CANADIAN_REGIONS = ['AB', 'BC', 'MB', 'NB', 'NL', 'NS', 'NT', 'NU', 'ON', 'PE', 'QC', 'SK', 'YT'];
+const US_REGIONS = [
+  'AK', 'AL', 'AR', 'AZ', 'CA', 'CO', 'CT', 'DC', 'DE', 'FL', 'GA', 'HI', 'IA', 'ID', 'IL', 'IN', 'KS', 'KY',
+  'LA', 'MA', 'MD', 'ME', 'MI', 'MN', 'MO', 'MS', 'MT', 'NC', 'ND', 'NE', 'NH', 'NJ', 'NM', 'NV', 'NY', 'OH',
+  'OK', 'OR', 'PA', 'RI', 'SC', 'SD', 'TN', 'TX', 'UT', 'VA', 'VT', 'WA', 'WI', 'WV', 'WY',
+];
+const sqlList = (codes) => codes.map((code) => `'${code}'`).join(', ');
+
+function regionCode(column, postgres) {
+  const value = `TRIM(COALESCE(${column}, ''))`;
+  return postgres
+    ? `CASE WHEN LEFT(RIGHT(${value}, 4), 2) = ', ' THEN UPPER(RIGHT(${value}, 2)) END`
+    : `CASE WHEN SUBSTR(${value}, -4, 2) = ', ' THEN UPPER(SUBSTR(${value}, -2)) END`;
+}
+
+function dollarCurrency(postgres) {
+  const region = `COALESCE(${regionCode('detail_location', postgres)}, ${regionCode('card_text', postgres)})`;
+  return `CASE WHEN ${region} IN (${sqlList(CANADIAN_REGIONS)}) THEN 'CAD'`
+    + ` WHEN ${region} IN (${sqlList(US_REGIONS)}) THEN 'USD'`
+    + " WHEN source IN ('homepage', 'search', 'manual') OR href LIKE '%facebook.com/%' THEN 'CAD' ELSE 'UNK' END";
+}
+
 function priceExpressions(postgres) {
   function priceParts(column, detail) {
     const text = `UPPER(TRIM(COALESCE(${column}, '')))`;
     const beginsWith = (prefix) => `SUBSTR(${text}, 1, ${prefix.length}) = '${prefix}'`;
     const embedded = markers.filter(([prefix]) => /[$¥￥€£₩]/.test(prefix));
-    const special = [['¥', fallbackCurrency], ['￥', fallbackCurrency], ['$', "CASE WHEN source IN ('homepage', 'search', 'manual') OR href LIKE '%facebook.com/%' THEN 'CAD' ELSE 'UNK' END"]];
+    const special = [['¥', fallbackCurrency], ['￥', fallbackCurrency], ['$', dollarCurrency(postgres)]];
     const position = (prefix) => `${postgres ? 'STRPOS' : 'INSTR'}(${text}, '${prefix}')`;
     const options = [...markers.map(([prefix, code]) => [prefix, `'${code}'`]), ...special];
     const embeddedOptions = [...embedded.map(([prefix, code]) => [prefix, `'${code}'`]), ...special];
@@ -143,4 +168,4 @@ function normalizeCountRows(rows) {
   return rows.map((row) => [row.label, Number(row.count)]);
 }
 
-module.exports = { sqlite, postgres, listingStatsQueries, summarizeListingPriceCounts, normalizeCountRows };
+module.exports = { sqlite, postgres, listingStatsQueries, summarizeListingPriceCounts, normalizeCountRows, CANADIAN_REGIONS, US_REGIONS };

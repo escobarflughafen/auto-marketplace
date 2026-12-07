@@ -546,9 +546,10 @@ async function waitForPageReady(page, options = {}) {
     timeoutMs = DEFAULT_READY_TIMEOUT_MS,
     settleTimeMs = DEFAULT_SETTLE_TIME_MS,
     minBodyTextLength = 0,
+    loadState = 'domcontentloaded',
   } = options;
 
-  await page.waitForLoadState('domcontentloaded', { timeout: timeoutMs }).catch(() => {});
+  if (loadState) await page.waitForLoadState(loadState, { timeout: timeoutMs }).catch(() => {});
   await waitForAnyVisible(page, selectors, timeoutMs);
 
   if (minBodyTextLength > 0) {
@@ -579,6 +580,7 @@ async function safeGotoWithOptions(context, page, url, options = {}) {
     settleTimeMs = DEFAULT_SETTLE_TIME_MS,
     minBodyTextLength = 0,
     retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+    loadState = 'domcontentloaded',
   } = options;
 
   let activePage = page;
@@ -599,6 +601,7 @@ async function safeGotoWithOptions(context, page, url, options = {}) {
         timeoutMs: readyTimeoutMs,
         settleTimeMs,
         minBodyTextLength,
+        loadState,
       });
       return activePage;
     } catch (error) {
@@ -653,6 +656,28 @@ async function waitForListingPage(page, options = {}) {
     settleTimeMs,
     minBodyTextLength: 80,
   });
+}
+
+// Wait until a listing can be read: its title and a price are on screen. That is usually
+// well before the page finishes loading. A page that never shows a listing (sold, removed,
+// a login wall) gets a short grace once it has loaded, so the caller can say what it is.
+async function waitForListingReadable(page, options = {}) {
+  const {
+    timeoutMs = DEFAULT_READY_TIMEOUT_MS,
+    graceMs = 1500,
+  } = options;
+  const readable = page.waitForFunction(() => {
+    const main = document.querySelector('div[role="main"]') || document.querySelector('main');
+    const heading = main?.querySelector('h1');
+    if (!heading || !(heading.innerText || '').trim()) return false;
+    return /[$€£¥₩]\s?\d|\bfree\b|免费/i.test(main.innerText || '');
+  }, undefined, { timeout: timeoutMs, polling: 50 }).then(() => 'readable');
+  const loaded = page.waitForLoadState('domcontentloaded', { timeout: timeoutMs })
+    .then(() => page.waitForTimeout(graceMs))
+    .then(() => 'loaded');
+  readable.catch(() => {});
+  loaded.catch(() => {});
+  return Promise.race([readable, loaded]).catch(() => 'timeout');
 }
 
 async function getMarketplaceResultStats(page) {
@@ -1702,22 +1727,22 @@ function detectListingAvailability(pageText, title = '') {
 function extractListingContent(pageText, fallbackTitle = '') {
   const text = cleanText(pageText);
   const rawTitle = extractByRegex(text, [
-    /商品交易小组\s+(.+?)\s+CA\$/u,
-    /Marketplace\s+(.+?)\s+CA\$/u,
+    /商品交易小组\s+(.+?)\s+(?:[A-Z]{1,3}\s?)?[$€£]/u,
+    /Marketplace\s+(.+?)\s+(?:[A-Z]{1,3}\s?)?[$€£]/u,
   ]) || fallbackTitle || 'item';
   const title = cleanText(rawTitle.replace(/^(?:Sold|Pending|已售|售出|已卖|待处理|交易待定|待定)\s*·\s*/iu, '')) || rawTitle;
 
   const price = extractByRegex(text, [
-    new RegExp(`${escapeForRegex(title)}\\s+(CA\\$\\s?[\\d,]+(?:\\.\\d{2})?)`, 'u'),
+    new RegExp(`${escapeForRegex(title)}\\s+((?:[A-Z]{1,3}\\s?)?[$€£]\\s?[\\d,]+(?:\\.\\d{2})?)`, 'u'),
   ]);
 
-  const priceMatches = Array.from(text.matchAll(/CA\$\s?[\d,]+(?:\.\d{2})?/g)).map((match) => cleanText(match[0]));
+  const priceMatches = Array.from(text.matchAll(/(?:[A-Z]{1,3}\s?)?[$€£]\s?[\d,]+(?:\.\d{2})?/g)).map((match) => cleanText(match[0]));
   const primaryPrice = price || priceMatches[0] || '';
   const previousPrice = priceMatches[1] || '';
 
   const location = extractByRegex(text, [
-    /CA\$\s?[\d,]+(?:\.\d{2})?(?:CA\$\s?[\d,]+(?:\.\d{2})?)?\s+(?:[^·]+?\s+·\s+)?(?:有货\s+·\s+)?([^·]+?)\s+(?:发消息|公共场所见面|收藏|分享)/u,
-    /CA\$\s?[\d,]+(?:\.\d{2})?(?:CA\$\s?[\d,]+(?:\.\d{2})?)?\s+(?:[^·]+?\s+·\s+)?(?:Available\s+·\s+)?([^·]+?)\s+(?:Message|Meet in a public place|Save|Share)/u,
+    /(?:[A-Z]{1,3}\s?)?[$€£]\s?[\d,]+(?:\.\d{2})?(?:(?:[A-Z]{1,3}\s?)?[$€£]\s?[\d,]+(?:\.\d{2})?)?\s+(?:[^·]+?\s+·\s+)?(?:有货\s+·\s+)?([^·]+?)\s+(?:发消息|公共场所见面|收藏|分享)/u,
+    /(?:[A-Z]{1,3}\s?)?[$€£]\s?[\d,]+(?:\.\d{2})?(?:(?:[A-Z]{1,3}\s?)?[$€£]\s?[\d,]+(?:\.\d{2})?)?\s+(?:[^·]+?\s+·\s+)?(?:Available\s+·\s+)?([^·]+?)\s+(?:Message|Meet in a public place|Save|Share)/u,
     /(?:\d+\s*[分钟小时天周月年前]+\s*·\s*)([^·]+?)\s+发消息/u,
     /(?:\d+\s*[minuteshourdayweekmonthsyearsago]+\s*·\s*)([^·]+?)\s+Message/u,
     /查看翻译\s+([^·]+?)\s+·\s+我们只提供大概位置/u,
@@ -1727,10 +1752,10 @@ function extractListingContent(pageText, fallbackTitle = '') {
   ]);
 
   const listedAgo = extractByRegex(text, [
-    /(?:CA\$\s?[\d,]+(?:\.\d{2})?(?:CA\$\s?[\d,]+(?:\.\d{2})?)?\s+)([^·]+?)\s+·\s+[^·]+?\s+发消息/u,
-    /(?:CA\$\s?[\d,]+(?:\.\d{2})?(?:CA\$\s?[\d,]+(?:\.\d{2})?)?\s+)([^·]+?)\s+·\s+[^·]+?\s+(?:公共场所见面|收藏|分享)/u,
-    /(?:CA\$\s?[\d,]+(?:\.\d{2})?(?:CA\$\s?[\d,]+(?:\.\d{2})?)?\s+)([^·]+?)\s+·\s+[^·]+?\s+Message/u,
-    /(?:CA\$\s?[\d,]+(?:\.\d{2})?(?:CA\$\s?[\d,]+(?:\.\d{2})?)?\s+)([^·]+?)\s+·\s+[^·]+?\s+(?:Meet in a public place|Save|Share)/u,
+    /(?:(?:[A-Z]{1,3}\s?)?[$€£]\s?[\d,]+(?:\.\d{2})?(?:(?:[A-Z]{1,3}\s?)?[$€£]\s?[\d,]+(?:\.\d{2})?)?\s+)([^·]+?)\s+·\s+[^·]+?\s+发消息/u,
+    /(?:(?:[A-Z]{1,3}\s?)?[$€£]\s?[\d,]+(?:\.\d{2})?(?:(?:[A-Z]{1,3}\s?)?[$€£]\s?[\d,]+(?:\.\d{2})?)?\s+)([^·]+?)\s+·\s+[^·]+?\s+(?:公共场所见面|收藏|分享)/u,
+    /(?:(?:[A-Z]{1,3}\s?)?[$€£]\s?[\d,]+(?:\.\d{2})?(?:(?:[A-Z]{1,3}\s?)?[$€£]\s?[\d,]+(?:\.\d{2})?)?\s+)([^·]+?)\s+·\s+[^·]+?\s+Message/u,
+    /(?:(?:[A-Z]{1,3}\s?)?[$€£]\s?[\d,]+(?:\.\d{2})?(?:(?:[A-Z]{1,3}\s?)?[$€£]\s?[\d,]+(?:\.\d{2})?)?\s+)([^·]+?)\s+·\s+[^·]+?\s+(?:Meet in a public place|Save|Share)/u,
   ]);
 
   // The condition and description run until "See translation" when Facebook offers one,
@@ -1943,6 +1968,7 @@ async function writeListingSnapshot({
 }
 
 module.exports = {
+  waitForListingReadable,
   buildMarketplaceLocationPatterns,
   buildMarketplaceRadiusPatterns,
   buildChromiumLaunchOptions,

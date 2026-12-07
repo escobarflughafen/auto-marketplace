@@ -94,3 +94,25 @@ export function mergeResolverStatuses(items = [], statuses = []) {
     ...(byListingId.get(item.listing_id) || {}),
   }));
 }
+
+// What a resolve button's status line says while its task runs, in every view.
+export const RESOLVE_TASK_DONE = ['succeeded', 'failed', 'cancelled'];
+
+export function resolveTaskText(task = {}, elapsedMs = 0) {
+  const ref = task.ref ? `${task.ref} ` : '';
+  if (task.status === 'succeeded') return `${ref}Resolved.`;
+  if (task.status === 'failed') return `${ref}Failed${task.lastError ? `: ${task.lastError}` : '.'}`;
+  if (task.status === 'cancelled') return `${ref}Cancelled.`;
+  if (task.status === 'queued') {
+    const retry = task.attempt > 0 ? ` (try ${task.attempt + 1} of ${task.maxAttempts}${task.lastError ? `; last: ${task.lastError}` : ''})` : '';
+    const slow = elapsedMs > 15_000 && !task.attempt ? ' No worker has taken it yet; check the Workers tab.' : '';
+    return `${ref}Waiting for a worker…${retry}${slow}`;
+  }
+  return `${ref}A worker is opening the listing…`;
+}
+
+export function resolveTaskTone(task = {}) {
+  if (task.status === 'succeeded') return 'done';
+  if (task.status === 'failed' || task.status === 'cancelled') return 'error';
+  return 'processing';
+}

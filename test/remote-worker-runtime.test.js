@@ -894,6 +894,79 @@ test('a Goofish host takes public Facebook searches, but not the Facebook feed',
   assert.equal(runtime.hostSiteReadiness(entry, 'facebook'), 'blocked');
 });
 
+test('two long tasks run side by side on a worker with two browsers', async (t) => {
+  const root = createTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = new RemoteWorkerRuntime({
+    localDbPath: path.join(root, 'worker.db'), workerId: 'pool', workerToken: 'test-token', hostUrl: 'http://127.0.0.1', taskWaitMs: 0,
+  });
+  t.after(() => runtime.close());
+  const started = [];
+  const release = {};
+  for (const profileId of ['gf-1', 'gf-2']) {
+    runtime.addBrowserHost({
+      profileId,
+      site: 'goofish',
+      host: {
+        profileBusy: () => false,
+        health: () => ({ state: 'idle' }),
+        run: (job) => new Promise((resolve) => {
+          started.push(profileId);
+          release[profileId] = () => resolve({ cycleSummary: { totalCollected: 0, collectionStats: { stopReason: 'max_items' } } });
+        }),
+      },
+    });
+  }
+  runtime.sessionId = 'session-pool';
+  runtime.api.heartbeat = async () => ({ status: 'ok' });
+  runtime.api.pollCommands = async () => ({ commands: [] });
+  const queue = ['gf-1', 'gf-2', 'gf-1'];
+  const claims = [];
+  const finished = [];
+  runtime.api.taskLease = async (_session, body, taskId, action) => {
+    if (action) {
+      if (action === 'finish') finished.push(taskId);
+      return { attempt: { status: action === 'finish' ? 'succeeded' : 'running', task: { taskId } } };
+    }
+    claims.push(body.hosts.map((host) => [host.profileId, host.health.state]));
+    const free = body.hosts.filter((host) => host.health.state !== 'busy').map((host) => host.profileId);
+    const profileId = queue[0];
+    if (!free.includes(profileId)) return { attempt: null };
+    queue.shift();
+    const nextId = `long-${claims.length}`;
+    return {
+      attempt: {
+        leaseId: `lease-${nextId}`, browserProfileId: profileId,
+        task: {
+          taskId: nextId, taskSource: 'operator', taskType: 'collect_search_results', workerType: 'collector', strategy: 'goofish_search',
+          payload: { adapterArgs: ['--query', nextId] },
+        },
+      },
+    };
+  };
+
+  const round = runtime.runBrowserTasks();
+  // if an assertion fails, let the tasks end so the worker's timers stop
+  t.after(async () => { for (const finish of Object.values(release)) finish(); await round.catch(() => {}); });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual([...started].sort(), ['gf-1', 'gf-2'], 'the second task started while the first was still running');
+  assert.deepEqual(claims[1], [['gf-1', 'busy'], ['gf-2', 'idle']], 'the worker told the host which browser was taken');
+  started.length = 0;
+  assert.equal(claims.length, 2, 'no claim while both browsers are busy');
+
+  release['gf-1']();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(finished, ['long-1']);
+  assert.deepEqual(started, ['gf-1'], 'the freed browser took the next task while the other kept going');
+  release['gf-2']();
+  release['gf-1']();
+  const taskResult = await round;
+  assert.equal(taskResult.status, 'succeeded');
+  assert.deepEqual(finished.sort(), ['long-1', 'long-2', 'long-3']);
+  assert.equal(runtime.activeTasks.size, 0);
+  assert.equal(runtime.busyProfiles.size, 0);
+});
+
 test('one runtime can manage two browser hosts with independent per-profile readiness and heartbeat health', async (t) => {
   const parsed = parseArgs([
     '--host-url', 'http://127.0.0.1',

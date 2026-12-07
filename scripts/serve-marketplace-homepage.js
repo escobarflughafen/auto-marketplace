@@ -1,4 +1,4 @@
-const { summarizeListingPriceCounts, normalizeCountRows } = require('./marketplace-price-review');
+const { summarizeListingPriceCounts, normalizeCountRows, sqlite: SQLITE_PRICE, postgres: POSTGRES_PRICE } = require('./marketplace-price-review');
 const { createLocalWorkers, createLocalWorkersApi } = require('./marketplace-local-workers');
 const { createLiveViewApi } = require('./marketplace-live-view');
 const {
@@ -5171,14 +5171,15 @@ function createServer(options) {
     }
     return workers.map((worker) => {
       const workerHosts = bySession.get(worker.sessionId);
-      const currentTask = activeTasks.get(worker.sessionId) || null;
+      const currentTasks = activeTasks.get(worker.sessionId) || [];
+      const currentTask = currentTasks[0] || null;
       const workerPolicies = policies.get(worker.workerId) || null;
       const policy = workerPolicies?.all || null;
       if (!workerHosts && !currentTask && !workerPolicies) return worker;
       return {
         ...worker,
         ...(workerHosts ? { hosts: workerHosts } : {}),
-        ...(currentTask ? { currentTask } : {}),
+        ...(currentTask ? { currentTask, currentTasks } : {}),
         ...(policy ? { policy } : {}),
         ...(workerPolicies ? { policies: workerPolicies } : {}),
       };
@@ -5971,9 +5972,10 @@ function createServer(options) {
     const singleListingMatch = requestUrl.pathname.match(/^\/api\/listings\/([^/]+)$/);
     if (singleListingMatch && request.method === 'GET') {
       const listingId = decodeURIComponent(singleListingMatch[1]).trim();
+      // the same price and currency the listings query gives, so the page labels it alike
       const row = isPostgresRuntimeDb(db)
-        ? (await db.pool.query('SELECT * FROM homepage_listings WHERE listing_id = $1 LIMIT 1', [listingId])).rows[0] || null
-        : db.prepare('SELECT * FROM homepage_listings WHERE listing_id = ? LIMIT 1').get(listingId) || null;
+        ? (await db.pool.query(`SELECT *, ${POSTGRES_PRICE.amount} AS numeric_price, ${POSTGRES_PRICE.currency} AS price_currency FROM homepage_listings WHERE listing_id = $1 LIMIT 1`, [listingId])).rows[0] || null
+        : db.prepare(`SELECT *, ${SQLITE_PRICE.amount} AS numeric_price, ${SQLITE_PRICE.currency} AS price_currency FROM homepage_listings WHERE listing_id = ? LIMIT 1`).get(listingId) || null;
       if (!row) {
         writeJson(response, 404, { error: `Listing ${listingId} not found.` });
         return;
