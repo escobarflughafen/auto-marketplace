@@ -31,7 +31,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=resolve-tray-20261207">
+  <link rel="stylesheet" href="/app/styles.css?v=resolve-groups-20261207">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -107,15 +107,43 @@
 
       <section class="panel active" id="listingsPanel">
       <nav class="subtabs listing-subtabs">
-        <button type="button" class="subtab active" data-listing-view="queryResultsView">Results</button>
-        <button type="button" class="subtab" data-listing-view="resolveQueueView">Resolve Queue</button>
-        <button type="button" class="subtab" data-listing-view="resolveQueueAuditView">Queue Audit</button>
-        <button type="button" class="subtab" data-listing-view="backlogQueueView">Backlog</button>
+        <button type="button" class="subtab active" data-listing-view="queryResultsView">Listings</button>
+        <button type="button" class="subtab" data-listing-view="resolveQueueView">Add Links &amp; Groups</button>
       </nav>
       <section class="listing-view active" id="queryResultsView">
       <div class="listings-main" id="listingsMain">
         <div class="listings-table-pane">
           <div class="results-meta" id="resultsMeta"></div>
+          <div class="results-bulk-bar" id="resultsBulkBar" role="toolbar" aria-label="Bulk resolve actions">
+            <div class="results-bulk-left">
+              <button type="button" class="secondary" id="toggleSelectModeButton">Select</button>
+              <div class="results-selection-controls" id="resultsSelectionControls" hidden>
+                <button type="button" class="secondary" id="selectPageListingsButton">Select page</button>
+                <button type="button" class="secondary" id="clearSelectedListingsButton">Clear</button>
+                <span class="process-meta" id="selectedListingsCount">0 selected</span>
+                <button type="button" id="resultsResolveSelectedButton" disabled>Resolve selected</button>
+              </div>
+            </div>
+            <div class="results-bulk-right">
+              <label class="results-bulk-field">Scope
+                <select id="bulkResolveScope">
+                  <option value="unresolved" selected>Unresolved</option>
+                  <option value="all">All (skip 24h)</option>
+                  <option value="force">Force all</option>
+                </select>
+              </label>
+              <label class="results-bulk-field">Cap
+                <select id="bulkResolveLimit">
+                  <option value="25">25</option>
+                  <option value="50" selected>50</option>
+                  <option value="100">100</option>
+                  <option value="200">200</option>
+                </select>
+              </label>
+              <button type="button" class="secondary" id="resultsResolveFilteredButton" disabled>Resolve filtered</button>
+            </div>
+            <div class="process-meta results-bulk-status" id="resultsBulkStatus" role="status" hidden></div>
+          </div>
           <div id="listingsTable" class="utility-table"></div>
         </div>
         <aside class="card snapshot-panel" id="snapshotPanel" hidden role="dialog" aria-labelledby="snapshotTitle">
@@ -176,6 +204,16 @@
           <div class="process-meta" id="listingResolveMeta">Resolve queue is ready.</div>
         </div>
         <div class="resolve-queue-panel" id="resolveQueuePanel"></div>
+        <section class="card resolve-groups-card" id="resolveGroupsCard">
+          <div class="resolve-queue-header">
+            <div>
+              <div class="label">Resolve Groups</div>
+              <div class="process-meta">Bulk resolve runs grouped by batch. Track progress, cancel remaining items, or retry failed items as a group.</div>
+            </div>
+            <button type="button" class="secondary" id="refreshResolveGroupsButton">Refresh</button>
+          </div>
+          <div class="resolve-groups-list" id="resolveGroupsList"></div>
+        </section>
         <section class="card resolve-tasks-card">
           <div class="resolve-queue-header">
             <div><div class="label">Resolve tasks</div>
@@ -878,6 +916,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=kql-ago-20261207"></script>
+  <script type="module" src="/app/app.js?v=resolve-groups-20261207"></script>
 </body>
 </html>

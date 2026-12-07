@@ -2729,17 +2729,33 @@ async function getListingIdsByIdsAsync(db, listingIds) {
   return rows.map((row) => row.listing_id);
 }
 
-async function getBacklogListingIdsByQueryAsync(db, options = {}) {
-  if (!isPostgresRuntimeDb(db)) return getBacklogListingIdsByQuery(db, options);
+async function getListingIdsByQueryAsync(db, options = {}) {
+  const backlogOnly = options.backlogOnly !== false;
+  if (!isPostgresRuntimeDb(db)) {
+    if (backlogOnly) return getBacklogListingIdsByQuery(db, options);
+    const res = queryHomepageListings(db, {
+      query: options.query || '',
+      sort: options.sort || '',
+      sortDirection: options.sortDirection || options.sortDir || '',
+      limit: Math.min(Math.max(1, Number(options.limit) || RESOLVE_BATCH_MAX), RESOLVE_BATCH_MAX),
+      offset: 0,
+    });
+    const excluded = new Set(options.excludeListingIds || []);
+    return (res.items || []).map((row) => row.listing_id).filter((id) => id && !excluded.has(id));
+  }
   const query = buildPostgresListingIdsQuery({
     query: options.query || '',
     sort: options.sort || '',
     sortDirection: options.sortDirection || options.sortDir || '',
     excludeListingIds: options.excludeListingIds || [],
-    backlogOnly: true,
+    backlogOnly,
   });
   const { rows } = await db.pool.query(query.sql, query.params);
   return rows.map((row) => row.listing_id);
+}
+
+async function getBacklogListingIdsByQueryAsync(db, options = {}) {
+  return getListingIdsByQueryAsync(db, { ...options, backlogOnly: true });
 }
 
 function startManagedWorkflow(db, workflowId, extraArgs = [], options = {}) {
@@ -4992,9 +5008,14 @@ function createServer(options) {
   const RECENT_RESOLVE_MS = 24 * 3_600_000;
   const getListing = (listingId) => (db.pool ? db.stores.listings.getHomepageListing(listingId) : getHomepageListing(db, listingId));
 
+  function makeResolveGroupId() {
+    const digest = crypto.createHash('sha256').update(crypto.randomUUID()).digest();
+    return `RG-${digest.readUIntBE(0, 5).toString(36).toUpperCase().padStart(6, '0').slice(-6)}`;
+  }
+
   // One listing to resolve, as a task: preferring the browser that saw it, and never two
   // active resolves of one listing.
-  async function submitListingResolveTask(listing, { batch = '' } = {}) {
+  async function submitListingResolveTask(listing, { batch = '', groupId = '', groupLabel = '' } = {}) {
     const listingId = listing.listing_id;
     const kind = classifyListingUrl(listing.href);
     if (kind.type !== 'detail' || kind.listingId !== listingId || !['goofish', 'facebook'].includes(kind.site)) {
@@ -5004,6 +5025,7 @@ function createServer(options) {
       ? await db.stores.workerEvents.getLatestListingEvent(listingId, { eventType: 'listing_observed' })
       : getLatestListingEvent(db, listingId, { eventType: 'listing_observed' });
     const provenance = previous?.content || parseSafeJsonObject(previous?.content_json);
+    const labelText = String(groupLabel || batch || '').slice(0, 120);
     return (await getTaskStore()).submit({
       taskId: crypto.randomUUID(),
       taskSource: 'marketplace-workflow',
@@ -5016,7 +5038,8 @@ function createServer(options) {
         workflowLabel: `Resolve ${kind.site === 'facebook' ? 'Facebook' : 'Goofish'} listing`,
         listingTitle: String(listing.card_title || listing.detail_title || '').slice(0, 500),
         listing: { listing_id: listingId, source: listing.source, href: kind.href, card_title: String(listing.card_title || '').slice(0, 500) },
-        ...(batch ? { batch: String(batch).slice(0, 80) } : {}),
+        ...(labelText ? { batch: labelText.slice(0, 80) } : {}),
+        ...(groupId ? { groupId: String(groupId).slice(0, 80), groupLabel: labelText || String(groupId).slice(0, 80) } : {}),
       },
     }, {
       activeKey: `listing-resolution:${listingId}`,
@@ -5027,11 +5050,13 @@ function createServer(options) {
   }
 
   // Many listings: skip ones resolved in the last day unless forced, and cap the batch.
-  async function submitResolveTasks(listingIds, { force = false, batch = '' } = {}) {
+  async function submitResolveTasks(listingIds, { force = false, batch = '', groupId = '', groupLabel = '' } = {}) {
     const ids = normalizeListingIds(listingIds);
     if (ids.length > RESOLVE_BATCH_MAX) {
       throw Object.assign(new Error(`At most ${RESOLVE_BATCH_MAX} listings can be resolved at once (${ids.length} asked). Narrow the query or select fewer.`), { statusCode: 400 });
     }
+    const resolvedGroupId = groupId || (ids.length > 0 ? makeResolveGroupId() : '');
+    const resolvedLabel = String(groupLabel || batch || resolvedGroupId).slice(0, 120);
     const tasks = [];
     const skipped = [];
     for (const listingId of ids) {
@@ -5043,12 +5068,12 @@ function createServer(options) {
         continue;
       }
       try {
-        tasks.push(await submitListingResolveTask(listing, { batch }));
+        tasks.push(await submitListingResolveTask(listing, { batch: resolvedLabel, groupId: resolvedGroupId, groupLabel: resolvedLabel }));
       } catch (error) {
         skipped.push({ listingId, reason: error.message });
       }
     }
-    return { tasks, skipped, listingCount: tasks.length };
+    return { groupId: resolvedGroupId, groupLabel: resolvedLabel, tasks, skipped, listingCount: tasks.length };
   }
 
   // A listing row for a pasted listing URL, made the way manual capture makes one.
@@ -5918,26 +5943,90 @@ function createServer(options) {
           writeJson(response, 202, { task, listingCount: 1 });
           return;
         }
-        // several listings (selected rows, or the backlog rows of the current query): one task each
+        // several listings (selected rows, or the matching rows of the current query): grouped under one RG- batch
         const mode = String(body?.mode || '');
+        const scope = String(body?.scope || 'unresolved').trim().toLowerCase();
+        const capLimit = Math.min(Math.max(1, Number(body?.limit) || RESOLVE_BATCH_MAX), RESOLVE_BATCH_MAX);
+        const force = body?.force === true || scope === 'force' || (mode === 'update');
         let ids;
-        if (mode === 'selected') ids = await getBacklogListingIdsByIdsAsync(db, normalizeListingIds(body.listingIds || body.listingId));
-        else if (mode === 'update') ids = normalizeListingIds(body.listingIds || body.listingId);
-        else if (mode === 'query') {
-          ids = await getBacklogListingIdsByQueryAsync(db, {
-            query: String(body.query || body.q || '').trim(),
+        let defaultLabel;
+        if (mode === 'selected') {
+          const requestedIds = normalizeListingIds(body.listingIds || body.listingId);
+          ids = scope === 'unresolved' ? await getBacklogListingIdsByIdsAsync(db, requestedIds) : requestedIds;
+          defaultLabel = `Selected (${ids.length})`;
+        } else if (mode === 'update') {
+          ids = normalizeListingIds(body.listingIds || body.listingId);
+          defaultLabel = `Selected (${ids.length})`;
+        } else if (mode === 'query') {
+          const queryText = String(body.query || body.q || '').trim();
+          ids = await getListingIdsByQueryAsync(db, {
+            query: queryText,
             sort: String(body.sort || '').trim(),
             sortDirection: String(body.sortDirection || body.sortDir || '').trim(),
             excludeListingIds: normalizeListingIds(body.excludeListingIds || body.excludeListingId),
+            backlogOnly: scope === 'unresolved',
+            limit: capLimit,
           });
+          ids = ids.slice(0, capLimit);
+          defaultLabel = queryText ? `Query: ${queryText.slice(0, 60)}` : `Filtered view (${ids.length})`;
         } else {
           throw Object.assign(new Error('Expected resolve mode to be listing, selected, update, or query'), { statusCode: 400 });
         }
         if (!ids.length) {
-          throw Object.assign(new Error('No pending, error, or processing backlog rows matched the resolve request'), { statusCode: 400 });
+          throw Object.assign(new Error(scope === 'unresolved'
+            ? 'No unresolved listings matched the resolve request.'
+            : 'No listings matched the resolve request.'), { statusCode: 400 });
         }
-        const result = await submitResolveTasks(ids, { force: true, batch: mode === 'query' ? 'Resolve view' : 'Resolve selected' });
+        const groupLabel = String(body?.batch || body?.groupLabel || defaultLabel).slice(0, 120);
+        const result = await submitResolveTasks(ids, { force, batch: groupLabel, groupLabel });
         writeJson(response, 202, result);
+      } catch (error) {
+        writeJson(response, error.statusCode || 500, { error: error.message });
+      }
+      return;
+    }
+
+    if (requestUrl.pathname === '/api/resolve-groups' && request.method === 'GET') {
+      if (!access.canRead) { writeAuthError(response, access); return; }
+      try {
+        const store = await getTaskStore();
+        const groups = await store.listResolveGroups({ limit: Number(requestUrl.searchParams.get('limit')) || 30 });
+        writeJson(response, 200, { groups, canWrite: access.canWrite });
+      } catch (error) {
+        writeJson(response, error.statusCode || 500, { error: error.message });
+      }
+      return;
+    }
+
+    const resolveGroupActionMatch = requestUrl.pathname.match(/^\/api\/resolve-groups\/([^/]+)\/(cancel|retry-failed)$/);
+    if (resolveGroupActionMatch && request.method === 'POST') {
+      if (!access.canWrite) { writeAuthError(response, access); return; }
+      const groupId = decodeURIComponent(resolveGroupActionMatch[1]);
+      const action = resolveGroupActionMatch[2];
+      try {
+        const store = await getTaskStore();
+        if (action === 'cancel') {
+          const result = await store.cancelResolveGroup(groupId);
+          writeJson(response, 200, result);
+          return;
+        }
+        const groups = await store.listResolveGroups({ limit: 100 });
+        const target = groups.find((g) => g.groupId === groupId);
+        if (!target) {
+          writeJson(response, 404, { error: 'Resolve group not found.' });
+          return;
+        }
+        if (!target.failedListingIds.length) {
+          writeJson(response, 200, { groupId, groupLabel: target.label, tasks: [], skipped: [], listingCount: 0 });
+          return;
+        }
+        const retried = await submitResolveTasks(target.failedListingIds.slice(0, RESOLVE_BATCH_MAX), {
+          force: true,
+          groupId: target.groupId,
+          groupLabel: target.label,
+          batch: target.label,
+        });
+        writeJson(response, 202, retried);
       } catch (error) {
         writeJson(response, error.statusCode || 500, { error: error.message });
       }

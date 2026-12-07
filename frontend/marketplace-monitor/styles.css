@@ -5124,6 +5124,127 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   :root[data-theme="classic"] .hero h1 { font-size: 15px; }
 }
 
+.results-bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-muted);
+}
+.results-bulk-left,
+.results-bulk-right,
+.results-selection-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.results-selection-controls[hidden],
+.results-bulk-status[hidden] {
+  display: none;
+}
+.results-bulk-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.results-bulk-field select {
+  padding: 3px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.results-bulk-status {
+  flex-basis: 100%;
+  margin: 0;
+  padding-top: 4px;
+  border-top: 1px solid var(--line-soft);
+}
+.results-bulk-status a,
+.results-bulk-status button {
+  margin-left: 6px;
+}
+#listingsTable .listing-row-checkbox {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
+}
+#listingsTable .tabulator-row.is-bulk-selected {
+  background: color-mix(in srgb, var(--key-orange) 14%, var(--panel));
+}
+.resolve-groups-card {
+  display: grid;
+  gap: 8px;
+}
+.resolve-groups-list {
+  display: grid;
+  gap: 8px;
+}
+.resolve-group-row {
+  border: 1px solid var(--line);
+  padding: 8px 10px;
+  background: var(--panel);
+  display: grid;
+  gap: 6px;
+}
+.resolve-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.resolve-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+.resolve-group-ref {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+}
+.resolve-group-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.resolve-group-meter {
+  display: flex;
+  height: 6px;
+  width: 100%;
+  background: var(--fill-strong);
+  overflow: hidden;
+}
+.resolve-group-meter-done { background: var(--good); height: 100%; }
+.resolve-group-meter-run { background: var(--key-orange); height: 100%; }
+.resolve-group-meter-fail { background: var(--bad); height: 100%; }
+.resolve-group-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Add URLs (Listings > Resolve Queue): paste URLs, each becomes a task */
 .add-urls-card {
   display: grid;
