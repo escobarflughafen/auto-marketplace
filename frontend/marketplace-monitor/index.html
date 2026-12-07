@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=tasks-subtabs-20261206">
+  <link rel="stylesheet" href="/app/styles.css?v=top-progress-20261206">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -116,6 +116,7 @@
             </div>
             <button type="button" class="secondary" id="closeSnapshotButton">Close</button>
           </div>
+          <div class="view-progress-banner snapshot-resolve-status" id="snapshotResolveStatus" role="status" hidden></div>
           <div class="snapshot-grid">
             <div class="snapshot-image-wrap" id="snapshotImageWrap"></div>
             <div>
@@ -760,6 +761,7 @@
         </div>
         <button type="button" class="secondary" id="recommendationDetailCloseButton">Close</button>
       </div>
+      <div class="view-progress-banner" id="recommendationResolveStatus" role="status" hidden></div>
       <div class="snapshot-grid">
         <div class="snapshot-image-wrap" id="recommendationDetailImage"></div>
         <div>
@@ -849,6 +851,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=tasks-subtabs-20261206"></script>
+  <script type="module" src="/app/app.js?v=top-progress-20261206"></script>
 </body>
 </html>

@@ -1163,6 +1163,16 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const { task: run, attempts = [], events = [] } = details;
     const head = el('div', 'task-details-head');
     head.append(el('h3', '', `${run.ref || ''} ${shorten(run.label || queryLabel(run.task), 100)}`.trim()), closeButton());
+    const statusBanner = el('div', 'view-progress-banner');
+    statusBanner.setAttribute('role', 'status');
+    const bannerTone = run.status === 'succeeded' ? 'done'
+      : ['failed', 'cancelled'].includes(run.status) ? 'error'
+        : 'processing';
+    statusBanner.dataset.tone = bannerTone;
+    const resultText = taskResultLabel(run, { detailed: true });
+    statusBanner.textContent = resultText && resultText !== '—'
+      ? `${TASK_STATES[run.status] || run.status} · ${resultText}`
+      : (TASK_STATES[run.status] || run.status);
     const meta = el('dl', 'task-details-meta');
     const facts = [
       ['Kind', kindLabel(run.task)],
@@ -1197,7 +1207,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (!attempts.length) attemptBody.append(Object.assign(el('tr'), { innerHTML: '<td colspan="6">No worker has taken it yet.</td>' }));
     attemptList.append(attemptBody);
 
-    dialog.replaceChildren(head, meta, el('h4', '', `Attempts (${attempts.length})`), attemptList,
+    dialog.replaceChildren(head, statusBanner, meta, el('h4', '', `Attempts (${attempts.length})`), attemptList,
       el('h4', '', `Events (${events.length}${events.length >= 1000 ? ', the latest 1000' : ''})`), ...pagedEvents(events));
   }
 

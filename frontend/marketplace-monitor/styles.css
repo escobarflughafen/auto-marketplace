@@ -4316,10 +4316,68 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .snapshot-photos a { flex: 0 0 auto; }
 .snapshot-photo { display: block; width: 72px; height: 72px; object-fit: cover; border: 1px solid var(--line); }
 
-.snapshot-resolve-status { flex-basis: 100%; font-size: 12px; padding: 4px 0; }
-.snapshot-resolve-status[data-tone="processing"]::before { content: "● "; color: var(--warm); }
-.snapshot-resolve-status[data-tone="done"] { color: var(--good); }
-.snapshot-resolve-status[data-tone="error"] { color: var(--bad); }
+.view-progress-banner,
+.snapshot-resolve-status {
+  display: block;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid var(--line);
+  background: var(--fill);
+  color: var(--ink);
+}
+.view-progress-banner[hidden],
+.snapshot-resolve-status[hidden] {
+  display: none;
+}
+.view-progress-banner[data-tone="processing"],
+.snapshot-resolve-status[data-tone="processing"] {
+  border-color: var(--warm);
+  background: color-mix(in srgb, var(--accent-strong) 22%, var(--surface));
+  color: var(--ink);
+}
+.view-progress-banner[data-tone="processing"]::before,
+.snapshot-resolve-status[data-tone="processing"]::before {
+  content: "● ";
+  color: var(--warm);
+}
+.view-progress-banner[data-tone="done"],
+.snapshot-resolve-status[data-tone="done"] {
+  border-color: var(--good);
+  background: color-mix(in srgb, var(--good) 14%, var(--surface));
+  color: var(--good);
+}
+.view-progress-banner[data-tone="done"]::before,
+.snapshot-resolve-status[data-tone="done"]::before {
+  content: "✓ ";
+}
+.view-progress-banner[data-tone="error"],
+.snapshot-resolve-status[data-tone="error"] {
+  border-color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 14%, var(--surface));
+  color: var(--bad);
+}
+.view-progress-banner[data-tone="error"]::before,
+.snapshot-resolve-status[data-tone="error"]::before {
+  content: "✕ ";
+}
+.view-progress-banner[data-tone="info"],
+.snapshot-resolve-status[data-tone="info"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--accent);
+}
+.task-queue-card [data-task-status]:not(:empty),
+.local-workers-card [data-local-status]:not(:empty) {
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--ink);
+  font-weight: 600;
+}
 .snapshot-resolve-button.is-busy { opacity: 0.7; cursor: progress; }
 
 .worker-policy-form {

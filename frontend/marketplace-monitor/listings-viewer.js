@@ -768,6 +768,7 @@ export function createListingsViewer(config = {}) {
     snapshotTitle: document.getElementById('snapshotTitle'),
     snapshotMeta: document.getElementById('snapshotMeta'),
     snapshotImageWrap: document.getElementById('snapshotImageWrap'),
+    snapshotResolveStatus: document.getElementById('snapshotResolveStatus'),
     snapshotDetails: document.getElementById('snapshotDetails'),
     snapshotLinks: document.getElementById('snapshotLinks'),
     listingStatusTools: document.getElementById('listingStatusTools'),
@@ -1601,21 +1602,25 @@ export function createListingsViewer(config = {}) {
     if (!listingId || state.selectedSnapshotListingId !== listingId) return;
     const status = paneResolveStatus.get(listingId);
     const button = els.snapshotLinks.querySelector('.snapshot-resolve-button');
-    let line = els.snapshotLinks.querySelector('.snapshot-resolve-status');
-    if (!status) { line?.remove(); return; }
+    const banner = els.snapshotResolveStatus || els.snapshotPanel?.querySelector('.snapshot-resolve-status');
+    if (!status) {
+      if (banner) {
+        banner.hidden = true;
+        banner.textContent = '';
+        delete banner.dataset.tone;
+      }
+      return;
+    }
     if (button) {
       button.disabled = status.busy;
       button.classList.toggle('is-busy', status.busy);
       if (status.busy) button.textContent = 'Resolving…';
     }
-    if (!line) {
-      line = document.createElement('span');
-      line.className = 'snapshot-resolve-status';
-      line.setAttribute('role', 'status');
-      els.snapshotLinks.append(line);
+    if (banner) {
+      banner.hidden = false;
+      banner.dataset.tone = status.tone || 'processing';
+      banner.textContent = status.text;
     }
-    line.dataset.tone = status.tone;
-    line.textContent = status.text;
   }
 
   // The listing's own photos, fetched only for the open pane so the table stays light.

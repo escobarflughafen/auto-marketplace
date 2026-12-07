@@ -2376,6 +2376,24 @@ function openRecommendationDetail(item) {
   const snapshotUrl = item.snapshotUrl ? apiUrl(item.snapshotUrl) : '';
   els.recommendationDetailTitle.textContent = recommendationDisplayTitle(item);
   els.recommendationDetailMeta.textContent = `${item.listing_id || ''} / ${item.detail_status || 'pending'} / ${item.source || 'unknown source'}${item.source_keyword ? ' / ' + item.source_keyword : ''}`;
+  const recBanner = document.getElementById('recommendationResolveStatus');
+  if (recBanner) {
+    const resolverText = listingResolverStatusText(item);
+    const detailStatus = String(item.detail_status || '').toLowerCase();
+    if (resolverText || detailStatus === 'error' || detailStatus === 'failed') {
+      recBanner.hidden = false;
+      recBanner.dataset.tone = detailStatus === 'done'
+        ? 'done'
+        : (detailStatus === 'error' || detailStatus === 'failed' || item.detail_last_error)
+          ? 'error'
+          : 'processing';
+      recBanner.textContent = resolverText || item.detail_last_error || `Status: ${detailStatus}`;
+    } else {
+      recBanner.hidden = true;
+      recBanner.textContent = '';
+      delete recBanner.dataset.tone;
+    }
+  }
   els.recommendationDetailImage.innerHTML = screenshotUrl
     ? `<a href="${html(screenshotUrl)}" target="_blank" rel="noreferrer"><img class="snapshot-image" src="${html(screenshotUrl)}" alt="Worker screenshot for ${html(item.listing_id || '')}"></a>`
     : '<div class="empty-state">Worker screenshot appears after detail capture. Current recommendation data is shown below.</div>';
