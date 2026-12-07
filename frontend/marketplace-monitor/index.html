@@ -21,12 +21,17 @@
         ? candidate
         : 'escobarflughafen-blanc';
       document.documentElement.dataset.theme = theme;
+      const savedKeyColor = localStorage.getItem('marketplace-monitor-key-color');
+      if (savedKeyColor && /^#[0-9a-f]{6}$/i.test(savedKeyColor)) {
+        document.documentElement.style.setProperty('--key-orange', savedKeyColor);
+        document.documentElement.style.setProperty('--accent-strong', savedKeyColor);
+      }
       const colorScheme = theme === 'escobarflughafen-noir' || theme === 'terminal' ? 'dark' : 'light';
       document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', colorScheme);
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=snapshot-head-flush-20261207">
+  <link rel="stylesheet" href="/app/styles.css?v=custom-key-color-20261207">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -875,6 +880,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=snapshot-head-flush-20261207"></script>
+  <script type="module" src="/app/app.js?v=custom-key-color-20261207"></script>
 </body>
 </html>

@@ -231,6 +231,38 @@ function normalizeTheme(value) {
     : 'escobarflughafen-blanc';
 }
 
+const DEFAULT_KEY_COLOR = '#fccc0a';
+const KEY_COLOR_PRESETS = [
+  { hex: '#fccc0a', label: 'Light Orange (Default)' },
+  { hex: '#ff6319', label: 'MTA Orange' },
+  { hex: '#0039a6', label: 'MTA Blue' },
+  { hex: '#00933c', label: 'MTA Green' },
+  { hex: '#ee352e', label: 'MTA Red' },
+];
+
+function normalizeKeyColor(value) {
+  const text = String(value || '').trim().toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(text) ? text : DEFAULT_KEY_COLOR;
+}
+
+function getSavedKeyColor() {
+  return normalizeKeyColor(localStorage.getItem('marketplace-monitor-key-color') || DEFAULT_KEY_COLOR);
+}
+
+function setKeyColor(value) {
+  const color = normalizeKeyColor(value);
+  document.documentElement.style.setProperty('--key-orange', color);
+  document.documentElement.style.setProperty('--accent-strong', color);
+  localStorage.setItem('marketplace-monitor-key-color', color);
+  const input = document.getElementById('keyColorInput');
+  if (input && input.value.toLowerCase() !== color) input.value = color;
+  const hexEl = document.getElementById('keyColorHex');
+  if (hexEl) hexEl.textContent = color.toUpperCase();
+  for (const swatch of document.querySelectorAll('[data-key-color-preset]')) {
+    swatch.classList.toggle('is-active', swatch.dataset.keyColorPreset?.toLowerCase() === color);
+  }
+}
+
 function setTheme(value) {
   const theme = normalizeTheme(value);
   document.documentElement.dataset.theme = theme;
@@ -4377,6 +4409,10 @@ function renderPerformanceDashboard() {
 
 function renderGeneralSettings() {
   const currentTheme = normalizeTheme(localStorage.getItem('marketplace-monitor-theme') || document.documentElement.dataset.theme);
+  const currentKeyColor = getSavedKeyColor();
+  const swatchesHtml = KEY_COLOR_PRESETS.map((preset) => (
+    `<button type="button" class="key-color-swatch${preset.hex === currentKeyColor ? ' is-active' : ''}" data-key-color-preset="${preset.hex}" title="${html(preset.label)}" aria-label="${html(preset.label)}" style="background:${preset.hex}"></button>`
+  )).join('');
   return '<section class="settings-section">'
     + '<div class="worker-control-section-title">Display</div>'
     + '<div class="settings-grid">'
@@ -4386,6 +4422,13 @@ function renderGeneralSettings() {
     + `<option value="escobarflughafen-noir"${currentTheme === 'escobarflughafen-noir' ? ' selected' : ''}>Escobarflughafen Noir</option>`
     + `<option value="terminal"${currentTheme === 'terminal' ? ' selected' : ''}>Terminal</option>`
     + '</select></label>'
+    + '<div class="settings-field"><span>Key colour</span>'
+    + '<div class="key-color-control">'
+    + `<input type="color" id="keyColorInput" value="${html(currentKeyColor)}" aria-label="Key colour">`
+    + `<span class="key-color-hex" id="keyColorHex">${html(currentKeyColor.toUpperCase())}</span>`
+    + `<div class="key-color-swatches">${swatchesHtml}</div>`
+    + '<button type="button" class="secondary" id="keyColorResetButton">Reset</button>'
+    + '</div></div>'
     + '</div>'
     + '</section>'
     + '<section class="settings-section">'
@@ -4411,6 +4454,17 @@ function renderSettings() {
   document.getElementById('themeSelect')?.addEventListener('change', (event) => {
     setTheme(event.target.value);
   });
+  document.getElementById('keyColorInput')?.addEventListener('input', (event) => {
+    setKeyColor(event.target.value);
+  });
+  document.getElementById('keyColorResetButton')?.addEventListener('click', () => {
+    setKeyColor(DEFAULT_KEY_COLOR);
+  });
+  for (const swatch of els.settingsContent.querySelectorAll('[data-key-color-preset]')) {
+    swatch.addEventListener('click', () => {
+      setKeyColor(swatch.dataset.keyColorPreset || DEFAULT_KEY_COLOR);
+    });
+  }
   for (const button of els.settingsContent.querySelectorAll('[data-settings-view]')) {
     button.addEventListener('click', () => {
       store.settingsView = button.dataset.settingsView || 'general';

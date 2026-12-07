@@ -48,7 +48,7 @@
   --sans: "Univers", "Helvetica Neue", "Segoe UI", "YuGothic", Arial, sans-serif;
   --sticky-banner-height: 36px;
   --sticky-tabs-height: 36px;
-  --key-orange: #ff6319;
+  --key-orange: #fccc0a;
   --modal-layer: 5000;
   --modal-backdrop-layer: 4990;
 }
@@ -4821,16 +4821,16 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .hero-work-status:hover,
 .hero-work-status:focus-visible,
 .hero-work-status[aria-expanded="true"] {
-  background: rgba(255, 99, 25, 0.16);
+  background: color-mix(in srgb, var(--key-orange) 18%, transparent);
   border-color: var(--key-orange);
   outline: none;
 }
 .hero-work-status[data-state="working"] {
-  border-color: rgba(255, 99, 25, 0.7);
-  background: rgba(255, 99, 25, 0.14);
+  border-color: color-mix(in srgb, var(--key-orange) 75%, transparent);
+  background: color-mix(in srgb, var(--key-orange) 15%, transparent);
 }
 .hero-work-status[data-state="queued"] {
-  background: rgba(255, 99, 25, 0.08);
+  background: color-mix(in srgb, var(--key-orange) 9%, transparent);
 }
 .hero-work-status[data-state="blocked"] {
   border-color: rgba(238, 53, 46, 0.7);
@@ -4847,15 +4847,15 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 :root[data-theme="classic"] .hero-work-status:hover,
 :root[data-theme="classic"] .hero-work-status:focus-visible,
 :root[data-theme="classic"] .hero-work-status[aria-expanded="true"] {
-  background: #fff1e8;
+  background: color-mix(in srgb, var(--key-orange) 18%, #ffffff);
   border-color: var(--key-orange);
 }
 :root[data-theme="classic"] .hero-work-status[data-state="working"] {
-  background: #fff1e8;
+  background: color-mix(in srgb, var(--key-orange) 16%, #ffffff);
   border-color: var(--key-orange);
 }
 :root[data-theme="classic"] .hero-work-status[data-state="queued"] {
-  background: #fff7f2;
+  background: color-mix(in srgb, var(--key-orange) 9%, #ffffff);
 }
 :root[data-theme="classic"] .hero-work-status[data-state="blocked"] {
   background: #ffebe9;
@@ -4947,8 +4947,47 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   height: 100%;
 }
 .hero-work-meter-queue {
-  background: rgba(255, 99, 25, 0.45);
+  background: color-mix(in srgb, var(--key-orange) 45%, transparent);
   height: 100%;
+}
+.key-color-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.key-color-control input[type="color"] {
+  width: 36px;
+  height: 30px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--field-bg);
+  cursor: pointer;
+}
+.key-color-hex {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  text-transform: uppercase;
+  min-width: 62px;
+}
+.key-color-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.key-color-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  cursor: pointer;
+}
+.key-color-swatch.is-active {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
 }
 .hero-work-current {
   min-width: 0;
