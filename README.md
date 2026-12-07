@@ -551,6 +551,9 @@ Query examples:
 
 - `listings | where title contains "m6" and price >= 500 | sort by last_seen_at desc`
 - `listings | where status == "pending" and source == "search"`
+- `listings | where last_seen_at > ago(1d)` — seen in the last day
+- `listings | where completed_at between (ago(7d) .. ago(1d)) | sort by completed_at desc`
+- `history | where sold_at >= ago(30d)`
 - `recommendations | where status == "queued" and score >= 80`
 - `events | where event_type contains "resolve" | sort by created_at desc`
 - Legacy shortcut syntax is still accepted for listings, such as `status:pending leica`, `title:"m6 classic"`, `price:500-1500`, `before:<iso>`, `after:<iso>`, and `sort:rank`.
@@ -561,6 +564,13 @@ suggestions, table names, operators, and table-specific fields are resolved in
 the browser first; `/api/query/complete` remains available as a backend assist
 for server-known fields. Query links can route directly to the relevant panel,
 for example Listings, Trade & Match Recommendations, or Audit Logs.
+
+Date fields (`last_seen_at`, `first_seen_at`, `completed_at`, and the Trade History
+dates) take KQL time functions as values: `ago(<timespan>)` is that long before now,
+`now()` is the current time and `now(<timespan>)` is offset from it (`now(-1h)`).
+A timespan is a number and a unit: `d`, `h`, `m`, `s`, `ms`, `microsecond` or `tick`, for example `7d`,
+`1.5h` or `30m`. The server turns each into an ISO time and binds it as a query
+parameter, so `ago()` works the same on SQLite and PostgreSQL.
 
 Autocomplete currently knows these source schemas:
 

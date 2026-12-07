@@ -1,5 +1,6 @@
 const { sourceNames } = require('./lite-kql-fields');
 const { tokenizeLiteKql } = require('./lite-kql-tokenizer');
+const { TIME_FUNCTIONS, timeFunctionOffset } = require('./lite-kql-time');
 
 const SOURCE_NAMES = new Set(sourceNames());
 const COMPARISON_OPERATORS = new Set([
@@ -74,10 +75,37 @@ function parseExpression(tokens, diagnostics) {
     return token;
   }
 
+  // A value, or a time function call: ago(7d), now(), now(-1h).
+  function parseValue() {
+    const name = peek();
+    if (name?.type !== 'identifier' || !TIME_FUNCTIONS.has(name.lower) || peek(1)?.text !== '(') {
+      return parseValueToken(consume());
+    }
+    consume();
+    consume();
+    const args = [];
+    while (index < tokens.length && peek()?.text !== ')') {
+      const token = consume();
+      if (token.type !== 'comma') args.push(token.text);
+    }
+    const close = peek()?.text === ')' ? consume() : null;
+    const raw = `${name.lower}(${args.join(', ')})`;
+    if (!close) {
+      diagnostics.push(diagnostic(`Expected closing ")" for ${name.lower}().`, name));
+      return { type: 'time', fn: name.lower, raw, invalid: true };
+    }
+    const result = timeFunctionOffset(name.lower, args);
+    if (result.error) {
+      diagnostics.push(diagnostic(result.error, { start: name.start, end: close.end }));
+      return { type: 'time', fn: name.lower, raw, invalid: true };
+    }
+    return { type: 'time', fn: name.lower, raw, offsetMs: result.offsetMs };
+  }
+
   function parseValueList() {
     const values = [];
     if (peek()?.text !== '(') {
-      const value = parseValueToken(consume());
+      const value = parseValue();
       return value ? [value] : values;
     }
 
@@ -87,7 +115,7 @@ function parseExpression(tokens, diagnostics) {
         consume();
         continue;
       }
-      const value = parseValueToken(consume());
+      const value = parseValue();
       if (value) values.push(value);
     }
     if (peek()?.text === ')') {
@@ -101,10 +129,10 @@ function parseExpression(tokens, diagnostics) {
   function parseBetweenValues() {
     const values = [];
     if (peek()?.text === '(') consume();
-    const first = parseValueToken(consume());
+    const first = parseValue();
     if (first) values.push(first);
     if (peek()?.type === 'range' || peek()?.type === 'comma') consume();
-    const second = parseValueToken(consume());
+    const second = parseValue();
     if (second) values.push(second);
     if (peek()?.text === ')') consume();
     return values;
@@ -130,7 +158,7 @@ function parseExpression(tokens, diagnostics) {
         ? parseValueList()
         : operator === 'between'
           ? parseBetweenValues()
-          : [parseValueToken(consume())].filter(Boolean);
+          : [parseValue()].filter(Boolean);
       if (!values.length) {
         diagnostics.push(diagnostic(`Expected value after ${operator}.`, field));
       }

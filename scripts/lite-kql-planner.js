@@ -3,6 +3,7 @@ const {
   resolveField,
 } = require('./lite-kql-fields');
 const { parseLiteKql } = require('./lite-kql-parser');
+const { resolveTimeValue } = require('./lite-kql-time');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
@@ -22,7 +23,27 @@ function conditionCost(field, operator) {
   return 80;
 }
 
-function validateExpression(node, sourceName, diagnostics) {
+// ago(7d) / now() become the ISO timestamp they stand for, compared like a typed date.
+function resolveTimeValues(node, field, diagnostics, now) {
+  const timeValues = (node.values || []).filter((value) => value?.type === 'time');
+  if (!timeValues.length) return node.values;
+  if (field.type !== 'date') {
+    addDiagnostic(diagnostics, `${timeValues[0].fn}() compares times; ${field.name} is not a date field.`);
+    return null;
+  }
+  if (timeValues.some((value) => value.invalid)) return null;
+  const values = node.values.map((value) => (value?.type === 'time'
+    ? { type: 'string', value: resolveTimeValue(value, now), raw: value.raw, time: value.fn }
+    : value));
+  const outOfRange = values.find((value) => value?.time && value.value === null);
+  if (outOfRange) {
+    addDiagnostic(diagnostics, `${outOfRange.raw} falls outside the dates that can be compared.`);
+    return null;
+  }
+  return values;
+}
+
+function validateExpression(node, sourceName, diagnostics, now = Date.now()) {
   if (!node) return null;
   if (node.type === 'term') {
     return {
@@ -33,15 +54,15 @@ function validateExpression(node, sourceName, diagnostics) {
   if (node.type === 'not') {
     return {
       ...node,
-      child: validateExpression(node.child, sourceName, diagnostics),
+      child: validateExpression(node.child, sourceName, diagnostics, now),
       cost: 85,
     };
   }
   if (node.type === 'and' || node.type === 'or') {
     return {
       ...node,
-      left: validateExpression(node.left, sourceName, diagnostics),
-      right: validateExpression(node.right, sourceName, diagnostics),
+      left: validateExpression(node.left, sourceName, diagnostics, now),
+      right: validateExpression(node.right, sourceName, diagnostics, now),
       cost: node.type === 'and' ? 60 : 70,
     };
   }
@@ -59,8 +80,11 @@ function validateExpression(node, sourceName, diagnostics) {
   if (node.operator === 'between' && node.values.length < 2) {
     addDiagnostic(diagnostics, `Operator "between" requires two values.`);
   }
+  const values = resolveTimeValues(node, field, diagnostics, now);
+  if (!values) return { ...node, field: field.name, fieldMeta: field, invalid: true, cost: 100 };
   return {
     ...node,
+    values,
     field: field.name,
     fieldMeta: field,
     cost: conditionCost(field, node.operator),
@@ -217,7 +241,7 @@ function planLiteKql(astOrQuery, options = {}) {
 
   for (const stage of ast.stages || []) {
     if (stage.type === 'where') {
-      const planned = validateExpression(stage.expression, ast.source, diagnostics);
+      const planned = validateExpression(stage.expression, ast.source, diagnostics, options.now ?? Date.now());
       expression = expression ? { type: 'and', left: expression, right: planned } : planned;
     } else if (stage.type === 'sort') {
       const field = resolveField(ast.source, stage.field);

@@ -37,6 +37,7 @@ const TEXT_OPERATORS = ['contains', '!contains', '==', '!=', '=~', '!~', 'starts
 const ENUM_OPERATORS = ['==', '!=', '=~', '!~', 'in', '!in'];
 const NUMBER_OPERATORS = ['==', '!=', '<', '<=', '>', '>=', 'between', 'in', '!in'];
 const DATE_OPERATORS = ['==', '!=', '<', '<=', '>', '>=', 'between'];
+const LOCAL_DATE_VALUE_SUGGESTIONS = ['ago(1h)', 'ago(1d)', 'ago(7d)', 'ago(30d)', 'now()'];
 const LOCAL_QUERY_SCHEMA = {
   listings: {
     label: 'Listings',
@@ -481,6 +482,7 @@ function quoteQueryValue(value) {
   const text = String(value || '').trim();
   if (!text) return '';
   if (/^[0-9.:-]+$/.test(text)) return text;
+  if (/^(ago|now)\s*\([^()"]*\)$/i.test(text)) return text;   // a time function, not a string
   return '"' + text.replace(/"/g, '\\"') + '"';
 }
 
@@ -666,6 +668,14 @@ function completeQueryLocally(input = {}) {
         insertText: `${operator} `,
         detail: `${maybeField.name} operator`,
         score: 100,
+      }, range.start, range.end)));
+    } else if (maybePriorField?.type === 'date' && maybePriorField.operators.includes(tokenBefore?.lower)) {
+      suggestions.push(...LOCAL_DATE_VALUE_SUGGESTIONS.map((label, rank) => withQueryReplacement({
+        label,
+        kind: 'value',
+        insertText: label,
+        detail: maybePriorField.name,
+        score: 100 - rank,
       }, range.start, range.end)));
     } else if (maybePriorField && maybePriorField.values?.length && maybePriorField.operators.includes(tokenBefore?.lower)) {
       suggestions.push(...maybePriorField.values.map((value) => withQueryReplacement({
@@ -2645,7 +2655,7 @@ export function createListingsViewer(config = {}) {
     if (field?.values?.length) {
       els.queryValueInput.placeholder = field.values.join(', ');
     } else if (field?.type === 'date') {
-      els.queryValueInput.placeholder = '2026-05-08';
+      els.queryValueInput.placeholder = 'ago(7d) or 2026-05-08';
     } else {
       els.queryValueInput.placeholder = 'Value';
     }
