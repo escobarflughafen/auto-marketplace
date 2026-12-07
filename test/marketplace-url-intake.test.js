@@ -31,7 +31,7 @@ test('pasted URLs are sorted into resolves, collects and refusals with a reason'
   assert.equal(entries[0].href, FB_ITEM, 'tracking parameters are dropped from the listing address');
   assert.equal(entries[2].listingId, 'goofish:987654321012');
   assert.deepEqual([entries[3].strategy, entries[3].query], ['facebook_search', 'pentax 67']);
-  assert.match(entries[4].reason, /vancouver.*minPrice/);
+  assert.match(entries[4].reason, /filters \(minPrice\)/, 'the area is kept now; only the price filter is lost');
   assert.equal(entries[5].strategy, 'facebook_homepage');
   assert.deepEqual([entries[7].strategy, entries[7].query], ['goofish_search', 'hasselblad']);
   assert.match(entries[9].reason, /public/, 'private addresses are never opened');

@@ -204,7 +204,7 @@ const MARKETPLACE_AREA_SLUGS = new Map([
   ['everett', 'everett'],
   ['tacoma', 'tacoma'],
   ['olympia', 'olympia'],
-  ['bellingham', 'bellingham'],
+  ['bellingham', '107946072559714'],
   ['spokane', 'spokane'],
   ['vancouver washington', 'vancouver-wa'],
   ['vancouver wa', 'vancouver-wa'],
@@ -233,8 +233,8 @@ const MARKETPLACE_AREA_SLUGS = new Map([
   ['winnipeg', 'winnipeg'],
   ['regina', 'regina'],
   ['saskatoon', 'saskatoon'],
-  ['quebec city', 'quebec-city'],
-  ['québec city', 'quebec-city'],
+  ['quebec city', 'quebec'],
+  ['québec city', 'quebec'],
   ['halifax', 'halifax'],
 
   // Australia major cities.
@@ -244,7 +244,7 @@ const MARKETPLACE_AREA_SLUGS = new Map([
   ['perth', 'perth'],
   ['adelaide', 'adelaide'],
   ['canberra', 'canberra'],
-  ['gold coast', 'gold-coast'],
+  ['gold coast', 'goldcoast'],
   ['newcastle', 'newcastle'],
   ['wollongong', 'wollongong'],
   ['geelong', 'geelong'],
@@ -277,26 +277,26 @@ const MARKETPLACE_AREA_SLUGS = new Map([
   ['syracuse', 'syracuse'],
 
   // Major US cities.
-  ['los angeles', 'los-angeles'],
-  ['san diego', 'san-diego'],
-  ['san jose', 'san-jose'],
-  ['san francisco', 'san-francisco'],
-  ['sacramento', 'sacramento'],
+  ['los angeles', 'la'],
+  ['san diego', 'sandiego'],
+  ['san jose', 'sanjose'],
+  ['san francisco', 'sanfrancisco'],
+  ['sacramento', 'sac'],
   ['fresno', 'fresno'],
-  ['las vegas', 'las-vegas'],
+  ['las vegas', 'vegas'],
   ['phoenix', 'phoenix'],
   ['tucson', 'tucson'],
-  ['salt lake city', 'salt-lake-city'],
+  ['salt lake city', 'saltlakecity'],
   ['denver', 'denver'],
   ['albuquerque', 'albuquerque'],
   ['dallas', 'dallas'],
-  ['fort worth', 'fort-worth'],
+  ['fort worth', 'fortworth'],
   ['austin', 'austin'],
   ['houston', 'houston'],
-  ['san antonio', 'san-antonio'],
-  ['el paso', 'el-paso'],
+  ['san antonio', 'sanantonio'],
+  ['el paso', 'elpaso'],
   ['oklahoma city', 'oklahoma-city'],
-  ['kansas city', 'kansas-city'],
+  ['kansas city', 'kansascity'],
   ['omaha', 'omaha'],
   ['minneapolis', 'minneapolis'],
   ['saint paul', 'saint-paul'],
@@ -308,8 +308,8 @@ const MARKETPLACE_AREA_SLUGS = new Map([
   ['columbus', 'columbus'],
   ['cincinnati', 'cincinnati'],
   ['indianapolis', 'indianapolis'],
-  ['st louis', 'st-louis'],
-  ['saint louis', 'st-louis'],
+  ['st louis', 'stlouis'],
+  ['saint louis', 'stlouis'],
   ['nashville', 'nashville'],
   ['memphis', 'memphis'],
   ['louisville', 'louisville'],
@@ -321,7 +321,7 @@ const MARKETPLACE_AREA_SLUGS = new Map([
   ['washington dc', 'washington-dc'],
   ['district of columbia', 'washington-dc'],
   ['baltimore', 'baltimore'],
-  ['philadelphia', 'philadelphia'],
+  ['philadelphia', 'philly'],
   ['pittsburgh', 'pittsburgh'],
   ['boston', 'boston'],
   ['providence', 'providence'],
@@ -331,7 +331,31 @@ const MARKETPLACE_AREA_SLUGS = new Map([
   ['orlando', 'orlando'],
   ['tampa', 'tampa'],
   ['jacksonville', 'jacksonville'],
-  ['new orleans', 'new-orleans'],
+  ['new orleans', 'neworleans'],
+
+  // Mexico (checked against Facebook's location picker, 2026-12-07).
+  ['mexico city', 'mexicocity'],
+  ['ciudad de mexico', 'mexicocity'],
+  ['cdmx', 'mexicocity'],
+  ['guadalajara', 'guadalajara'],
+  ['monterrey', 'monterrey'],
+]);
+
+// Slugs in the table above that Facebook does not know, or that it reads as another city
+// (richmond is Richmond, Virginia; london is London, UK). Checked signed out on 2026-12-07:
+// these places have only a numeric place id, which someone has to pick in the Live browser
+// and paste. The cities stay in the table for location text; they just have no known area.
+const FACEBOOK_UNKNOWN_AREA_SLUGS = new Set([
+  'north-vancouver', 'west-vancouver', 'burnaby', 'richmond', 'surrey', 'delta',
+  'new-westminster', 'coquitlam', 'port-coquitlam', 'port-moody', 'langley', 'maple-ridge',
+  'pitt-meadows', 'white-rock', 'abbotsford', 'chilliwack', 'squamish', 'whistler',
+  'kelowna', 'kamloops', 'prince-george', 'bellevue', 'redmond', 'kirkland', 'everett',
+  'tacoma', 'olympia', 'beaverton', 'hillsboro', 'gresham', 'salem', 'eugene', 'bend',
+  'mississauga', 'brampton', 'london', 'kitchener', 'waterloo', 'canberra', 'wollongong',
+  'geelong', 'hobart', 'darwin', 'townsville', 'cairns', 'toowoomba', 'ballarat',
+  'bendigo', 'launceston', 'long-island', 'jersey-city', 'newark', 'yonkers',
+  'white-plains', 'albany', 'oklahoma-city', 'saint-paul', 'durham', 'hartford',
+  'fort-lauderdale',
 ]);
 
 const MARKETPLACE_LOCATION_LABELS = new Map([
@@ -341,14 +365,14 @@ const MARKETPLACE_LOCATION_LABELS = new Map([
   ['calgary', 'Calgary, AB'],
   ['edmonton', 'Edmonton, AB'],
   ['toronto', 'Toronto, ON'],
-  ['quebec-city', 'Quebec City, QC'],
+  ['quebec', 'Quebec City, QC'],
   ['sydney', 'Sydney, NSW'],
   ['melbourne', 'Melbourne, VIC'],
   ['brisbane', 'Brisbane, QLD'],
   ['perth', 'Perth, WA'],
   ['adelaide', 'Adelaide, SA'],
   ['canberra', 'Canberra, ACT'],
-  ['gold-coast', 'Gold Coast, QLD'],
+  ['goldcoast', 'Gold Coast, QLD'],
   ['newcastle', 'Newcastle, NSW'],
   ['wollongong', 'Wollongong, NSW'],
   ['geelong', 'Geelong, VIC'],
@@ -412,9 +436,10 @@ function getKnownMarketplaceAreaFromLocation(location) {
   const primaryKey = normalizeAreaLookupKey(primarySegment);
   const regionKey = normalizeAreaLookupKey(regionSegment);
   const combinedKey = regionKey ? `${primaryKey} ${regionKey}` : primaryKey;
-  return MARKETPLACE_AREA_SLUGS.get(combinedKey)
+  const slug = MARKETPLACE_AREA_SLUGS.get(combinedKey)
     || MARKETPLACE_AREA_SLUGS.get(primaryKey)
     || '';
+  return FACEBOOK_UNKNOWN_AREA_SLUGS.has(slug) ? '' : slug;
 }
 
 function inferMarketplaceAreaFromLocation(location) {
@@ -1978,6 +2003,7 @@ module.exports = {
   createLogger,
   defaultChromiumArgs,
   ensureDir,
+  FACEBOOK_UNKNOWN_AREA_SLUGS,
   getKnownMarketplaceAreaFromLocation,
   getMarketplaceLocationOptions,
   inferMarketplaceAreaFromLocation,

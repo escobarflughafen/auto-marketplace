@@ -71,7 +71,7 @@ test('parseArgs reads search radius miles', () => {
   ]);
 
   assert.equal(options.location, 'Bellingham, Washington');
-  assert.equal(options.area, 'bellingham');
+  assert.equal(options.area, '107946072559714', 'Bellingham has only a place number on Facebook');
   assert.equal(options.radiusMiles, 10);
 });
 
@@ -215,7 +215,7 @@ test('parseArgs infers major city area slugs for search explorer', () => {
   assert.equal(parseArgs(['--query', 'nikon', '--location', 'New York, NY']).area, 'nyc');
   assert.equal(parseArgs(['--query', 'nikon', '--location', 'Vancouver, WA']).area, 'vancouver-wa');
   assert.equal(parseArgs(['--query', 'nikon', '--location', 'Sydney, NSW']).area, 'sydney');
-  assert.equal(parseArgs(['--query', 'nikon', '--location', 'Gold Coast, Queensland']).area, 'gold-coast');
+  assert.equal(parseArgs(['--query', 'nikon', '--location', 'Gold Coast, Queensland']).area, 'goldcoast');
 });
 
 test('pickSearchCardTitle skips freshness and price lines', () => {

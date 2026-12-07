@@ -7,8 +7,9 @@
 //   listing page                       -> resolve that listing        (resolve)
 //   Facebook Marketplace feed          -> Facebook homepage collect   (collect, facebook_homepage)
 //   search page, search words only     -> search collect              (collect, <site>_search)
+// A Facebook search or feed keeps its area and radius (/marketplace/la/search?radius=40).
 // Pages the current tasks cannot reproduce are refused with a reason instead of being
-// collected wrongly: a search or category page with filters (price, radius, sort...)
+// collected wrongly: a search or category page with other filters (price, sort...)
 // would lose them, and a Goofish home page has no collector yet. These are what a
 // future "collect this exact page" task is for.
 //
@@ -16,6 +17,20 @@
 
 const { isOpenableUrl } = require('./marketplace-egress-guard');
 const { classifyListingUrl, siteById } = require('./marketplace-sites');
+const { facebookAreaFromUrl } = require('./marketplace-facebook-areas');
+
+const FACEBOOK_AREA_PARAMS = ['radius', 'radius_in_km'];
+
+// { area, radiusKm } from a Facebook Marketplace URL, for the task; {} for other sites
+function facebookAreaOf(site, url) {
+  if (site !== 'facebook') return {};
+  const found = facebookAreaFromUrl(url.href);
+  return found ? { area: found.area, ...(found.radiusKm ? { radiusKm: found.radiusKm } : {}) } : {};
+}
+
+function areaKey(where) {
+  return where.area ? `@${where.area}${where.radiusKm ? `/${where.radiusKm}` : ''}` : '';
+}
 
 const MAX_URLS = 200;
 // tracking and share parameters that do not change what a page lists
@@ -48,24 +63,26 @@ function planUrl(raw) {
     return { url: raw, action: 'resolve', site, listingId: kind.listingId, itemId: kind.itemId, href: kind.href, key: `resolve:${kind.listingId}` };
   }
   if (kind.type === 'search') {
-    const extras = extraParams(url, site === 'facebook' ? ['query'] : ['q']);
-    if (kind.area || extras.length) {
+    const extras = extraParams(url, site === 'facebook' ? ['query', 'exact', ...FACEBOOK_AREA_PARAMS] : ['q']);
+    if ((kind.area && site !== 'facebook') || extras.length) {
       return {
         url: raw, action: 'rejected', site,
-        reason: `This ${label} search has ${kind.area ? `an area (${kind.area})` : ''}${kind.area && extras.length ? ' and ' : ''}${extras.length ? `filters (${extras.join(', ')})` : ''}; a search task would run without them. Paste a plain search, or open it in the Live browser and collect it there.`,
+        reason: `This ${label} search has ${kind.area && site !== 'facebook' ? `an area (${kind.area})` : ''}${kind.area && site !== 'facebook' && extras.length ? ' and ' : ''}${extras.length ? `filters (${extras.join(', ')})` : ''}; a search task would run without them. Paste a plain search, or open it in the Live browser and collect it there.`,
       };
     }
     const strategy = `${site}_search`;
-    return { url: raw, action: 'collect', site, strategy, query: kind.query, key: `${strategy}:${kind.query.toLowerCase()}` };
+    const where = facebookAreaOf(site, url);
+    return { url: raw, action: 'collect', site, strategy, query: kind.query, ...where, key: `${strategy}:${kind.query.toLowerCase()}${areaKey(where)}` };
   }
   if (kind.type === 'homepage') {
     if (site !== 'facebook') {
       return { url: raw, action: 'rejected', site, reason: `${label} home page collecting is not a task yet; search it or collect it in the Live browser.` };
     }
-    if (kind.area || kind.category || extraParams(url, []).length) {
-      return { url: raw, action: 'rejected', site, reason: 'Only the plain Marketplace feed can be collected as a task; an area or category page would be collected as the main feed.' };
+    if (kind.category || extraParams(url, FACEBOOK_AREA_PARAMS).length) {
+      return { url: raw, action: 'rejected', site, reason: 'Only the Marketplace feed (optionally for an area) can be collected as a task; a category or filtered page would be collected as the plain feed.' };
     }
-    return { url: raw, action: 'collect', site, strategy: 'facebook_homepage', query: '', key: 'facebook_homepage' };
+    const where = facebookAreaOf(site, url);
+    return { url: raw, action: 'collect', site, strategy: 'facebook_homepage', query: '', ...where, key: `facebook_homepage${areaKey(where)}` };
   }
   return { url: raw, action: 'rejected', site, reason: kind.reason ? `${kind.reason[0].toUpperCase()}${kind.reason.slice(1)}.` : 'Not a listing, search or feed page.' };
 }

@@ -151,8 +151,9 @@ test('Facebook feed and search tasks reach a Facebook worker at once and their l
   assert.equal(claimed.attempt.task.taskType, goofish.body.task.task.taskType);
   assert.equal(claimed.attempt.task.taskId, queued.task.task.taskId);
   assert.match(claimed.attempt.ref, /^FS-/);
+  // every Facebook task names its area: a plain Marketplace search shows San Francisco
   assert.deepEqual(claimed.attempt.task.payload.adapterArgs,
-    ['--keyword-targets', JSON.stringify([{ keyword: 'Pentax 67' }]), '--max-items', '20', '--max-runtime-seconds', '300']);
+    ['--keyword-targets', JSON.stringify([{ keyword: 'Pentax 67', area: 'vancouver' }]), '--area', 'vancouver', '--max-items', '20', '--max-runtime-seconds', '300']);
 
   const route = `${queue}/${claimed.attempt.task.taskId}`;
   const lease = { workerId: 'fb', leaseId: claimed.attempt.leaseId };

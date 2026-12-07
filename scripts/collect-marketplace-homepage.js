@@ -40,6 +40,14 @@ const {
   startWorkerScreenshotMonitor,
 } = require('./marketplace-worker-screenshots');
 
+const {
+  FACEBOOK_DEFAULT_AREA,
+  buildFacebookFeedUrl,
+  checkFacebookArea,
+  normalizeFacebookArea,
+  normalizeRadiusKm,
+  withFacebookRadius,
+} = require('./marketplace-facebook-areas');
 const DEFAULT_HOME_URL = 'https://www.facebook.com/marketplace/';
 const log = createLogger('collect-marketplace-homepage');
 
@@ -85,9 +93,11 @@ function parseKeywordTargets(rawValue) {
       throw new Error(`Expected --keyword-targets row ${index + 1} to include keyword`);
     }
     const area = normalizeOptionalText(row.area);
+    const radiusKm = normalizeRadiusKm(row.radiusKm ?? row.radius_km ?? null);
     const target = {
       keyword,
       ...(area ? { area } : {}),
+      ...(radiusKm ? { radiusKm } : {}),
       location: normalizeOptionalText(row.location),
       minPrice: parseOptionalPositiveInteger(row.minPrice ?? row.min_price, `keyword target ${index + 1} minPrice`),
       maxPrice: parseOptionalPositiveInteger(row.maxPrice ?? row.max_price, `keyword target ${index + 1} maxPrice`),
@@ -102,21 +112,18 @@ function parseKeywordTargets(rawValue) {
   });
 }
 
-function marketplaceAreaForKeywordTarget(target, fallbackLocation = '') {
-  if (target.area) {
-    return getKnownMarketplaceAreaFromLocation(target.area) || String(target.area).trim().toLowerCase();
-  }
+// Every search names an area: a plain /marketplace/search shows San Francisco.
+function marketplaceAreaForKeywordTarget(target, options = {}) {
+  if (target.area) return normalizeFacebookArea(target.area);
   return getKnownMarketplaceAreaFromLocation(target.location)
-    || getKnownMarketplaceAreaFromLocation(fallbackLocation)
-    || '';
+    || options.area
+    || getKnownMarketplaceAreaFromLocation(options.location)
+    || FACEBOOK_DEFAULT_AREA;
 }
 
 function buildMarketplaceKeywordSearchUrl(target, options = {}) {
-  const area = marketplaceAreaForKeywordTarget(target, options.location);
-  const basePath = area
-    ? `https://www.facebook.com/marketplace/${encodeURIComponent(area)}/search`
-    : 'https://www.facebook.com/marketplace/search';
-  const url = new URL(basePath);
+  const area = marketplaceAreaForKeywordTarget(target, options);
+  const url = new URL(`https://www.facebook.com/marketplace/${encodeURIComponent(area)}/search`);
   url.searchParams.set('query', target.keyword);
   url.searchParams.set('exact', 'false');
   if (target.minPrice !== null && target.minPrice !== undefined) {
@@ -131,7 +138,7 @@ function buildMarketplaceKeywordSearchUrl(target, options = {}) {
   if (target.itemCondition) {
     url.searchParams.set('itemCondition', target.itemCondition);
   }
-  return url.toString();
+  return withFacebookRadius(url.toString(), target.radiusKm || options.radiusKm || null);
 }
 
 function readFlagValue(argv, index, flagName) {
@@ -173,6 +180,8 @@ function parseArgs(argv) {
     headless: true,
     location: '',
     radiusMiles: 0,
+    area: '',
+    radiusKm: null,
     keywordTargets: [],
     keywordTargetsRaw: '',
     useCredentials: false,
@@ -255,6 +264,14 @@ function parseArgs(argv) {
         options.location = readFlagValue(argv, index, arg);
         index += 1;
         break;
+      case '--area':
+        options.area = normalizeFacebookArea(readFlagValue(argv, index, arg));
+        index += 1;
+        break;
+      case '--radius-km':
+        options.radiusKm = normalizeRadiusKm(readFlagValue(argv, index, arg));
+        index += 1;
+        break;
       case '--radius-miles':
         options.radiusMiles = parseIntegerFlag(readFlagValue(argv, index, arg), arg, 1);
         index += 1;
@@ -327,7 +344,9 @@ function parseArgs(argv) {
   options.authMode = normalizeAuthMode(options.authMode, options.useCredentials);
   normalizeWorkerScreenshotOptions(options);
 
-  if (options.location && !options.startUrlExplicit) {
+  if (options.area && !options.startUrlExplicit) {
+    options.startUrl = buildFacebookFeedUrl(options.area, options.radiusKm);
+  } else if (options.location && !options.startUrlExplicit) {
     const knownArea = getKnownMarketplaceAreaFromLocation(options.location);
     if (knownArea) {
       options.startUrl = `https://www.facebook.com/marketplace/${encodeURIComponent(knownArea)}/`;
@@ -630,6 +649,8 @@ async function runCycle(page, db, options, lifecycle = null) {
       source: 'search',
       sourceKeyword: target.keyword,
       url: buildMarketplaceKeywordSearchUrl(target, options),
+      area: marketplaceAreaForKeywordTarget(target, options),
+      radiusKm: target.radiusKm || options.radiusKm || null,
       options: {
         ...options,
         startUrl: buildMarketplaceKeywordSearchUrl(target, options),
@@ -645,6 +666,8 @@ async function runCycle(page, db, options, lifecycle = null) {
       source: 'homepage',
       sourceKeyword: '',
       url: options.startUrl,
+      area: options.area || '',
+      radiusKm: options.radiusKm || null,
       options,
       target: null,
       index: 0,
@@ -681,6 +704,18 @@ async function runCycle(page, db, options, lifecycle = null) {
       timeoutMs: 20000,
       settleTimeMs: 1200,
     });
+    // Facebook sends an area it does not know to its own default city without an error;
+    // collecting that page would file another city's listings under this task.
+    const areaCheck = await checkFacebookArea(activePage, { area: target.area, radiusKm: target.radiusKm });
+    if (target.area) {
+      await appendLog(
+        options.logFile,
+        `cycle_target_area index=${target.index + 1} area=${target.area} radius_km=${target.radiusKm || 'default'} shown_area=${areaCheck.shownArea || ''} shown="${areaCheck.shownLabel || ''}" shown_radius_km=${areaCheck.shownRadiusKm ?? ''} ok=${areaCheck.ok}`,
+      );
+    }
+    if (!areaCheck.ok) {
+      throw Object.assign(new Error(areaCheck.reason), { code: 'FACEBOOK_WRONG_AREA', collectorStopReason: 'wrong_area' });
+    }
 
     const collection = await collectHomepageItems(activePage, target.options);
     const targetItems = collection.items.map((item) => ({
