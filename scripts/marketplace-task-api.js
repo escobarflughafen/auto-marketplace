@@ -343,7 +343,9 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         writeJson(response, 200, { ...result, canWrite: access.canWrite });
       } else if (method === 'GET' && ['/api/tasks', '/api/task-schedules'].includes(pathname)) {
         const store = await getStore();
-        writeJson(response, 200, { ...await store.list(), canWrite: access.canWrite });
+        const timelineFrom = url.searchParams.get('timelineFrom') || undefined;
+        const timelineTo = url.searchParams.get('timelineTo') || undefined;
+        writeJson(response, 200, { ...await store.list({ timelineFrom, timelineTo }), canWrite: access.canWrite });
       } else if (method === 'POST' && pathname === '/api/tasks') {
         const task = buildTask(requestId(body.id), normalizeWorkflow(body));
         const readyAt = scheduledTime(body.runAt);

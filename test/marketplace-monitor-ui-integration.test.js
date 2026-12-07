@@ -688,3 +688,87 @@ test('Workers page starts a local worker with chosen profiles and ends it', asyn
     await mockServer.close();
   }
 });
+
+test('Worker timeline keeps Overview and offers Detailed timetable with range controls and inline schedule edit', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5_000);
+  const now = Date.now();
+  const schedule = {
+    id: 'sched-tt-1',
+    ref: 'GS-TT0001',
+    label: 'Leica M6',
+    enabled: true,
+    intervalMs: 3_600_000,
+    nextRunAt: new Date(now + 30 * 60_000).toISOString(),
+    task: { taskId: 'sched-tt-1', strategy: 'goofish_search', taskType: 'collect_search_results', payload: { query: 'Leica M6', maxItems: 40 } },
+  };
+  const requestedUrls = [];
+  const patches = [];
+  try {
+    await page.route(/\/api\/tasks(?:\?|$)/, (route) => {
+      const url = route.request().url();
+      requestedUrls.push(url);
+      return route.fulfill({
+        json: {
+          canWrite: true,
+          workers: [{ sessionId: 's-1', workerId: 'worker-01', marketplace: 'goofish', readiness: 'ready' }],
+          schedules: [schedule],
+          tasks: [],
+          timeline: {
+            from: new Date(now - 6 * 3_600_000).toISOString(),
+            to: new Date(now).toISOString(),
+            attempts: [{
+              taskId: 't-run-1', ref: 'GS-RUN001', label: 'Leica M6', strategy: 'goofish_search',
+              scheduleId: 'sched-tt-1', attempt: 1, sessionId: 's-1', workerId: 'worker-01',
+              marketplace: 'goofish', startedAt: new Date(now - 90 * 60_000).toISOString(),
+              endedAt: new Date(now - 85 * 60_000).toISOString(), outcome: 'succeeded',
+            }],
+          },
+        },
+      });
+    });
+    await page.route(/\/api\/task-schedules\/sched-tt-1(?:\?|$)/, (route) => {
+      if (route.request().method() === 'PATCH') {
+        const body = route.request().postDataJSON();
+        patches.push(body);
+        schedule.intervalMs = (body.intervalSeconds || 3600) * 1000;
+        if (body.runAt) schedule.nextRunAt = body.runAt;
+        if (typeof body.enabled === 'boolean') schedule.enabled = body.enabled;
+        return route.fulfill({ json: { schedule } });
+      }
+      return route.continue();
+    });
+
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    // Tasks sub-tab (with compact Overview timeline) is active by default
+    await page.locator('[data-task-timeline] svg[aria-label="Worker timeline"]').waitFor();
+    assert.equal(await page.locator('[data-timeline-panel="timetable"]').isHidden(), true);
+
+    // Switch to full-page Timetable sub-tab
+    await page.getByRole('tab', { name: 'Timetable' }).click();
+    await page.locator('[data-task-timetable] svg[aria-label="Detailed worker timetable"]').waitFor();
+    assert.equal(await page.locator('[data-timeline-panel="overview"]').isHidden(), true);
+
+    // Change range preset to 24h -> triggers /api/tasks?timelineFrom=...&timelineTo=...
+    await page.locator('[data-tt-preset="24h"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-tt-preset="24h"]')?.classList.contains('is-active'));
+    assert.ok(requestedUrls.some((u) => u.includes('timelineFrom=') && u.includes('timelineTo=')));
+
+    // Open inline quick editor from agenda Edit button and save a new interval
+    const agendaRow = page.locator('[data-tt-agenda-body] tr').filter({ hasText: 'GS-TT0001' }).first();
+    await agendaRow.getByRole('button', { name: 'Edit' }).click();
+    const editor = page.locator('[data-tt-editor]');
+    await editor.getByText('Edit schedule GS-TT0001').waitFor();
+    await editor.locator('input[type="number"]').fill('2');
+    await editor.getByRole('button', { name: 'Save schedule' }).click();
+    await page.waitForFunction(() => document.querySelector('[data-tt-editor]')?.hidden === true);
+    assert.equal(patches.length, 1);
+    assert.equal(patches[0].intervalSeconds, 7200);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
