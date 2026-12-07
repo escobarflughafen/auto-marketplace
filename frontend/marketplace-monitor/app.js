@@ -7419,6 +7419,27 @@ function summarizeRecentTaskMetrics(tasks, nowMs = Date.now()) {
   return { ok1h, err1h, items1h };
 }
 
+function formatShortAgo(isoTime) {
+  const ts = Date.parse(isoTime || '');
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
+
+function buildLiveProfileUrl(profileId) {
+  const url = new URL('/app/live.html', window.location.origin);
+  const params = new URLSearchParams(window.location.search);
+  const token = params.get('token') || params.get('apiToken');
+  if (token) url.searchParams.set('token', token);
+  url.searchParams.set('profile', profileId);
+  return url.toString();
+}
+
 function renderHeroMonitorPopover(payload) {
   const popover = document.getElementById('heroMonitorPopover');
   if (!popover || popover.hidden || !payload) return;
@@ -7427,6 +7448,9 @@ function renderHeroMonitorPopover(payload) {
   const workers = Array.isArray(payload.workers) ? payload.workers : [];
   const runningTasks = tasks.filter((t) => ['leased', 'running', 'syncing'].includes(t?.status));
   const queuedTasks = tasks.filter((t) => t?.status === 'queued');
+  const recentTasks = tasks
+    .filter((t) => ['succeeded', 'failed', 'cancelled'].includes(t?.status))
+    .slice(0, 5);
   const enabledSchedules = schedules.filter((s) => s?.enabled);
   const readyWorkers = workers.filter((w) => ['ready', 'busy'].includes(w?.readiness)).length;
   const recent = summarizeRecentTaskMetrics(tasks);
@@ -7436,10 +7460,15 @@ function renderHeroMonitorPopover(payload) {
       const elapsed = formatShortElapsed(t.startedAt || t.createdAt);
       const label = String(t.label || t.task?.payload?.query || t.task?.strategy || 'Task');
       const stateTag = t.status === 'syncing' ? 'saving' : t.status === 'leased' ? 'starting' : 'running';
+      const taskId = t.task?.taskId || '';
+      const liveHref = t.browserProfileId ? buildLiveProfileUrl(t.browserProfileId) : '';
       return '<div class="hero-monitor-item is-running">'
+        + `<button type="button" class="hero-monitor-item-btn" data-hero-task-id="${html(taskId)}" title="Open task details">`
         + `<span class="hero-monitor-item-ref">${html(t.ref || 'RUN')}</span>`
         + `<span class="hero-monitor-item-main" title="${html(label)}">${html(label)}</span>`
         + `<span class="hero-monitor-item-meta">${html(stateTag)}${elapsed ? ` · ${html(elapsed)}` : ''}</span>`
+        + '</button>'
+        + (liveHref ? `<a class="hero-monitor-live-link" href="${html(liveHref)}" target="_blank" rel="noopener">Live ↗</a>` : '')
         + '</div>';
     }).join('')
     : '<div class="hero-monitor-empty">No tasks currently running.</div>';
@@ -7447,39 +7476,91 @@ function renderHeroMonitorPopover(payload) {
   const queuedHtml = queuedTasks.length
     ? queuedTasks.slice(0, 4).map((t) => {
       const label = String(t.label || t.task?.payload?.query || t.task?.strategy || 'Task');
+      const taskId = t.task?.taskId || '';
       return '<div class="hero-monitor-item is-queued">'
+        + `<button type="button" class="hero-monitor-item-btn" data-hero-task-id="${html(taskId)}" title="Open task details">`
         + `<span class="hero-monitor-item-ref">${html(t.ref || 'Q')}</span>`
         + `<span class="hero-monitor-item-main" title="${html(label)}">${html(label)}</span>`
         + '<span class="hero-monitor-item-meta">queued</span>'
+        + '</button>'
         + '</div>';
     }).join('')
     : '';
 
+  const recentHtml = recentTasks.length
+    ? recentTasks.map((t) => {
+      const label = String(t.label || t.task?.payload?.query || t.task?.strategy || 'Task');
+      const taskId = t.task?.taskId || '';
+      const isOk = t.status === 'succeeded';
+      const isErr = t.status === 'failed';
+      const icon = isOk ? '✓' : isErr ? '✕' : '–';
+      const count = Number(t?.result?.count);
+      const summary = isErr
+        ? 'failed'
+        : Number.isFinite(count)
+          ? `${count} items`
+          : (t.status || 'done');
+      const ago = formatShortAgo(t.endedAt || t.createdAt);
+      return `<div class="hero-monitor-item is-recent${isErr ? ' is-error' : isOk ? ' is-ok' : ''}">`
+        + `<button type="button" class="hero-monitor-item-btn" data-hero-task-id="${html(taskId)}" title="Open task details">`
+        + `<span class="hero-monitor-item-ref"><span class="hero-monitor-outcome">${icon}</span> ${html(t.ref || 'TASK')}</span>`
+        + `<span class="hero-monitor-item-main" title="${html(label)}">${html(label)}</span>`
+        + `<span class="hero-monitor-item-meta">${html(summary)}${ago ? ` · ${html(ago)}` : ''}</span>`
+        + '</button>'
+        + '</div>';
+    }).join('')
+    : '<div class="hero-monitor-empty">No recent completed tasks.</div>';
+
   popover.innerHTML = '<div class="hero-monitor-head">'
     + '<span class="hero-monitor-title">Running Status Monitor</span>'
-    + `<button type="button" class="secondary hero-monitor-open-btn" data-hero-open-tasks>Open Tasks →</button>`
+    + '<nav class="hero-monitor-nav" aria-label="Quick jump">'
+    + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/tasks" data-hero-subtab="schedules">Schedules</button>'
+    + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/tasks" data-hero-subtab="timetable">Timetable</button>'
+    + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/tasks" data-hero-subtab="history">Past Tasks</button>'
+    + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/workers">Workers</button>'
+    + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/live">Browsers</button>'
+    + '</nav>'
     + '</div>'
     + '<div class="hero-monitor-kpis">'
-    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">Running</div><div class="hero-monitor-kpi-val">${runningTasks.length}</div></div>`
-    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">Queued</div><div class="hero-monitor-kpi-val">${queuedTasks.length}</div></div>`
-    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">Workers</div><div class="hero-monitor-kpi-val">${readyWorkers}/${workers.length}</div></div>`
-    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">1h Done</div><div class="hero-monitor-kpi-val">${recent.ok1h}${recent.err1h ? ` / ${recent.err1h} err` : ''}</div></div>`
+    + `<button type="button" class="hero-monitor-kpi" data-hero-nav="/tasks" data-hero-subtab="history"><div class="hero-monitor-kpi-label">Running</div><div class="hero-monitor-kpi-val">${runningTasks.length}</div></button>`
+    + `<button type="button" class="hero-monitor-kpi" data-hero-nav="/tasks" data-hero-subtab="history"><div class="hero-monitor-kpi-label">Queued</div><div class="hero-monitor-kpi-val">${queuedTasks.length}</div></button>`
+    + `<button type="button" class="hero-monitor-kpi" data-hero-nav="/workers"><div class="hero-monitor-kpi-label">Workers</div><div class="hero-monitor-kpi-val">${readyWorkers}/${workers.length}</div></button>`
+    + `<button type="button" class="hero-monitor-kpi" data-hero-nav="/tasks" data-hero-subtab="history"><div class="hero-monitor-kpi-label">1h Done</div><div class="hero-monitor-kpi-val">${recent.ok1h}${recent.err1h ? ` / ${recent.err1h} err` : ''}</div></button>`
     + '</div>'
     + '<div><div class="hero-monitor-section-title">In Progress</div><div class="hero-monitor-list">' + runningHtml + '</div></div>'
     + (queuedHtml ? '<div><div class="hero-monitor-section-title">Up Next (Queued)</div><div class="hero-monitor-list">' + queuedHtml + '</div></div>' : '')
+    + '<div><div class="hero-monitor-section-head"><span class="hero-monitor-section-title">Recent Tasks</span><button type="button" class="hero-monitor-inline-link" data-hero-nav="/tasks" data-hero-subtab="history">View all →</button></div><div class="hero-monitor-list">' + recentHtml + '</div></div>'
     + '<div class="hero-monitor-foot">'
-    + `<span>1h collected: <strong>${recent.items1h.toLocaleString()}</strong> listings · <strong>${enabledSchedules.length}</strong> active schedules</span>`
+    + `<span>1h collected: <strong>${recent.items1h.toLocaleString()}</strong> listings · <button type="button" class="hero-monitor-inline-link" data-hero-nav="/tasks" data-hero-subtab="schedules"><strong>${enabledSchedules.length}</strong> active schedules</button></span>`
     + '<span>Live · 1s</span>'
     + '</div>';
 
-  popover.querySelector('[data-hero-open-tasks]')?.addEventListener('click', async () => {
-    closeHeroMonitorPopover();
-    try {
-      await navigateToRoute('/tasks');
-    } catch (error) {
-      alert(error.message || 'Tasks route could not be loaded.');
-    }
-  });
+  for (const navBtn of popover.querySelectorAll('[data-hero-nav]')) {
+    navBtn.addEventListener('click', async () => {
+      const route = navBtn.dataset.heroNav || '/tasks';
+      const subtab = navBtn.dataset.heroSubtab || '';
+      closeHeroMonitorPopover();
+      try {
+        await navigateToRoute(route);
+        if (subtab) window.dispatchEvent(new CustomEvent('marketplace:tasks-subtab', { detail: { tab: subtab } }));
+      } catch (error) {
+        alert(error.message || 'Route could not be loaded.');
+      }
+    });
+  }
+  for (const taskBtn of popover.querySelectorAll('[data-hero-task-id]')) {
+    taskBtn.addEventListener('click', async () => {
+      const taskId = taskBtn.dataset.heroTaskId;
+      if (!taskId) return;
+      closeHeroMonitorPopover();
+      try {
+        await navigateToRoute('/tasks');
+        window.dispatchEvent(new CustomEvent('marketplace:open-task-details', { detail: { taskId } }));
+      } catch (error) {
+        alert(error.message || 'Task details could not be opened.');
+      }
+    });
+  }
 }
 
 function renderHeroWorkStatus(payload) {

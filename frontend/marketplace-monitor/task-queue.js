@@ -1113,6 +1113,16 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   for (const btn of timelineTabButtons) {
     btn.addEventListener('click', () => switchTimelineTab(btn.dataset.timelineTab));
   }
+  window.addEventListener('marketplace:tasks-subtab', (event) => {
+    const targetTab = event.detail?.tab;
+    if (targetTab) switchTimelineTab(targetTab);
+  });
+  window.addEventListener('marketplace:open-task-details', (event) => {
+    const taskId = event.detail?.taskId;
+    if (!taskId) return;
+    switchTimelineTab('history');
+    void openDetails(taskId);
+  });
   openTimetableButton?.addEventListener('click', () => switchTimelineTab('timetable'));
   for (const btn of ttPresetButtons) {
     btn.addEventListener('click', () => {
