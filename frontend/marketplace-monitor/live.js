@@ -932,7 +932,7 @@
   };
   const ORIGIN_LABEL = {
     goofish_home_feed: 'Goofish home feed', goofish_item_recommend: 'Goofish 为你推荐 (under an item)', goofish_search: 'Goofish search',
-    goofish_homepage: 'Goofish home feed', facebook_homepage: 'Facebook feed', facebook_search: 'Facebook search',
+    goofish_homepage: 'Goofish home feed', facebook_homepage: 'Facebook feed', facebook_search: 'Facebook search', facebook_explore: 'Facebook explore',
   };
   const dashboardQuery = (query, openId = '') => {
     const u = new URL('/', location.origin);

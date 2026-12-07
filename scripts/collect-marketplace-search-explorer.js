@@ -1204,7 +1204,7 @@ async function main() {
     `search_explorer_start db_path=${options.dbPath} seed_query="${options.query}" seed_queries=${JSON.stringify(options.seedQueries)} keyword_rotation=${roundRobinSearchEnabled(options) ? 'round_robin' : 'legacy'} random_walks_between_seeds_min=${options.randomWalksBetweenSeedsMin} random_walks_between_seeds_max=${options.randomWalksBetweenSeedsMax} area=${options.area} location="${options.location || ''}" radius_miles=${options.radiusMiles} min_price=${options.minPrice ?? ''} max_price=${options.maxPrice ?? ''} days_since_listed=${options.daysSinceListed ?? ''} item_condition="${options.itemCondition || ''}" refresh_seconds=${options.refreshSeconds} refresh_jitter_min=${options.refreshJitterMin} refresh_jitter_max=${options.refreshJitterMax} reseed_round_min=${options.reseedRoundMin} reseed_round_max=${options.reseedRoundMax} max_items=${options.collectAll ? 'all' : options.maxItems} collect_all=${options.collectAll} first_load_only=${options.firstLoadOnly} initial_load_wait_ms=${options.initialLoadWaitMs} headless=${options.headless} auth_mode=${options.authMode} use_credentials=${options.useCredentials} worker_id=${options.workerId} worker_screenshot_interval_seconds=${options.workerScreenshotIntervalSeconds} worker_screenshot_history_limit=${options.workerScreenshotHistoryLimit} worker_screenshot_format=${options.workerScreenshotFormat} worker_screenshot_quality=${options.workerScreenshotQuality}`,
   );
 
-  const { db } = openMarketplaceHomepageDatabase(options.dbPath);
+  const { db } = openMarketplaceHomepageDatabase({ dbPath: options.dbPath, dialect: 'sqlite' });
   const resolvedUserDataDir = path.isAbsolute(options.userDataDir)
     ? options.userDataDir
     : path.join(process.cwd(), options.userDataDir);

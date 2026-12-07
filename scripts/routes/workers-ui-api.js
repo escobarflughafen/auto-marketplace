@@ -91,8 +91,17 @@ function createWorkersUiApi({
     }
 
     if (requestUrl.pathname === '/api/credentials' && request.method === 'GET') {
+      if (!access.canWrite) {
+        writeAuthError(response, access);
+        return true;
+      }
       const result = getCredentialProfilesForUi();
-      writeJson(response, result.error ? 500 : 200, result.error ? { error: result.error } : result);
+      if (result.error) {
+        writeJson(response, 500, { error: result.error });
+        return true;
+      }
+      const { credentialsPath: _redactedPath, ...publicResult } = result;
+      writeJson(response, 200, publicResult);
       return true;
     }
 

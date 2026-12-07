@@ -26,18 +26,24 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=tasks-subtabs-20261206">
+  <link rel="stylesheet" href="/app/styles.css?v=orange-sticky-banner-20261207">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
   <div class="shell">
     <section class="hero">
-      <button type="button" class="hero-brand hero-home-button" id="homeRouteButton" aria-label="Go to listings">
-        <span class="route-badge route-badge-market">M</span>
-        <div>
-          <h1>Marketplace Monitor</h1>
+      <div class="hero-inner">
+        <button type="button" class="hero-brand hero-home-button" id="homeRouteButton" aria-label="Go to listings">
+          <span class="route-badge route-badge-market">M</span>
+          <div>
+            <h1>Marketplace Monitor</h1>
+          </div>
+        </button>
+        <div class="hero-monitor-wrap" id="heroMonitorWrap">
+          <button type="button" class="hero-work-status" id="heroWorkStatus" hidden aria-live="polite" aria-expanded="false" aria-controls="heroMonitorPopover" title="Toggle live running monitor"></button>
+          <div class="hero-monitor-popover" id="heroMonitorPopover" hidden role="region" aria-label="Running status monitor"></div>
         </div>
-      </button>
+      </div>
     </section>
 
     <section class="access-warning" id="tokenWarning" hidden>
@@ -108,20 +114,33 @@
           <div id="listingsTable" class="utility-table"></div>
         </div>
         <aside class="card snapshot-panel" id="snapshotPanel" hidden role="dialog" aria-labelledby="snapshotTitle">
-          <div class="snapshot-header">
-            <div>
-              <div class="label">Worker View</div>
-              <h2 id="snapshotTitle">Listing snapshot</h2>
-              <div class="process-meta" id="snapshotMeta"></div>
+          <div class="modal-sticky-head snapshot-sticky-head">
+            <div class="snapshot-topbar">
+              <button type="button" class="secondary snapshot-back-button" id="backToListingsButton">← Back to listings</button>
+              <div class="snapshot-topbar-actions">
+                <button type="button" class="secondary" id="copySnapshotUrlButton">Copy URL</button>
+                <button type="button" class="secondary" id="closeSnapshotButton">Close</button>
+              </div>
             </div>
-            <button type="button" class="secondary" id="closeSnapshotButton">Close</button>
+            <div class="snapshot-header">
+              <div>
+                <div class="label">Item Detail · Worker View</div>
+                <h2 id="snapshotTitle">Listing snapshot</h2>
+                <div class="process-meta" id="snapshotMeta"></div>
+              </div>
+            </div>
+            <div class="view-progress-banner snapshot-resolve-status" id="snapshotResolveStatus" role="status" hidden></div>
           </div>
+          <div class="builder-actions snapshot-action-bar" id="snapshotLinks"></div>
+          <div class="snapshot-kpis" id="snapshotKpis"></div>
           <div class="snapshot-grid">
-            <div class="snapshot-image-wrap" id="snapshotImageWrap"></div>
-            <div>
-              <div class="label">Details</div>
-              <dl class="detail-list" id="snapshotDetails"></dl>
-              <div class="builder-actions" id="snapshotLinks"></div>
+            <div class="snapshot-media-col">
+              <div class="label snapshot-col-label">Visual Evidence</div>
+              <div class="snapshot-image-wrap" id="snapshotImageWrap"></div>
+            </div>
+            <div class="snapshot-details-col">
+              <div class="label snapshot-col-label">Structured Details</div>
+              <div class="snapshot-details-groups" id="snapshotDetails"></div>
             </div>
           </div>
         </aside>
@@ -402,6 +421,7 @@
               <select name="kind" disabled>
                 <option value="search">Search</option>
                 <option value="homepage">Homepage</option>
+                <option value="explore">Explore</option>
               </select>
             </label>
             <label class="settings-field">Site
@@ -410,7 +430,9 @@
                 <option value="facebook">Facebook</option>
               </select>
             </label>
-            <label class="settings-field task-query-field">Search keywords<input type="text" name="query" required maxlength="300" placeholder="e.g. Pentax 67" disabled></label>
+            <label class="settings-field task-query-field"><span data-task-query-label>Search keywords</span><input type="text" name="query" required maxlength="300" placeholder="e.g. Pentax 67" disabled></label>
+            <label class="settings-field" data-task-explore-field hidden>Area<input type="text" name="area" maxlength="80" placeholder="e.g. vancouver" disabled></label>
+            <label class="settings-field" data-task-explore-field hidden>Random walks / seed<input type="number" name="randomWalksBetweenSeeds" min="0" max="20" step="1" inputmode="numeric" placeholder="1 (default)" disabled></label>
             <label class="settings-field">Max listings<input type="number" name="maxItems" min="1" step="1" inputmode="numeric" disabled></label>
             <label class="settings-field"><span id="taskScheduleLabel">Schedule</span>
               <select name="frequency" aria-labelledby="taskScheduleLabel" disabled></select>
@@ -466,6 +488,7 @@
               <option value="">Any</option>
               <option value="search">Search</option>
               <option value="homepage">Homepage</option>
+              <option value="explore">Explore</option>
               <option value="detail">Resolve</option>
             </select></label>
             <button type="reset" class="secondary">Clear</button>
@@ -752,13 +775,16 @@
 
   <dialog class="history-edit-dialog listing-detail-dialog" id="recommendationDetailDialog">
     <div class="history-dialog-body">
-      <div class="snapshot-header">
-        <div>
-          <div class="label">Recommendation Detail</div>
-          <h2 id="recommendationDetailTitle">Listing detail</h2>
-          <div class="process-meta" id="recommendationDetailMeta"></div>
+      <div class="modal-sticky-head">
+        <div class="snapshot-header">
+          <div>
+            <div class="label">Recommendation Detail</div>
+            <h2 id="recommendationDetailTitle">Listing detail</h2>
+            <div class="process-meta" id="recommendationDetailMeta"></div>
+          </div>
+          <button type="button" class="secondary" id="recommendationDetailCloseButton">Close</button>
         </div>
-        <button type="button" class="secondary" id="recommendationDetailCloseButton">Close</button>
+        <div class="view-progress-banner" id="recommendationResolveStatus" role="status" hidden></div>
       </div>
       <div class="snapshot-grid">
         <div class="snapshot-image-wrap" id="recommendationDetailImage"></div>
@@ -849,6 +875,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=tasks-subtabs-20261206"></script>
+  <script type="module" src="/app/app.js?v=orange-sticky-banner-20261207"></script>
 </body>
 </html>

@@ -16,9 +16,10 @@ const KINDS = {
   goofish_search: { label: 'Goofish search', needsQuery: true, defaultItems: 120, maxItems: 500 },
   facebook_homepage: { label: 'Facebook homepage', needsQuery: false, defaultItems: 60, maxItems: 300 },
   facebook_search: { label: 'Facebook search', needsQuery: true, defaultItems: 60, maxItems: 300 },
+  facebook_explore: { label: 'Facebook explore', needsQuery: true, defaultItems: 60, maxItems: 300, isExplore: true },
 };
 const SITE_LABELS = { facebook: 'Facebook', goofish: 'Goofish' };
-const KIND_LABELS = { search: 'Search', homepage: 'Homepage', detail: 'Resolve' };
+const KIND_LABELS = { search: 'Search', homepage: 'Homepage', explore: 'Explore', detail: 'Resolve' };
 const INTERVAL_UNITS = [604800, 86400, 3600, 60, 1];
 const STRATEGY_LABELS = {
   ...Object.fromEntries(Object.entries(KINDS).map(([kind, { label }]) => [kind, label])),
@@ -153,6 +154,10 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const site = form.elements.namedItem('marketplace');
   const query = form.elements.namedItem('query');
   const queryField = query.closest('label');
+  const queryLabelEl = form.querySelector('[data-task-query-label]');
+  const area = form.elements.namedItem('area');
+  const randomWalksBetweenSeeds = form.elements.namedItem('randomWalksBetweenSeeds');
+  const exploreFields = [...form.querySelectorAll('[data-task-explore-field]')];
   const maxItems = form.elements.namedItem('maxItems');
   const frequency = form.elements.namedItem('frequency');
   const intervalValue = form.elements.namedItem('intervalValue');
@@ -160,6 +165,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const runAt = form.elements.namedItem('runAt');
   const runAtLabel = form.querySelector('[data-run-at-label]');
   const homepage = kind.querySelector('option[value="homepage"]');
+  const explore = kind.querySelector('option[value="explore"]');
   const submit = form.querySelector('button[type="submit"]');
   const cancelEdit = form.querySelector('[data-task-cancel-edit]');
   const formTitle = root.querySelector('[data-task-form-title]');
@@ -228,8 +234,12 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   // ---------------- the form: queue once, schedule, or edit a schedule
   function syncForm() {
     homepage.disabled = !KINDS[`${site.value}_homepage`];
-    if (homepage.disabled && kind.value === 'homepage') kind.value = 'search';
+    if (explore) explore.disabled = !KINDS[`${site.value}_explore`];
+    if ((homepage.disabled && kind.value === 'homepage') || (explore?.disabled && kind.value === 'explore')) {
+      kind.value = 'search';
+    }
     const spec = KINDS[`${site.value}_${kind.value}`];
+    const isExplore = Boolean(spec.isExplore);
     const custom = frequency.value === 'custom';
     intervalValue.closest('label').hidden = !custom;
     intervalUnit.closest('label').hidden = !custom;
@@ -239,6 +249,11 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     runAt.title = editing ? 'Leave blank to keep the next run time' : 'Leave blank to run as soon as a worker is available';
     queryField.hidden = !spec.needsQuery;
     query.required = spec.needsQuery;
+    if (queryLabelEl) queryLabelEl.textContent = isExplore ? 'Seed keywords' : 'Search keywords';
+    query.placeholder = isExplore ? 'e.g. Pentax 67, Nikon FM2, Leica M6' : 'e.g. Pentax 67';
+    for (const field of exploreFields) field.hidden = !isExplore;
+    if (area) area.disabled = !canWrite || !isExplore;
+    if (randomWalksBetweenSeeds) randomWalksBetweenSeeds.disabled = !canWrite || !isExplore;
     maxItems.placeholder = `${spec.defaultItems} (default)`;
     maxItems.max = String(spec.maxItems);
     frequency.options[0].disabled = Boolean(editing);   // a schedule cannot become a one-off
@@ -254,7 +269,23 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     editing = schedule;
     const strategy = strategyOf(schedule.task) in KINDS ? strategyOf(schedule.task) : 'goofish_search';
     [site.value, kind.value] = strategy.split('_');
-    query.value = KINDS[strategy].needsQuery ? queryLabel(schedule.task) : '';
+    const payload = schedule.task?.payload || {};
+    if (strategy === 'facebook_explore') {
+      const seeds = Array.isArray(payload.seedQueries) && payload.seedQueries.length
+        ? payload.seedQueries.join(', ')
+        : queryLabel(schedule.task);
+      query.value = seeds;
+      if (area) area.value = payload.area || '';
+      if (randomWalksBetweenSeeds) {
+        randomWalksBetweenSeeds.value = Number.isInteger(payload.randomWalksBetweenSeeds)
+          ? String(payload.randomWalksBetweenSeeds)
+          : '';
+      }
+    } else {
+      query.value = KINDS[strategy].needsQuery ? queryLabel(schedule.task) : '';
+      if (area) area.value = '';
+      if (randomWalksBetweenSeeds) randomWalksBetweenSeeds.value = '';
+    }
     const items = maxItemsOf(schedule.task);
     maxItems.value = items && items !== KINDS[strategy].defaultItems ? String(items) : '';
     const seconds = schedule.intervalMs / 1000;
@@ -280,6 +311,12 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   function formBody() {
     const body = { kind: `${site.value}_${kind.value}`, marketplace: site.value, operation: kind.value };
     if (KINDS[body.kind].needsQuery) body.query = query.value.trim();
+    if (KINDS[body.kind].isExplore) {
+      if (area?.value.trim()) body.area = area.value.trim();
+      if (randomWalksBetweenSeeds && randomWalksBetweenSeeds.value !== '') {
+        body.randomWalksBetweenSeeds = Number(randomWalksBetweenSeeds.value);
+      }
+    }
     if (maxItems.value) body.maxItems = Number(maxItems.value);
     if (frequency.value === 'custom') body.intervalSeconds = Number(intervalValue.value) * Number(intervalUnit.value);
     else if (frequency.value) body.intervalSeconds = Number(frequency.value);
@@ -481,10 +518,17 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   function runRow(run) {
     const worker = workers.find((entry) => entry.sessionId === run.sessionId);
     const marketplace = marketplaceOf(run.task);
+    const payload = run.task?.payload || {};
+    let label = run.label || queryLabel(run.task);
+    if (strategyOf(run.task) === 'facebook_explore') {
+      const sourceTag = String(payload.querySource || '').startsWith('round_random_walk') ? 'walk' : (payload.querySource ? 'seed' : '');
+      const prefix = payload.area ? `${payload.area} · ` : '';
+      label = `${prefix}${label}${sourceTag ? ` (${sourceTag})` : ''}`;
+    }
     return {
       id: run.task.taskId,
       ref: run.ref || '',
-      label: shorten(run.label || queryLabel(run.task), 90),
+      label: shorten(label, 90),
       kind: kindLabel(run.task),
       site: marketplace,
       createdAt: run.createdAt,
@@ -516,12 +560,23 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (!inProgress && wait && wait.code !== 'ready') {
       duePrefix = wait.until ? `${wait.text} (until ${dateLabel(wait.until)})` : wait.text;
     }
+    const payload = schedule.task?.payload || {};
+    let searchText = KINDS[strategyOf(schedule.task)]?.needsQuery === false ? '—' : name;
+    if (strategyOf(schedule.task) === 'facebook_explore') {
+      const seeds = Array.isArray(payload.seedQueries) && payload.seedQueries.length ? payload.seedQueries.join(', ') : name;
+      const walks = Number.isInteger(payload.randomWalksBetweenSeeds) ? payload.randomWalksBetweenSeeds : 1;
+      const parts = [];
+      if (payload.area) parts.push(payload.area);
+      parts.push(seeds);
+      if (walks > 0) parts.push(`+${walks} ${walks === 1 ? 'walk' : 'walks'}`);
+      searchText = shorten(parts.join(' · '), 100);
+    }
     return {
       id: schedule.id,
       ref: schedule.ref || '',
       kind: kindLabel(schedule.task),
       site: marketplaceOf(schedule.task),
-      search: KINDS[strategyOf(schedule.task)]?.needsQuery === false ? '—' : name,
+      search: searchText,
       repeats: intervalLabel(schedule.intervalMs),
       configuredAt: schedule.task?.createdAt,
       nextRun: !schedule.enabled ? `Paused · ${dateLabel(schedule.nextRunAt)}` : isDue
@@ -1163,6 +1218,16 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const { task: run, attempts = [], events = [] } = details;
     const head = el('div', 'task-details-head');
     head.append(el('h3', '', `${run.ref || ''} ${shorten(run.label || queryLabel(run.task), 100)}`.trim()), closeButton());
+    const statusBanner = el('div', 'view-progress-banner');
+    statusBanner.setAttribute('role', 'status');
+    const bannerTone = run.status === 'succeeded' ? 'done'
+      : ['failed', 'cancelled'].includes(run.status) ? 'error'
+        : 'processing';
+    statusBanner.dataset.tone = bannerTone;
+    const resultText = taskResultLabel(run, { detailed: true });
+    statusBanner.textContent = resultText && resultText !== '—'
+      ? `${TASK_STATES[run.status] || run.status} · ${resultText}`
+      : (TASK_STATES[run.status] || run.status);
     const meta = el('dl', 'task-details-meta');
     const facts = [
       ['Kind', kindLabel(run.task)],
@@ -1197,7 +1262,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (!attempts.length) attemptBody.append(Object.assign(el('tr'), { innerHTML: '<td colspan="6">No worker has taken it yet.</td>' }));
     attemptList.append(attemptBody);
 
-    dialog.replaceChildren(head, meta, el('h4', '', `Attempts (${attempts.length})`), attemptList,
+    const stickyHead = el('div', 'modal-sticky-head');
+    stickyHead.append(head, statusBanner);
+    dialog.replaceChildren(stickyHead, meta, el('h4', '', `Attempts (${attempts.length})`), attemptList,
       el('h4', '', `Events (${events.length}${events.length >= 1000 ? ', the latest 1000' : ''})`), ...pagedEvents(events));
   }
 
@@ -1307,6 +1374,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       readiness.textContent = readinessLabel('goofish', 'Goofish');
       facebookReadiness.textContent = readinessLabel('facebook', 'Facebook');
       lastPayload = payload;
+      window.dispatchEvent(new CustomEvent('marketplace:tasks-updated', { detail: payload }));
       const signature = JSON.stringify(payload);
       if (signature !== previous) {
         previous = signature;

@@ -2376,6 +2376,24 @@ function openRecommendationDetail(item) {
   const snapshotUrl = item.snapshotUrl ? apiUrl(item.snapshotUrl) : '';
   els.recommendationDetailTitle.textContent = recommendationDisplayTitle(item);
   els.recommendationDetailMeta.textContent = `${item.listing_id || ''} / ${item.detail_status || 'pending'} / ${item.source || 'unknown source'}${item.source_keyword ? ' / ' + item.source_keyword : ''}`;
+  const recBanner = document.getElementById('recommendationResolveStatus');
+  if (recBanner) {
+    const resolverText = listingResolverStatusText(item);
+    const detailStatus = String(item.detail_status || '').toLowerCase();
+    if (resolverText || detailStatus === 'error' || detailStatus === 'failed') {
+      recBanner.hidden = false;
+      recBanner.dataset.tone = detailStatus === 'done'
+        ? 'done'
+        : (detailStatus === 'error' || detailStatus === 'failed' || item.detail_last_error)
+          ? 'error'
+          : 'processing';
+      recBanner.textContent = resolverText || item.detail_last_error || `Status: ${detailStatus}`;
+    } else {
+      recBanner.hidden = true;
+      recBanner.textContent = '';
+      delete recBanner.dataset.tone;
+    }
+  }
   els.recommendationDetailImage.innerHTML = screenshotUrl
     ? `<a href="${html(screenshotUrl)}" target="_blank" rel="noreferrer"><img class="snapshot-image" src="${html(screenshotUrl)}" alt="Worker screenshot for ${html(item.listing_id || '')}"></a>`
     : '<div class="empty-state">Worker screenshot appears after detail capture. Current recommendation data is shown below.</div>';
@@ -4801,7 +4819,20 @@ function fillCredentialForm(profile) {
 }
 
 async function loadCredentials(options = {}) {
-  store.credentials = await fetchJson('/api/credentials');
+  if (store.auth?.role && !store.auth?.capabilities?.canManageCredentials) {
+    store.credentials = { activeProfileId: '', profiles: [] };
+    if (options.render !== false) renderSettings();
+    return;
+  }
+  try {
+    store.credentials = await fetchJson('/api/credentials');
+  } catch (error) {
+    if (error?.status === 403) {
+      store.credentials = { activeProfileId: '', profiles: [] };
+    } else {
+      throw error;
+    }
+  }
   if (options.render !== false) {
     renderSettings();
   }
@@ -6762,11 +6793,29 @@ async function syncWorkflowsInBackground() {
   }
 }
 
+const RESERVED_LISTING_SEGMENTS = new Set(['backlog', 'resolve-queue', 'queue-audit']);
+
+function extractListingDetailId(value = window.location.hash) {
+  const rawHash = String(value || '').replace(/^#/, '').split('?')[0].replace(/\/+$/, '');
+  const hashMatch = rawHash.match(/^\/listings\/([^/]+)$/);
+  if (hashMatch && !RESERVED_LISTING_SEGMENTS.has(hashMatch[1])) {
+    try { return decodeURIComponent(hashMatch[1]); } catch { return hashMatch[1]; }
+  }
+  const pathMatch = String(window.location.pathname || '').replace(/\/+$/, '').match(/^\/listings\/([^/]+)$/);
+  if (pathMatch && !RESERVED_LISTING_SEGMENTS.has(pathMatch[1])) {
+    try { return decodeURIComponent(pathMatch[1]); } catch { return pathMatch[1]; }
+  }
+  return '';
+}
+
 function normalizeRoute(value = window.location.hash) {
   const raw = String(value || '').replace(/^#/, '').trim();
   const pathOnly = raw.split('?')[0].replace(/\/+$/, '') || DEFAULT_ROUTE;
   if (pathOnly === '/backlog') return '/listings/backlog';
   if (pathOnly === '/ops') return '/tasks';
+  if (/^\/listings\/[^/]+$/.test(pathOnly) && !RESERVED_LISTING_SEGMENTS.has(pathOnly.slice('/listings/'.length))) {
+    return pathOnly;
+  }
   return ROUTES[pathOnly] ? pathOnly : DEFAULT_ROUTE;
 }
 
@@ -6811,8 +6860,9 @@ function updateLocationRoute(routePath, options = {}) {
 }
 
 function activateRouteView(routePath, options = {}) {
+  const listingDetailId = extractListingDetailId(routePath);
   const normalized = normalizeRoute(routePath);
-  const route = ROUTES[normalized] || ROUTES[DEFAULT_ROUTE];
+  const route = ROUTES[normalized] || (listingDetailId ? ROUTES['/listings'] : ROUTES[DEFAULT_ROUTE]);
   for (const item of document.querySelectorAll('.tab')) {
     item.classList.toggle('active', item.dataset.panel === route.panel);
   }
@@ -6824,6 +6874,12 @@ function activateRouteView(routePath, options = {}) {
   document.body.classList.toggle('route-live', route.panel === 'livePanel');
   if (route.listingView) {
     listingsViewer.setListingView(route.listingView, { load: false, notify: false }).catch(() => {});
+  }
+  if (listingDetailId) {
+    const isDirectRestPath = /^\/listings\/[^/]+$/.test(String(window.location.pathname || '').replace(/\/+$/, ''));
+    listingsViewer.openListingById(listingDetailId, { syncUrl: false, standalone: isDirectRestPath }).catch(() => {});
+  } else {
+    listingsViewer.closeListingDetail?.();
   }
   if (route.historyView) {
     setHistoryView(route.historyView);
@@ -6911,6 +6967,19 @@ function bindEvents() {
     } catch (error) {
       alert(error.message || 'Listings route could not be loaded.');
     }
+  });
+  document.getElementById('heroWorkStatus')?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleHeroMonitorPopover();
+  });
+  document.addEventListener('click', (event) => {
+    const wrap = document.getElementById('heroMonitorWrap');
+    const popover = document.getElementById('heroMonitorPopover');
+    if (!popover || popover.hidden || !wrap || wrap.contains(event.target)) return;
+    closeHeroMonitorPopover();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeHeroMonitorPopover();
   });
   els.summary?.addEventListener('click', async (event) => {
     const saveCard = event.target.closest('[data-summary-action="save-current-query"]');
@@ -7129,6 +7198,22 @@ function bindEvents() {
   els.historyEditForm?.addEventListener('submit', saveHistoryEdit);
   document.getElementById('historyEditCloseButton')?.addEventListener('click', () => els.historyEditDialog?.close());
   document.getElementById('historyEditCancelButton')?.addEventListener('click', () => els.historyEditDialog?.close());
+  for (const modalDialog of document.querySelectorAll('dialog')) {
+    let downOutside = false;
+    const isOutside = (event) => {
+      const rect = modalDialog.getBoundingClientRect();
+      return event.clientX < rect.left || event.clientX > rect.right
+        || event.clientY < rect.top || event.clientY > rect.bottom;
+    };
+    modalDialog.addEventListener('pointerdown', (event) => {
+      downOutside = event.target === modalDialog && isOutside(event);
+    });
+    modalDialog.addEventListener('click', (event) => {
+      const shouldClose = downOutside && event.target === modalDialog && isOutside(event);
+      downOutside = false;
+      if (shouldClose && modalDialog.open) modalDialog.close();
+    });
+  }
   els.historyLinkAddButton?.addEventListener('click', addHistoryListingLink);
   els.historyPrintButton?.addEventListener('click', printPurchaseHistory);
   document.getElementById('eventRegistryRefreshButton')?.addEventListener('click', async () => {
@@ -7218,6 +7303,254 @@ function bindEvents() {
   });
 }
 
+function formatShortElapsed(isoTime) {
+  const startedMs = Date.parse(isoTime || '');
+  if (!Number.isFinite(startedMs)) return '';
+  const seconds = Math.max(0, Math.round((Date.now() - startedMs) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h`;
+}
+
+function formatShortCountdown(isoTime) {
+  const targetMs = Date.parse(isoTime || '');
+  if (!Number.isFinite(targetMs)) return '';
+  const diffSec = Math.round((targetMs - Date.now()) / 1000);
+  if (diffSec <= 0) return 'due';
+  if (diffSec < 60) return `in ${diffSec}s`;
+  if (diffSec < 3600) return `in ${Math.round(diffSec / 60)}m`;
+  return `in ${Math.round(diffSec / 3600)}h`;
+}
+
+let lastHeroTasksPayload = null;
+let heroMonitorOpen = false;
+
+function closeHeroMonitorPopover() {
+  heroMonitorOpen = false;
+  const popover = document.getElementById('heroMonitorPopover');
+  const button = document.getElementById('heroWorkStatus');
+  if (popover) popover.hidden = true;
+  if (button) button.setAttribute('aria-expanded', 'false');
+}
+
+function toggleHeroMonitorPopover() {
+  const popover = document.getElementById('heroMonitorPopover');
+  const button = document.getElementById('heroWorkStatus');
+  if (!popover || !button) return;
+  heroMonitorOpen = popover.hidden;
+  popover.hidden = !heroMonitorOpen;
+  button.setAttribute('aria-expanded', String(heroMonitorOpen));
+  if (heroMonitorOpen && lastHeroTasksPayload) {
+    renderHeroMonitorPopover(lastHeroTasksPayload);
+  }
+}
+
+function summarizeRecentTaskMetrics(tasks, nowMs = Date.now()) {
+  const cutoff = nowMs - 3600_000;
+  let ok1h = 0;
+  let err1h = 0;
+  let items1h = 0;
+  for (const t of tasks) {
+    const endedMs = Date.parse(t?.endedAt || '');
+    if (!Number.isFinite(endedMs) || endedMs < cutoff) continue;
+    if (t.status === 'succeeded') {
+      ok1h += 1;
+      const count = Number(t?.result?.count);
+      if (Number.isFinite(count) && count > 0) items1h += count;
+    } else if (t.status === 'failed') {
+      err1h += 1;
+    }
+  }
+  return { ok1h, err1h, items1h };
+}
+
+function renderHeroMonitorPopover(payload) {
+  const popover = document.getElementById('heroMonitorPopover');
+  if (!popover || popover.hidden || !payload) return;
+  const tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
+  const schedules = Array.isArray(payload.schedules) ? payload.schedules : [];
+  const workers = Array.isArray(payload.workers) ? payload.workers : [];
+  const runningTasks = tasks.filter((t) => ['leased', 'running', 'syncing'].includes(t?.status));
+  const queuedTasks = tasks.filter((t) => t?.status === 'queued');
+  const enabledSchedules = schedules.filter((s) => s?.enabled);
+  const readyWorkers = workers.filter((w) => ['ready', 'busy'].includes(w?.readiness)).length;
+  const recent = summarizeRecentTaskMetrics(tasks);
+
+  const runningHtml = runningTasks.length
+    ? runningTasks.slice(0, 6).map((t) => {
+      const elapsed = formatShortElapsed(t.startedAt || t.createdAt);
+      const label = String(t.label || t.task?.payload?.query || t.task?.strategy || 'Task');
+      const stateTag = t.status === 'syncing' ? 'saving' : t.status === 'leased' ? 'starting' : 'running';
+      return '<div class="hero-monitor-item is-running">'
+        + `<span class="hero-monitor-item-ref">${html(t.ref || 'RUN')}</span>`
+        + `<span class="hero-monitor-item-main" title="${html(label)}">${html(label)}</span>`
+        + `<span class="hero-monitor-item-meta">${html(stateTag)}${elapsed ? ` · ${html(elapsed)}` : ''}</span>`
+        + '</div>';
+    }).join('')
+    : '<div class="hero-monitor-empty">No tasks currently running.</div>';
+
+  const queuedHtml = queuedTasks.length
+    ? queuedTasks.slice(0, 4).map((t) => {
+      const label = String(t.label || t.task?.payload?.query || t.task?.strategy || 'Task');
+      return '<div class="hero-monitor-item is-queued">'
+        + `<span class="hero-monitor-item-ref">${html(t.ref || 'Q')}</span>`
+        + `<span class="hero-monitor-item-main" title="${html(label)}">${html(label)}</span>`
+        + '<span class="hero-monitor-item-meta">queued</span>'
+        + '</div>';
+    }).join('')
+    : '';
+
+  popover.innerHTML = '<div class="hero-monitor-head">'
+    + '<span class="hero-monitor-title">Running Status Monitor</span>'
+    + `<button type="button" class="secondary hero-monitor-open-btn" data-hero-open-tasks>Open Tasks →</button>`
+    + '</div>'
+    + '<div class="hero-monitor-kpis">'
+    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">Running</div><div class="hero-monitor-kpi-val">${runningTasks.length}</div></div>`
+    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">Queued</div><div class="hero-monitor-kpi-val">${queuedTasks.length}</div></div>`
+    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">Workers</div><div class="hero-monitor-kpi-val">${readyWorkers}/${workers.length}</div></div>`
+    + `<div class="hero-monitor-kpi"><div class="hero-monitor-kpi-label">1h Done</div><div class="hero-monitor-kpi-val">${recent.ok1h}${recent.err1h ? ` / ${recent.err1h} err` : ''}</div></div>`
+    + '</div>'
+    + '<div><div class="hero-monitor-section-title">In Progress</div><div class="hero-monitor-list">' + runningHtml + '</div></div>'
+    + (queuedHtml ? '<div><div class="hero-monitor-section-title">Up Next (Queued)</div><div class="hero-monitor-list">' + queuedHtml + '</div></div>' : '')
+    + '<div class="hero-monitor-foot">'
+    + `<span>1h collected: <strong>${recent.items1h.toLocaleString()}</strong> listings · <strong>${enabledSchedules.length}</strong> active schedules</span>`
+    + '<span>Live · 1s</span>'
+    + '</div>';
+
+  popover.querySelector('[data-hero-open-tasks]')?.addEventListener('click', async () => {
+    closeHeroMonitorPopover();
+    try {
+      await navigateToRoute('/tasks');
+    } catch (error) {
+      alert(error.message || 'Tasks route could not be loaded.');
+    }
+  });
+}
+
+function renderHeroWorkStatus(payload) {
+  const banner = document.getElementById('heroWorkStatus');
+  if (!banner || !payload || typeof payload !== 'object') return;
+  lastHeroTasksPayload = payload;
+  const tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
+  const schedules = Array.isArray(payload.schedules) ? payload.schedules : [];
+  const workers = Array.isArray(payload.workers) ? payload.workers : [];
+
+  const runningTasks = tasks.filter((t) => ['leased', 'running', 'syncing'].includes(t?.status));
+  const queuedTasks = tasks.filter((t) => t?.status === 'queued');
+  const enabledSchedules = schedules.filter((s) => s?.enabled);
+  const readyWorkers = workers.filter((w) => ['ready', 'busy'].includes(w?.readiness)).length;
+  const blockedWorkers = workers.filter((w) => w?.readiness === 'blocked').length;
+  const totalWorkers = workers.length;
+  const recent = summarizeRecentTaskMetrics(tasks);
+
+  const runningCount = runningTasks.length;
+  const queuedCount = queuedTasks.length;
+  const activeTotal = runningCount + queuedCount;
+
+  let state = 'idle';
+  let stateLabel = 'Idle';
+  if (runningCount > 0) {
+    state = 'working';
+    stateLabel = 'Working';
+  } else if (queuedCount > 0 && readyWorkers === 0 && blockedWorkers > 0) {
+    state = 'blocked';
+    stateLabel = 'Blocked';
+  } else if (queuedCount > 0) {
+    state = 'queued';
+    stateLabel = 'Queued';
+  } else if (totalWorkers > 0 && readyWorkers === 0 && blockedWorkers > 0) {
+    state = 'blocked';
+    stateLabel = 'Sign-in';
+  }
+
+  let currentText = '';
+  if (runningCount > 0) {
+    const lead = runningTasks[0];
+    const ref = lead.ref ? `${lead.ref} · ` : '';
+    const title = String(lead.label || lead.task?.payload?.query || lead.task?.strategy || 'Task');
+    const elapsed = formatShortElapsed(lead.startedAt || lead.createdAt);
+    const extra = runningCount > 1 ? ` +${runningCount - 1} more` : '';
+    currentText = `${ref}${title}${elapsed ? ` (${elapsed})` : ''}${extra}`;
+  } else if (queuedCount > 0) {
+    const lead = queuedTasks[0];
+    const title = String(lead.label || lead.task?.payload?.query || lead.task?.strategy || 'Task');
+    currentText = `Next: ${title}${queuedCount > 1 ? ` +${queuedCount - 1}` : ''}`;
+  } else if (enabledSchedules.length > 0) {
+    const upcoming = enabledSchedules
+      .filter((s) => Number.isFinite(Date.parse(s.nextRunAt || '')))
+      .sort((a, b) => Date.parse(a.nextRunAt) - Date.parse(b.nextRunAt))[0];
+    if (upcoming) {
+      const countdown = formatShortCountdown(upcoming.nextRunAt);
+      currentText = `Next: ${upcoming.label || 'Schedule'} ${countdown}`;
+    }
+  } else {
+    currentText = 'No active tasks';
+  }
+
+  const runPct = activeTotal > 0 ? Math.round((runningCount / activeTotal) * 100) : 0;
+  const queuePct = activeTotal > 0 ? (100 - runPct) : 0;
+  const meterHtml = activeTotal > 0
+    ? `<span class="hero-work-meter" aria-hidden="true"><span class="hero-work-meter-run" style="width:${runPct}%"></span><span class="hero-work-meter-queue" style="width:${queuePct}%"></span></span>`
+    : '';
+  const recentHtml = (recent.ok1h > 0 || recent.err1h > 0)
+    ? `<span class="hero-work-metric${recent.err1h > 0 ? ' is-bad' : ''}"><strong>${recent.ok1h}</strong>✓${recent.err1h ? ` <strong>${recent.err1h}</strong>✗` : ''}</span>`
+    : '';
+
+  const compactLabel = runningCount > 0
+    ? `${runningCount}/${activeTotal}`
+    : queuedCount > 0
+      ? `${queuedCount} Q`
+      : stateLabel;
+
+  banner.dataset.state = state;
+  banner.hidden = false;
+  banner.innerHTML = `<span class="hero-work-compact"><span class="hero-work-dot"></span>${html(compactLabel)}</span>`
+    + `<span class="hero-work-badge"><span class="hero-work-dot"></span>${html(stateLabel)}</span>`
+    + '<span class="hero-work-metrics">'
+    + `<span class="hero-work-metric${runningCount > 0 ? ' is-hot' : ''}"><strong>${runningCount}</strong> run</span>`
+    + `<span class="hero-work-metric${queuedCount > 0 ? ' is-hot' : ''}"><strong>${queuedCount}</strong> queue</span>`
+    + `<span class="hero-work-metric${blockedWorkers > 0 && readyWorkers === 0 ? ' is-bad' : ''}"><strong>${readyWorkers}/${totalWorkers}</strong> wrk</span>`
+    + `<span class="hero-work-metric"><strong>${enabledSchedules.length}</strong> sched</span>`
+    + recentHtml
+    + '</span>'
+    + meterHtml
+    + `<span class="hero-work-current">${html(currentText)}</span>`;
+
+  if (heroMonitorOpen) renderHeroMonitorPopover(payload);
+}
+
+let heroWorkStatusTimer = null;
+let heroWorkTickTimer = null;
+let heroWorkStatusInFlight = false;
+function scheduleHeroWorkStatusSync() {
+  window.addEventListener('marketplace:tasks-updated', (event) => {
+    renderHeroWorkStatus(event.detail);
+  });
+  const poll = async () => {
+    if (heroWorkStatusInFlight || document.visibilityState === 'hidden' || !hasApiToken()) return;
+    if (activeRoute === '/tasks') return; // task-queue.js polls /api/tasks and dispatches marketplace:tasks-updated
+    heroWorkStatusInFlight = true;
+    try {
+      const payload = await fetchJson('/api/tasks');
+      renderHeroWorkStatus(payload);
+    } catch (_error) {
+      // ignore quietly on unauthenticated/mocked pages without /api/tasks
+    } finally {
+      heroWorkStatusInFlight = false;
+    }
+  };
+  void poll();
+  if (heroWorkStatusTimer) clearInterval(heroWorkStatusTimer);
+  heroWorkStatusTimer = setInterval(poll, 5000);
+  if (heroWorkTickTimer) clearInterval(heroWorkTickTimer);
+  heroWorkTickTimer = setInterval(() => {
+    if (!lastHeroTasksPayload || document.visibilityState === 'hidden') return;
+    const hasRunning = (lastHeroTasksPayload.tasks || []).some((t) => ['leased', 'running', 'syncing'].includes(t?.status));
+    if (hasRunning || heroMonitorOpen) renderHeroWorkStatus(lastHeroTasksPayload);
+  }, 1000);
+}
+
 bindEvents();
 listingsViewer.bindEvents();
 listingsViewer.renderHead();
@@ -7225,6 +7558,7 @@ renderInitialShell();
 renderTokenWarning();
 const initialRoute = activateRouteView(normalizeRoute(window.location.hash), { replace: !window.location.hash });
 if (hasApiToken()) {
+  scheduleHeroWorkStatusSync();
   loadSummary().catch((error) => {
     console.warn('Initial summary load failed:', error.message || error);
   });

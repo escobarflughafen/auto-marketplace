@@ -1315,7 +1315,7 @@ class RemoteWorkerRuntime {
     const canRun = (entry) => {
       if (!entry.jobKinds.includes(task.taskType)) return false;
       // Facebook search works signed out, so any profile can run it (not the feed).
-      if (task.taskType === 'collect_search_results') return entry.site === site || task.strategy === 'facebook_search';
+      if (task.taskType === 'collect_search_results') return entry.site === site || task.strategy === 'facebook_search' || task.strategy === 'facebook_explore';
       if (task.taskType === 'resolve_backlog_listing') return entry.site === site || site === 'facebook';
       return false;
     };
@@ -1407,7 +1407,7 @@ class RemoteWorkerRuntime {
       };
     }
     if (task.taskType !== 'collect_search_results') throw new Error('Unsupported task type.');
-    const facebook = ['facebook_homepage', 'facebook_search'].includes(task.strategy);
+    const facebook = ['facebook_homepage', 'facebook_search', 'facebook_explore'].includes(task.strategy);
     const paths = this.collectorAdapterPaths(facebook ? task.strategy : 'goofish_search');
     const adapterRunId = `leased-${facebook ? 'facebook' : 'goofish'}:${leaseId}`;
     await fs.promises.mkdir(path.dirname(paths.adapterDbPath), { recursive: true });
