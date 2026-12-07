@@ -169,7 +169,7 @@ function hostFromRow(row) {
     readiness: row.readiness,
     capabilities: parseList(row.capabilities_json),
     publicCapabilities: parseList(row.public_capabilities_json),
-    resolving: row.resolving === 1,
+    resolving: Number(row.resolving) === 1,
     health,
     reportedAt: row.reported_at,
   };
@@ -251,8 +251,8 @@ function taskFromRow(row) {
     startedAt: row.latest_started_at || null,
     endedAt: row.latest_ended_at || null,
     status: row.status,
-    attempt: row.attempt,
-    maxAttempts: row.max_attempts,
+    attempt: Number(row.attempt),
+    maxAttempts: Number(row.max_attempts),
     readyAt: row.ready_at,
     leaseId: row.lease_id,
     sessionId: row.lease_owner,
@@ -455,7 +455,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     // A repeated submission can carry a regenerated creation timestamp.
     const { createdAt: _first, ...previousTask } = JSON.parse(previous.envelope_json);
     const { createdAt: _second, ...incomingTask } = task;
-    if (previous.schedule_id !== scheduleId || previous.max_attempts !== maxAttempts
+    if (previous.schedule_id !== scheduleId || Number(previous.max_attempts) !== maxAttempts
       || !isDeepStrictEqual(previousTask, incomingTask)) {
       throw conflict('Task ID was already used for different work.', 'task_id_conflict');
     }
@@ -496,7 +496,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         `, iso(nowMs + Number(row.interval_ms)), row.id, row.next_run_at);
         if (!updated) continue;
         const task = { ...JSON.parse(row.envelope_json), taskId: randomUUID(), createdAt: now };
-        tasks.push(await insertTask(query, task, { scheduleId: row.id, maxAttempts: row.max_attempts }, now));
+        tasks.push(await insertTask(query, task, { scheduleId: row.id, maxAttempts: Number(row.max_attempts) }, now));
       }
       return tasks;
     });
@@ -942,7 +942,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       task,
       intervalMs: Number(row.interval_ms),
       nextRunAt: row.next_run_at,
-      enabled: row.enabled === 1,
+      enabled: Number(row.enabled) === 1,
       latestTask: row.latest_id ? {
         id: row.latest_id,
         ref: taskRef(task.strategy, row.latest_id),
@@ -969,7 +969,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         LEFT JOIN marketplace_task_workers AS worker ON worker.session_id = attempt.session_id
         WHERE attempt.task_id = ? ORDER BY attempt.attempt
       `, taskId)).map((row) => ({
-        attempt: row.attempt, leaseId: row.lease_id, sessionId: row.session_id, workerId: row.worker_id || '',
+        attempt: Number(row.attempt), leaseId: row.lease_id, sessionId: row.session_id, workerId: row.worker_id || '',
         startedAt: row.started_at, endedAt: row.ended_at, outcome: row.outcome, error: row.error,
       })));
     },
@@ -1006,7 +1006,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         const now = iso(clock());
         const stored = JSON.parse(row.envelope_json);
         const task = { ...stored, taskId: randomUUID(), createdAt: now, payload: { ...(stored.payload || {}), manualTrigger: true } };
-        return insertTask(query, task, { scheduleId: id, maxAttempts: row.max_attempts }, now);
+        return insertTask(query, task, { scheduleId: id, maxAttempts: Number(row.max_attempts) }, now);
       }).then(announceWork);
     },
     get(taskId) {
@@ -1144,7 +1144,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
                 : String(task.strategy || '').startsWith('goofish') ? 'goofish' : '';
               return {
                 taskId: row.task_id, ref: taskRef(task.strategy, row.task_id), label: taskLabel(task), strategy: task.strategy,
-                scheduleId: row.schedule_id, attempt: row.attempt, sessionId: row.session_id, workerId: row.worker_id || '',
+                scheduleId: row.schedule_id, attempt: Number(row.attempt), sessionId: row.session_id, workerId: row.worker_id || '',
                 marketplace: strategySite || row.marketplace || '', startedAt: row.started_at, endedAt: row.ended_at, outcome: row.outcome,
               };
             }),
@@ -1222,10 +1222,10 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         const row = inserted || (await query('SELECT * FROM marketplace_task_schedules WHERE id = ?', id))[0];
         const { createdAt: _first, ...original } = JSON.parse(row.envelope_json);
         const { createdAt: _second, ...requested } = envelope;
-        if (Number(row.interval_ms) !== intervalMs || row.max_attempts !== maxAttempts || !isDeepStrictEqual(original, requested)) {
+        if (Number(row.interval_ms) !== intervalMs || Number(row.max_attempts) !== maxAttempts || !isDeepStrictEqual(original, requested)) {
           throw conflict('Schedule ID was already used for different work.', 'schedule_id_conflict');
         }
-        return { id, intervalMs, nextRunAt: row.next_run_at, enabled: row.enabled === 1 };
+        return { id, intervalMs, nextRunAt: row.next_run_at, enabled: Number(row.enabled) === 1 };
       }).then(announceWork);
     },
     setScheduleEnabled(id, enabled) {

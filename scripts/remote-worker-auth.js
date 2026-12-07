@@ -123,5 +123,6 @@ module.exports = {
   canonicalizeWorkerRequest,
   createWorkerRequestSignature,
   parseWorkerAuthorization,
+  timingSafeEqualText,
   verifyWorkerRequestAuth,
 };

@@ -28,6 +28,7 @@ const { spawn } = require('node:child_process');
 const { liveViewDir, pauseFile, pausedFile } = require('./marketplace-operator-pause');
 const { currentAttachment, offeredBrowser, offerBrowser, reserveBrowser } = require('./marketplace-browser-handoff');
 const { browserProfileId, inferProfileSite } = require('./marketplace-task-profile');
+const { isOpenableUrl } = require('./marketplace-egress-guard');
 const { chromiumProfileInUse, foreignProfileLock } = require('./chromium-profile-availability');
 
 const DEFAULTS = { quality: 55, maxWidth: 1280, maxFps: 10 };
@@ -816,7 +817,7 @@ function createLiveViewApi(options = {}, env = process.env) {
       let body;
       try { body = await readJsonBody(request); } catch (error) { writeJson(response, 400, { error: error.message }); return true; }
       const url = String(body.url || 'https://www.facebook.com/marketplace/');
-      if (!/^https?:\/\//i.test(url)) { writeJson(response, 400, { error: 'Only http and https addresses can be opened' }); return true; }
+      if (!isOpenableUrl(url)) { writeJson(response, 400, { error: 'Only public http and https addresses can be opened' }); return true; }
       try {
         const opened = await openOperatorBrowser(String(body.profile || 'facebook-marketplace'), url, Number(env.MARKETPLACE_LIVE_VIEW_IDLE_SECONDS) || 600);
         writeJson(response, 201, { ok: true, ...opened });

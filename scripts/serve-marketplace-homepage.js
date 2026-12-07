@@ -118,6 +118,7 @@ const { createMarketplaceTaskApi, normalizeTimeRule } = require('./marketplace-t
 const { createWorkersUiApi } = require('./routes/workers-ui-api');
 const {
   parseWorkerAuthorization,
+  timingSafeEqualText,
 } = require('./remote-worker-auth');
 const {
   validateWorkerEvent,
@@ -2786,9 +2787,12 @@ function startManagedWorkflow(db, workflowId, extraArgs = [], options = {}) {
   const record = buildManagedProcessRecord(workflowId, initialArgs);
   const args = ensureManagedWorkerIdArg(initialArgs, record.id, workflow);
   record.args = args;
+  const workflowEnv = { ...process.env };
+  delete workflowEnv.MARKETPLACE_ADMIN_TOKEN;
+  delete workflowEnv.MARKETPLACE_READONLY_TOKEN;
   const child = spawn('npm', ['run', workflow.script, '--', ...args], {
     cwd: process.cwd(),
-    env: process.env,
+    env: workflowEnv,
     detached: process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -3012,7 +3016,14 @@ function restartManagedWorkflow(db, processId) {
   };
 }
 
-async function readRequestJson(request, { maxBytes = Infinity } = {}) {
+const DEFAULT_JSON_MAX_BYTES = 4 * 1024 * 1024;
+const SECURITY_HEADERS = Object.freeze({
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'SAMEORIGIN',
+});
+
+async function readRequestJson(request, { maxBytes = DEFAULT_JSON_MAX_BYTES } = {}) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
@@ -3037,6 +3048,7 @@ function writeJson(response, statusCode, payload) {
   if (body.length >= GZIP_MIN_BYTES && /\bgzip\b/.test(acceptEncoding)) {
     const compressed = zlib.gzipSync(body);
     response.writeHead(statusCode, {
+      ...SECURITY_HEADERS,
       'content-type': 'application/json; charset=utf-8',
       'content-encoding': 'gzip',
       'content-length': compressed.length,
@@ -3045,6 +3057,7 @@ function writeJson(response, statusCode, payload) {
     return;
   }
   response.writeHead(statusCode, {
+    ...SECURITY_HEADERS,
     'content-type': 'application/json; charset=utf-8',
     'content-length': body.length,
   });
@@ -3075,10 +3088,10 @@ function tokenFromRequest(request, requestUrl) {
 
 function accessForRequest(options, request, requestUrl) {
   const token = tokenFromRequest(request, requestUrl);
-  if (token && token === options.adminToken) {
+  if (token && options.adminToken && timingSafeEqualText(token, options.adminToken)) {
     return { role: 'admin', canWrite: true };
   }
-  if (token && token === options.readOnlyToken) {
+  if (token && options.readOnlyToken && timingSafeEqualText(token, options.readOnlyToken)) {
     return { role: 'readonly', canWrite: false };
   }
   return { role: '', canWrite: false };
@@ -3649,7 +3662,7 @@ function remoteWorkerTokenForOptions(options) {
 function remoteWorkerAccessForRequest(options, request) {
   const expectedToken = remoteWorkerTokenForOptions(options);
   const parsed = parseWorkerAuthorization(request.headers.authorization || '');
-  if (!expectedToken || parsed.scheme !== 'bearer' || parsed.token !== expectedToken) {
+  if (!expectedToken || parsed.scheme !== 'bearer' || !timingSafeEqualText(parsed.token, expectedToken)) {
     return {
       ok: false,
       error: {
@@ -4517,7 +4530,7 @@ function serveStaticFrontend(response, relativePath) {
 
   // Pages are always re-fetched, so a deploy shows up on the next load (the scripts and
   // styles they link carry a ?v= version, so those may stay cached).
-  const headers = { 'content-type': contentTypeForPath(requestedPath) };
+  const headers = { ...SECURITY_HEADERS, 'content-type': contentTypeForPath(requestedPath) };
   if (/\.html$/i.test(requestedPath)) headers['cache-control'] = 'no-cache';
   response.writeHead(200, headers);
   fs.createReadStream(requestedPath).pipe(response);
@@ -4537,7 +4550,7 @@ function serveVendorAsset(response, relativePath) {
     return;
   }
 
-  response.writeHead(200, { 'content-type': contentTypeForPath(requestedPath) });
+  response.writeHead(200, { ...SECURITY_HEADERS, 'content-type': contentTypeForPath(requestedPath) });
   fs.createReadStream(requestedPath).pipe(response);
 }
 
@@ -4588,19 +4601,37 @@ function displayTitleForRow(row) {
     || '';
 }
 
+const ALLOWED_ARTIFACT_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.md']);
+
 function resolveFilePathFromRequest(urlPath) {
-  const relativePath = decodeURIComponent(urlPath.replace(/^\/files\//, ''));
+  let relativePath;
+  try {
+    relativePath = decodeURIComponent(urlPath.replace(/^\/files\//, ''));
+  } catch {
+    return null;
+  }
+  if (!relativePath || relativePath.includes('\0')) return null;
+  const artifactsRoot = path.resolve(process.cwd(), 'artifacts');
   const resolvedPath = relativePath.startsWith('/')
     ? path.resolve(relativePath)
     : path.resolve(process.cwd(), relativePath);
-  const allowedRoots = [
-    process.cwd(),
-    path.join(process.cwd(), 'artifacts'),
-  ];
-  if (!allowedRoots.some((root) => resolvedPath.startsWith(root))) {
+  const extension = path.extname(resolvedPath).toLowerCase();
+  if (!ALLOWED_ARTIFACT_EXTENSIONS.has(extension)) {
     return null;
   }
-  return resolvedPath;
+  let realRoot;
+  let realTarget;
+  try {
+    realRoot = fs.realpathSync(artifactsRoot);
+    realTarget = fs.realpathSync(resolvedPath);
+  } catch {
+    return null;
+  }
+  const rel = path.relative(realRoot, realTarget);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return null;
+  }
+  return realTarget;
 }
 
 function enrichRowPaths(row) {
@@ -6396,10 +6427,12 @@ function createServer(options) {
         ? 'image/png'
         : extension === '.jpg' || extension === '.jpeg'
           ? 'image/jpeg'
-          : extension === '.md'
-            ? 'text/markdown; charset=utf-8'
-            : 'application/octet-stream';
-      response.writeHead(200, { 'content-type': contentType });
+          : extension === '.webp'
+            ? 'image/webp'
+            : extension === '.gif'
+              ? 'image/gif'
+              : 'text/markdown; charset=utf-8';
+      response.writeHead(200, { ...SECURITY_HEADERS, 'content-type': contentType });
       fs.createReadStream(filePath).pipe(response);
       return;
     }
@@ -6413,7 +6446,8 @@ function createServer(options) {
   // 500 for that one request instead.
   const server = http.createServer((request, response) => {
     Promise.resolve(handleRequest(request, response)).catch((error) => {
-      process.stderr.write(`[${nowIso()}] request_error method=${request.method} path=${request.url} message=${error && error.message}\n`);
+      const safePath = String(request.url || '').split('?')[0];
+      process.stderr.write(`[${nowIso()}] request_error method=${request.method} path=${safePath} message=${error && error.message}\n`);
       if (response.headersSent) {
         response.destroy();
         return;

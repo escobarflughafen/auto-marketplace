@@ -4801,7 +4801,20 @@ function fillCredentialForm(profile) {
 }
 
 async function loadCredentials(options = {}) {
-  store.credentials = await fetchJson('/api/credentials');
+  if (store.auth?.role && !store.auth?.capabilities?.canManageCredentials) {
+    store.credentials = { activeProfileId: '', profiles: [] };
+    if (options.render !== false) renderSettings();
+    return;
+  }
+  try {
+    store.credentials = await fetchJson('/api/credentials');
+  } catch (error) {
+    if (error?.status === 403) {
+      store.credentials = { activeProfileId: '', profiles: [] };
+    } else {
+      throw error;
+    }
+  }
   if (options.render !== false) {
     renderSettings();
   }
