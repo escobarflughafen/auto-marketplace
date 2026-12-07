@@ -526,11 +526,13 @@ test('Tasks page queues and schedules every kind, edits and deletes schedules, a
     await page.getByText('Schedule deleted.').waitFor();
     assert.equal(schedules.length, 0);
 
-    // the timeline shows the worker and its run
-    await page.locator('[data-task-timeline] svg').getByText('Facebook · fb-worker').waitFor();
-    assert.equal(await page.locator('[data-task-timeline] .timeline-run').count(), 1);
+    // the timetable shows the worker and its run
+    await page.getByRole('tab', { name: 'Timetable' }).click();
+    await page.locator('[data-task-timetable] svg').getByText('Facebook · fb-worker').waitFor();
+    assert.equal(await page.locator('[data-task-timetable] .timeline-run').count(), 1);
 
-    // a task opens with its attempts and the listings it touched
+    // a task opens with its attempts and the listings it touched in Past Tasks
+    await page.getByRole('tab', { name: 'Past Tasks' }).click();
     const taskTable = page.getByRole('table', { name: 'Tasks' });
     const facebookTask = taskTable.getByRole('row').filter({ hasText: 'Facebook camera' });
     await facebookTask.getByText('Next available Facebook worker').waitFor();
@@ -606,6 +608,7 @@ test('a running task opens its assigned profile directly in Live View', async ()
     await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [task], total: 1, page: 1, lastPage: 1, size: 25, canWrite: false } }));
     await page.route(/\/api\/tasks\/active-task\?/, (route) => route.fulfill({ json: { task } }));
     await page.goto(baseUrl + '/?token=read-token#/tasks');
+    await page.getByRole('tab', { name: 'Past Tasks' }).click();
     const row = page.getByRole('row').filter({ hasText: 'Pentax 67' });
     const link = row.getByRole('link', { name: 'Go to Live View' });
     await link.waitFor();
@@ -743,14 +746,15 @@ test('Worker timeline keeps Overview and offers Detailed timetable with range co
     });
 
     await page.goto(`${baseUrl}/?token=test-token#/tasks`);
-    // Tasks sub-tab (with compact Overview timeline) is active by default
-    await page.locator('[data-task-timeline] svg[aria-label="Worker timeline"]').waitFor();
+    // Schedules sub-tab is active by default; Timetable and Past Tasks are hidden
+    assert.equal(await page.locator('[data-timeline-panel="schedules"]').isHidden(), false);
     assert.equal(await page.locator('[data-timeline-panel="timetable"]').isHidden(), true);
+    assert.equal(await page.locator('[data-timeline-panel="history"]').isHidden(), true);
 
     // Switch to full-page Timetable sub-tab
     await page.getByRole('tab', { name: 'Timetable' }).click();
     await page.locator('[data-task-timetable] svg[aria-label="Detailed worker timetable"]').waitFor();
-    assert.equal(await page.locator('[data-timeline-panel="overview"]').isHidden(), true);
+    assert.equal(await page.locator('[data-timeline-panel="schedules"]').isHidden(), true);
 
     // Change range preset to 24h -> triggers /api/tasks?timelineFrom=...&timelineTo=...
     await page.locator('[data-tt-preset="24h"]').click();
