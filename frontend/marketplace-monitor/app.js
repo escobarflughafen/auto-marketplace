@@ -7702,7 +7702,8 @@ function scheduleHeroWorkStatusSync() {
   });
   const poll = async () => {
     if (heroWorkStatusInFlight || document.visibilityState === 'hidden' || !hasApiToken()) return;
-    if (activeRoute === '/tasks') return; // task-queue.js polls /api/tasks and dispatches marketplace:tasks-updated
+    // the Tasks page polls /api/tasks itself (task-queue.js) and dispatches marketplace:tasks-updated
+    if (normalizeRoute(window.location.hash) === '/tasks') return;
     heroWorkStatusInFlight = true;
     try {
       const payload = await fetchJson('/api/tasks');

@@ -382,6 +382,28 @@ async function expectTextIncludes(page, selector, expected) {
 }
 
 
+test('the header monitor shows running work on every page, not only Tasks', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  try {
+    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: {
+      tasks: [{ ref: 'FD-ABC123', label: 'Resolve Facebook listing', status: 'running', startedAt: new Date().toISOString(), task: { strategy: 'facebook_detail' } }],
+      schedules: [],
+      workers: [{ readiness: 'ready' }],
+    } }));
+    await page.goto(`${baseUrl}/?token=test-token#/listings`);
+    const monitor = page.locator('#heroWorkStatus');
+    await monitor.waitFor({ state: 'visible', timeout: 10_000 });
+    assert.equal(await monitor.getAttribute('data-state'), 'working');
+    assert.match(await monitor.innerText(), /FD-ABC123/);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
 test('Tasks and Workers separate task setup from worker lifecycle controls', async () => {
   const mockServer = createMockMarketplaceMonitorServer();
   const baseUrl = await mockServer.start();
