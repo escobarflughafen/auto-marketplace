@@ -7184,6 +7184,22 @@ function bindEvents() {
   els.historyEditForm?.addEventListener('submit', saveHistoryEdit);
   document.getElementById('historyEditCloseButton')?.addEventListener('click', () => els.historyEditDialog?.close());
   document.getElementById('historyEditCancelButton')?.addEventListener('click', () => els.historyEditDialog?.close());
+  for (const modalDialog of document.querySelectorAll('dialog')) {
+    let downOutside = false;
+    const isOutside = (event) => {
+      const rect = modalDialog.getBoundingClientRect();
+      return event.clientX < rect.left || event.clientX > rect.right
+        || event.clientY < rect.top || event.clientY > rect.bottom;
+    };
+    modalDialog.addEventListener('pointerdown', (event) => {
+      downOutside = event.target === modalDialog && isOutside(event);
+    });
+    modalDialog.addEventListener('click', (event) => {
+      const shouldClose = downOutside && event.target === modalDialog && isOutside(event);
+      downOutside = false;
+      if (shouldClose && modalDialog.open) modalDialog.close();
+    });
+  }
   els.historyLinkAddButton?.addEventListener('click', addHistoryListingLink);
   els.historyPrintButton?.addEventListener('click', printPurchaseHistory);
   document.getElementById('eventRegistryRefreshButton')?.addEventListener('click', async () => {

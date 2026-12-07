@@ -4513,6 +4513,13 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .tabulator .tabulator-alert {
   display: none !important;
 }
+.tabulator .tabulator-row.is-last-opened,
+.tabulator .tabulator-row.is-last-opened .tabulator-cell {
+  background: var(--accent-soft) !important;
+}
+.tabulator .tabulator-row.is-last-opened {
+  box-shadow: inset 4px 0 0 var(--accent);
+}
 
 /* Slim head bar: one line, body-size bold title, small badge (all themes) */
 .hero {

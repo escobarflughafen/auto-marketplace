@@ -1193,6 +1193,7 @@ export function createListingsViewer(config = {}) {
         } else {
           delete element.dataset.listingId;
         }
+        element.classList.toggle('is-last-opened', Boolean(listingId && listingId === state.lastOpenedListingId));
         element.onclick = (event) => {
           if (isInteractiveTableTarget(event.target)) return;
           renderSnapshotPanel(row.getData() || null);
@@ -1541,6 +1542,13 @@ export function createListingsViewer(config = {}) {
     else window.history.pushState(null, '', nextHash);
   }
 
+  function syncLastOpenedRowHighlight() {
+    const id = state.lastOpenedListingId || '';
+    for (const rowEl of document.querySelectorAll('#listingsTable .tabulator-row')) {
+      rowEl.classList.toggle('is-last-opened', Boolean(id && rowEl.dataset.listingId === id));
+    }
+  }
+
   function renderSnapshotPanel(row, options = {}) {
     if (!row) {
       const wasOpen = Boolean(state.selectedSnapshotListingId);
@@ -1552,7 +1560,10 @@ export function createListingsViewer(config = {}) {
       if (wasOpen && options.syncUrl !== false && /^#\/listings\/(?!backlog$|resolve-queue$|queue-audit$)[^/]+$/.test(window.location.hash)) {
         syncListingRestUrl('', { replace: Boolean(options.replaceUrl) });
       }
-      setTimeout(() => resizeListingsTable(), 0);
+      setTimeout(() => {
+        resizeListingsTable();
+        syncLastOpenedRowHighlight();
+      }, 0);
       return;
     }
 
@@ -1560,6 +1571,10 @@ export function createListingsViewer(config = {}) {
     const resolved = isResolvedPovRow(row);
     const titleText = displayTitleForRow(row);
     state.selectedSnapshotListingId = row.listing_id || '';
+    if (row.listing_id) {
+      state.lastOpenedListingId = row.listing_id;
+      syncLastOpenedRowHighlight();
+    }
     els.snapshotPanel.hidden = false;
     els.listingsMain.classList.add('snapshot-open');
     document.body.classList.add('listing-pov-open');
