@@ -1693,7 +1693,7 @@ button:not(:disabled):hover,
 }
 .history-edit-form,
 .history-dialog-body {
-  padding: 12px;
+  padding: 0 12px 12px;
   max-height: calc(100vh - 24px);
   overflow: auto;
   overscroll-behavior: auto;
@@ -1707,13 +1707,51 @@ button:not(:disabled):hover,
   text-transform: none;
 }
 .history-edit-title {
+  position: sticky;
+  top: 0;
+  z-index: 30;
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding-bottom: 8px;
+  margin: 0 -12px 10px;
+  padding: 12px 12px 10px;
+  background: var(--panel);
   border-bottom: 1px solid var(--line);
+}
+.modal-sticky-head {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: grid;
+  gap: 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.history-dialog-body > .modal-sticky-head {
+  margin: 0 -12px 12px;
+  padding: 12px 12px 10px;
+}
+.task-details-dialog > .modal-sticky-head {
+  margin: 0 -18px 12px;
+  padding: 14px 18px 12px;
+}
+.snapshot-sticky-head {
+  margin: -10px -12px 12px;
+  padding: 10px 12px;
+}
+.modal-sticky-head .task-details-head,
+.modal-sticky-head .snapshot-header,
+.modal-sticky-head .snapshot-topbar {
+  margin: 0;
+  padding: 0;
+  border-bottom: 0;
+}
+.modal-sticky-head .view-progress-banner,
+.modal-sticky-head .snapshot-resolve-status {
+  position: static;
+  margin: 0;
 }
 .segmented {
   display: flex;
@@ -4386,8 +4424,9 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   display: none;
 }
 .task-details-dialog {
-  padding: 16px 18px;
+  padding: 0 18px 16px;
   box-sizing: border-box;
+  overflow: auto;
 }
 .task-details-events li {
   white-space: nowrap;

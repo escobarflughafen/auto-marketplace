@@ -1262,7 +1262,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (!attempts.length) attemptBody.append(Object.assign(el('tr'), { innerHTML: '<td colspan="6">No worker has taken it yet.</td>' }));
     attemptList.append(attemptBody);
 
-    dialog.replaceChildren(head, statusBanner, meta, el('h4', '', `Attempts (${attempts.length})`), attemptList,
+    const stickyHead = el('div', 'modal-sticky-head');
+    stickyHead.append(head, statusBanner);
+    dialog.replaceChildren(stickyHead, meta, el('h4', '', `Attempts (${attempts.length})`), attemptList,
       el('h4', '', `Events (${events.length}${events.length >= 1000 ? ', the latest 1000' : ''})`), ...pagedEvents(events));
   }
 
