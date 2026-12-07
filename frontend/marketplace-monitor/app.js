@@ -7497,12 +7497,19 @@ function renderHeroWorkStatus(payload) {
     ? `<span class="hero-work-metric${recent.err1h > 0 ? ' is-bad' : ''}"><strong>${recent.ok1h}</strong>✓${recent.err1h ? ` <strong>${recent.err1h}</strong>✗` : ''}</span>`
     : '';
 
+  const compactLabel = runningCount > 0
+    ? `${runningCount}/${activeTotal}`
+    : queuedCount > 0
+      ? `${queuedCount} Q`
+      : stateLabel;
+
   banner.dataset.state = state;
   banner.hidden = false;
-  banner.innerHTML = `<span class="hero-work-badge"><span class="hero-work-dot"></span>${html(stateLabel)}</span>`
+  banner.innerHTML = `<span class="hero-work-compact"><span class="hero-work-dot"></span>${html(compactLabel)}</span>`
+    + `<span class="hero-work-badge"><span class="hero-work-dot"></span>${html(stateLabel)}</span>`
     + '<span class="hero-work-metrics">'
     + `<span class="hero-work-metric${runningCount > 0 ? ' is-hot' : ''}"><strong>${runningCount}</strong> run</span>`
-    + `<span class="hero-work-metric"><strong>${queuedCount}</strong> queue</span>`
+    + `<span class="hero-work-metric${queuedCount > 0 ? ' is-hot' : ''}"><strong>${queuedCount}</strong> queue</span>`
     + `<span class="hero-work-metric${blockedWorkers > 0 && readyWorkers === 0 ? ' is-bad' : ''}"><strong>${readyWorkers}/${totalWorkers}</strong> wrk</span>`
     + `<span class="hero-work-metric"><strong>${enabledSchedules.length}</strong> sched</span>`
     + recentHtml
