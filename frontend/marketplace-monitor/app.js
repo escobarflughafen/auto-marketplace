@@ -1,7 +1,7 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
 import { bindTaskQueue } from './task-queue.js?v=no-poll-flash-20261206';
 import { bindLocalWorkers } from './local-workers.js?v=no-poll-flash-20261206';
-import { createListingsViewer } from './listings-viewer.js?v=price-currency-20261207';
+import { createListingsViewer } from './listings-viewer.js?v=kql-ago-20261207';
 import {
   listingDisplayTitle,
   listingHasFetchedDetail,
@@ -839,6 +839,46 @@ function compareHistoryScalar(actual, operator, expected, field) {
   return compareHistoryText(actual, normalizedOperator, expected);
 }
 
+const HISTORY_TIME_UNIT_MS = {
+  d: 86_400_000, day: 86_400_000, days: 86_400_000,
+  h: 3_600_000, hr: 3_600_000, hrs: 3_600_000, hour: 3_600_000, hours: 3_600_000,
+  m: 60_000, min: 60_000, mins: 60_000, minute: 60_000, minutes: 60_000,
+  s: 1000, sec: 1000, secs: 1000, second: 1000, seconds: 1000,
+  ms: 1, millisecond: 1, milliseconds: 1,
+  microsecond: 0.001, microseconds: 0.001, us: 0.001, tick: 0.0001, ticks: 0.0001,
+};
+
+// ago(7d), now() and now(-1h) as an ISO time, with the server's units and limits
+// (scripts/lite-kql-time.js); null when the text is not one of them or is out of range.
+function historyTimeFunctionValue(text, now = Date.now()) {
+  const match = /^(ago|now)\s*\(\s*(?:([+-]?\d+(?:\.\d+)?)\s*([a-z]+))?\s*\)$/i.exec(String(text || ''));
+  if (!match) return null;
+  const fn = match[1].toLowerCase();
+  if (fn === 'ago' && !match[2]) return null;
+  const unit = match[2] ? HISTORY_TIME_UNIT_MS[match[3].toLowerCase()] : 0;
+  if (match[2] && !unit) return null;
+  const ms = match[2] ? Math.round(Number.parseFloat(match[2]) * unit) : 0;
+  const time = now + (fn === 'ago' ? -ms : ms);
+  return Number.isFinite(time) && Math.abs(time) <= 8.64e15 ? new Date(time).toISOString() : null;
+}
+
+// One value; a time function may span several tokens, e.g. "ago", "(", "7d)".
+function readHistoryValue(tokens, index) {
+  const first = tokens[index];
+  if (!first) return { value: undefined, nextIndex: index };
+  if (/^(ago|now)(\(|$)/i.test(first.text)) {
+    let text = first.text;
+    let cursor = index + 1;
+    const open = (value) => (value.match(/\(/g) || []).length - (value.match(/\)/g) || []).length;
+    if (!text.includes('(') && tokens[cursor]?.text.startsWith('(')) text += tokens[cursor++].text;
+    while (text.includes('(') && open(text) > 0 && cursor < tokens.length) text += tokens[cursor++].text;
+    while (open(text) < 0 && text.endsWith(')')) text = text.slice(0, -1);   // "now())" closes a between too
+    const time = historyTimeFunctionValue(text);
+    if (time) return { value: time, nextIndex: cursor };
+  }
+  return { value: first.text, nextIndex: index + 1 };
+}
+
 function parseHistoryValueList(tokens, index) {
   const values = [];
   if (tokens[index]?.text !== '(') {
@@ -885,13 +925,20 @@ function parseHistoryExpression(tokens = []) {
         index = parsed.nextIndex;
         return { type: 'condition', field, operator, values: parsed.values };
       }
+      const readValue = () => {
+        const read = readHistoryValue(tokens, index);
+        index = read.nextIndex;
+        return read.value;
+      };
       if (operator === 'between') {
-        const first = consume()?.text;
+        if (peek()?.text === '(') consume();
+        const first = readValue();
         if (peek()?.lower === 'and' || peek()?.text === '..') consume();
-        const second = consume()?.text;
+        const second = readValue();
+        if (peek()?.text === ')') consume();
         return { type: 'condition', field, operator, values: [first, second].filter((value) => value !== undefined) };
       }
-      return { type: 'condition', field, operator, values: [consume()?.text].filter((value) => value !== undefined) };
+      return { type: 'condition', field, operator, values: [readValue()].filter((value) => value !== undefined) };
     }
 
     const term = consume();

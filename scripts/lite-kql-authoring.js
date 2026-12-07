@@ -11,6 +11,7 @@ const {
 } = require('./lite-kql-tokenizer');
 const { parseLiteKql } = require('./lite-kql-parser');
 const { planLiteKql } = require('./lite-kql-planner');
+const { DATE_VALUE_SUGGESTIONS } = require('./lite-kql-time');
 
 const STAGE_SUGGESTIONS = [
   { label: 'where', kind: 'keyword', insertText: 'where ', detail: 'Filter rows', score: 100 },
@@ -141,6 +142,14 @@ function completeLiteKql(input = {}) {
         detail: `${maybeField.name} operator`,
         score: 100,
       }, range.start, range.end)));
+    } else if (maybePriorField?.type === 'date' && maybePriorField.operators.includes(tokenBefore?.lower)) {
+      suggestions.push(...DATE_VALUE_SUGGESTIONS.map((item, rank) => withReplacement({
+        label: item.label,
+        kind: 'value',
+        insertText: item.label,
+        detail: item.detail,
+        score: 100 - rank,
+      }, range.start, range.end)));
     } else if (maybePriorField && maybePriorField.values?.length && maybePriorField.operators.includes(tokenBefore?.lower)) {
       suggestions.push(...maybePriorField.values.map((value) => withReplacement({
         label: value,
@@ -174,7 +183,7 @@ function completeLiteKql(input = {}) {
   const ast = parseLiteKql(queryForDiagnostics, { source });
   const plan = planLiteKql(ast, { source });
   const diagnostics = plan.diagnostics.filter((item) => {
-    if (cursor === query.length && /^Expected value after\b/.test(item.message || '')) return false;
+    if (cursor === query.length && /^Expected (value after|closing "\)" for)\b/.test(item.message || '')) return false;
     return true;
   });
   const rankedSuggestions = filterByPrefix(suggestions, range.prefix)
