@@ -1237,6 +1237,22 @@ function getHomepageListing(db, listingId) {
   `).get(listingId);
 }
 
+// The seller's full description from a resolved detail page, read without loading the
+// rest of detail_json (older rows keep the whole page HTML there). null when no such listing.
+function getHomepageListingDescription(db, listingId) {
+  const row = db.prepare(`
+    SELECT listing_id, detail_completed_at,
+      CASE WHEN json_valid(detail_json) THEN COALESCE(
+        NULLIF(json_extract(detail_json, '$.listingContent.description'), ''),
+        json_extract(detail_json, '$.description')
+      ) END AS description
+    FROM homepage_listings
+    WHERE listing_id = ?
+  `).get(String(listingId || '').trim());
+  if (!row) return null;
+  return { listingId: row.listing_id, completedAt: row.detail_completed_at || '', description: typeof row.description === 'string' ? row.description : '' };
+}
+
 function normalizeBacklogTimeField(value) {
   const normalized = normalizeKeyword(value || 'last_seen').toLowerCase().replace(/-/g, '_');
   switch (normalized) {
@@ -5546,6 +5562,7 @@ module.exports = {
   upsertHomepageListingWithStatus,
   upsertHomepageListing,
   getHomepageListing,
+  getHomepageListingDescription,
   upsertListingMediaForListing,
   listListingMedia,
   countBacklogCandidates,

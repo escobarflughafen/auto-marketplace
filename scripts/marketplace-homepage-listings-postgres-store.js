@@ -538,6 +538,17 @@ function createMarketplaceHomepageListingsPostgresStore(options = {}) {
       return normalizeHomepageListingRow(row);
     },
 
+    async getHomepageListingDescription(listingId) {
+      const row = await queryOne(pool, `
+        SELECT listing_id, detail_completed_at,
+          COALESCE(NULLIF(detail_json::jsonb #>> '{listingContent,description}', ''), detail_json::jsonb ->> 'description') AS description
+        FROM homepage_listings
+        WHERE listing_id = $1
+      `, [String(listingId || '').trim()]);
+      if (!row) return null;
+      return { listingId: row.listing_id, completedAt: row.detail_completed_at || '', description: typeof row.description === 'string' ? row.description : '' };
+    },
+
     async listBacklogCandidates(options = {}) {
       const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(options.limit, 200)) : 25;
       const parts = buildBacklogCandidateQueryParts(options);

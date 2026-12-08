@@ -5420,3 +5420,18 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   cursor: pointer;
 }
 .resolve-tray-more { padding: 6px 10px; color: var(--muted); }
+
+/* the seller's description from a resolved listing, line breaks kept */
+.snapshot-description-text {
+  margin: 0;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+  max-height: 22em;
+  overflow-y: auto;
+}
+.detail-list .detail-description-value {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

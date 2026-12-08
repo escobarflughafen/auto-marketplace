@@ -30,6 +30,7 @@ const {
   closeMarketplaceHomepageDatabase,
   getHomepageListingCounts,
   getHomepageListing,
+  getHomepageListingDescription,
   getLatestListingEvent,
   listRunEvents,
   listListingMedia,
@@ -6168,6 +6169,22 @@ function createServer(options) {
       writeJson(response, 200, {
         items: await listListingResolverAssignmentsAsync(db, normalizeListingIds(listingIds)),
       });
+      return;
+    }
+
+    // the seller's full description from the resolved detail page, without the rest of
+    // detail_json (older rows carry the whole page HTML there)
+    const listingDescriptionMatch = requestUrl.pathname.match(/^\/api\/listings\/([^/]+)\/description$/);
+    if (listingDescriptionMatch && request.method === 'GET') {
+      const listingId = decodeURIComponent(listingDescriptionMatch[1]).trim();
+      const result = isPostgresRuntimeDb(db)
+        ? await db.stores.listings.getHomepageListingDescription(listingId)
+        : getHomepageListingDescription(db, listingId);
+      if (!result) {
+        writeJson(response, 404, { error: `Listing ${listingId} not found.` });
+        return;
+      }
+      writeJson(response, 200, result);
       return;
     }
 
