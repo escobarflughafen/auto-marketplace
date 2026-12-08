@@ -2033,6 +2033,7 @@ export function createListingsViewer(config = {}) {
       + `</dl></section>`
     )).join('');
     void loadSnapshotDescription(row);
+    void loadSnapshotActivity(row);
 
     els.snapshotLinks.innerHTML = [
       row.listing_id ? `<button type="button" class="snapshot-resolve-button" data-listing-id="${escapeHtml(row.listing_id)}">${escapeHtml(listingResolveActionLabel(row))}</button>` : '',
@@ -2062,6 +2063,76 @@ export function createListingsViewer(config = {}) {
     els.snapshotDetails.insertAdjacentHTML('afterbegin', '<section class="snapshot-detail-section snapshot-description-section">'
       + '<h3 class="snapshot-section-heading">Description</h3>'
       + `<p class="snapshot-description-text">${escapeHtml(text.trim())}</p></section>`);
+  }
+
+  // What happened to the listing, newest first: sightings (repeats folded into one line),
+  // resolves, and failed resolves with their reason, so a listing still pending says why.
+  const ACTIVITY_LABELS = {
+    listing_observed: 'Seen by a collector',
+    detail_capture_started: 'Resolve started',
+    detail_capture_succeeded: 'Resolved',
+    detail_capture_bypassed: 'Resolved (no longer available)',
+    detail_capture_failed: 'Resolve failed',
+    detail_capture_interrupted: 'Resolve interrupted',
+    listing_unavailable: 'Unavailable',
+    content_changed: 'Details changed',
+  };
+  const ACTIVITY_ERROR_LABELS = {
+    server_error: 'Server error', signed_out: 'Signed out', login_wall: 'Login page shown',
+    blocked: 'Blocked or verification', listing_unavailable: 'Listing unavailable', no_results: 'No results',
+    timeout: 'Timed out', network: 'Network error', browser_closed: 'Browser closed or crashed',
+  };
+  let activityRender = 0;
+  function foldActivity(events) {
+    const lines = [];
+    for (const event of events) {
+      const previous = lines[lines.length - 1];
+      if (previous && event.eventType === 'listing_observed' && previous.eventType === 'listing_observed') {
+        previous.count += 1;
+        previous.firstAt = event.eventAt;
+        previous.sawNew ||= event.outcome === 'new';
+        continue;
+      }
+      lines.push({ ...event, count: 1, firstAt: event.eventAt, sawNew: event.outcome === 'new' });
+    }
+    return lines;
+  }
+  function activityLineHtml(line) {
+    const label = ACTIVITY_LABELS[line.eventType] || line.eventType;
+    const when = line.count > 1
+      ? `${formatDate(line.firstAt)} – ${formatDate(line.eventAt)}`
+      : formatDate(line.eventAt);
+    const extra = [];
+    if (line.count > 1) extra.push(`${line.count} times`);
+    if (line.eventType === 'listing_observed' && line.sawNew) extra.push('includes first sighting');
+    if (line.eventType === 'detail_capture_failed') {
+      if (line.attempt) extra.push(`attempt ${line.attempt}`);
+      if (line.status === 'retrying') extra.push('will retry');
+    }
+    const reason = line.error
+      ? `<div class="snapshot-activity-error">${escapeHtml([ACTIVITY_ERROR_LABELS[line.errorCode], line.error].filter(Boolean).join(' — '))}</div>`
+      : '';
+    const tone = line.eventType === 'detail_capture_failed' ? ' is-failed' : '';
+    return `<li class="snapshot-activity-item${tone}"><span class="snapshot-activity-label">${escapeHtml(label)}</span>`
+      + `${extra.length ? ` <span class="snapshot-activity-extra">· ${escapeHtml(extra.join(' · '))}</span>` : ''}`
+      + `<div class="snapshot-activity-when">${escapeHtml(when || '')}</div>${reason}</li>`;
+  }
+  async function loadSnapshotActivity(row) {
+    const listingId = row?.listing_id || '';
+    const render = ++activityRender;
+    if (!listingId) return;
+    let events = [];
+    try {
+      events = (await fetchJson(`/api/listings/${encodeURIComponent(listingId)}/events?limit=40`)).events || [];
+    } catch (_) {
+      return;
+    }
+    if (render !== activityRender || state.selectedSnapshotListingId !== listingId || !events.length) return;
+    const lines = foldActivity(events).slice(0, 8);
+    els.snapshotDetails.querySelector('.snapshot-activity-section')?.remove();
+    els.snapshotDetails.insertAdjacentHTML('beforeend', '<section class="snapshot-detail-section snapshot-activity-section">'
+      + '<h3 class="snapshot-section-heading">Recent activity</h3>'
+      + `<ol class="snapshot-activity-list">${lines.map(activityLineHtml).join('')}</ol></section>`);
   }
 
   // Left/Right: previous/next listing of the table, in its current order and pages.

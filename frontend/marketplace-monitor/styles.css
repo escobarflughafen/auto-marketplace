@@ -5441,3 +5441,24 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Item Detail: the listing's recent activity, failed resolves marked */
+.snapshot-activity-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 10px 8px;
+}
+.snapshot-activity-item {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.snapshot-activity-item:last-child { border-bottom: 0; }
+.snapshot-activity-label { font-weight: 600; }
+.snapshot-activity-extra,
+.snapshot-activity-when { color: var(--muted); font-size: 12px; }
+.snapshot-activity-item.is-failed .snapshot-activity-label { color: var(--bad); }
+.snapshot-activity-error {
+  margin-top: 2px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

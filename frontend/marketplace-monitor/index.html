@@ -31,7 +31,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=task-history-arrow-nav-20261208">
+  <link rel="stylesheet" href="/app/styles.css?v=event-gaps-20261208">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -453,6 +453,7 @@
               <option value="resolve">{{t:index.resolveQueue}}</option>
               <option value="recommendation">{{t:index.recommendations}}</option>
               <option value="workflow">{{t:common.workers}}</option>
+              <option value="server">{{t:index.serverErrors}}</option>
             </select>
           </label>
           <button type="button" class="secondary" id="eventRegistryRefreshButton">{{t:index.refresh}}</button>
@@ -947,6 +948,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=task-history-arrow-nav-20261208"></script>
+  <script type="module" src="/app/app.js?v=event-gaps-20261208"></script>
 </body>
 </html>

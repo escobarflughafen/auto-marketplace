@@ -130,8 +130,31 @@ function listingLink(listingId, text) {
   return link;
 }
 
+// Short names for why an attempt failed (scripts/marketplace-error-codes.js); the server
+// sends the code, the page puts its name before the message so failures read at a glance.
+const ERROR_CODE_LABELS = {
+  server_error: 'Server error',
+  signed_out: 'Signed out',
+  login_wall: 'Login page shown',
+  blocked: 'Blocked or verification',
+  listing_unavailable: 'Listing unavailable',
+  no_results: 'No results',
+  timeout: 'Timed out',
+  network: 'Network error',
+  browser_closed: 'Browser closed or crashed',
+  lease_expired: 'Lease expired',
+  worker_restarted: 'Worker restarted',
+  cancelled: 'Cancelled',
+};
+
+function errorWithCode(code, message) {
+  const label = ERROR_CODE_LABELS[code];
+  if (!label || String(message).toLowerCase().startsWith(label.toLowerCase())) return message;
+  return `${label} — ${message}`;
+}
+
 function taskResultLabel(run, { detailed = false } = {}) {
-  if (run.lastError) return run.lastError;
+  if (run.lastError) return errorWithCode(run.lastErrorCode, run.lastError);
   const res = run.result;
   if (Number.isInteger(res?.count)) {
     const parts = [`${res.count} listings`];
@@ -1356,7 +1379,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       const row = el('tr');
       row.append(el('td', '', String(attempt.attempt)), el('td', '', attempt.workerId || attempt.sessionId),
         el('td', '', dateLabel(attempt.startedAt)), el('td', '', dateLabel(attempt.endedAt)), el('td', '', durationLabel(attempt.startedAt, attempt.endedAt)),
-        el('td', '', attempt.error ? `${attempt.outcome || 'running'}: ${attempt.error}` : attempt.outcome || 'running'));
+        el('td', '', attempt.error ? `${attempt.outcome || 'running'}: ${errorWithCode(attempt.errorCode, attempt.error)}` : attempt.outcome || 'running'));
       attemptBody.append(row);
     }
     if (!attempts.length) attemptBody.append(Object.assign(el('tr'), { innerHTML: '<td colspan="6">No worker has taken it yet.</td>' }));

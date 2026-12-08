@@ -1,7 +1,7 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=task-history-resolve-20261207';
+import { bindTaskQueue } from './task-queue.js?v=event-gaps-20261208';
 import { bindLocalWorkers } from './local-workers.js?v=no-poll-flash-20261206';
-import { createListingsViewer } from './listings-viewer.js?v=arrow-nav-20261208';
+import { createListingsViewer } from './listings-viewer.js?v=event-gaps-20261208';
 import { bindArrowNavigation, fetchListingDescription, isTopDialog, stepListItem, stepTableRow } from './modal-nav.js?v=arrow-nav-20261208';
 import {
   listingDisplayTitle,

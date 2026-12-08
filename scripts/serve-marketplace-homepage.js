@@ -49,6 +49,7 @@ const {
   listEventRegistry,
   countEventRegistry,
   appendListingEvent,
+  getListingEvents,
   appendWorkflowEvent,
   insertWorkflowRun,
   runTransaction,
@@ -122,6 +123,9 @@ const {
   validateArtifactManifest,
 } = require('./remote-worker-contracts');
 const { buildDetailEventContent } = require('./marketplace-listing-events');
+const { classifyErrorCode } = require('./marketplace-error-codes');
+const { createServerErrorRecorder } = require('./marketplace-server-errors');
+const { createMarketplaceWorkerEventsPostgresStore } = require('./marketplace-worker-events-postgres-store');
 const { INACTIVE_STATUSES, classifyListingUrl, detailMediaItems, sharedListingContent, siteById, storeListingDetail } = require('./marketplace-sites');
 const { planUrlIntake } = require('./marketplace-url-intake');
 const { createMarketplaceHomepageListingsPostgresStore } = require('./marketplace-homepage-listings-postgres-store');
@@ -3073,6 +3077,8 @@ async function readRequestJson(request, { maxBytes = DEFAULT_JSON_MAX_BYTES } = 
 const GZIP_MIN_BYTES = 1024;
 
 function writeJson(response, statusCode, payload) {
+  // kept for the server-error recorder (createServer), which sees only the status otherwise
+  if (statusCode >= 500 && payload && payload.error) response.marketplaceErrorMessage = String(payload.error);
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
   const acceptEncoding = String(response.req?.headers?.['accept-encoding'] || '');
   if (body.length >= GZIP_MIN_BYTES && /\bgzip\b/.test(acceptEncoding)) {
@@ -4991,6 +4997,58 @@ async function projectQueuedDetail(client, attempt, worker, detail, postgresStor
   else projectRemoteWorkerEvent(client, session, event, payload);
 }
 
+// One listing event, trimmed for the activity list (the full content stays in the audit log).
+function listingActivityEvent(row) {
+  const content = row.content && typeof row.content === 'object' ? row.content : parseSafeJsonObject(row.content_json);
+  const error = String(row.error || content.errorMessage || '');
+  return {
+    eventId: row.event_id,
+    eventType: row.event_type,
+    eventAt: row.event_at,
+    status: row.status || '',
+    taskId: row.workflow_run_id || '',
+    workerId: row.worker_id || '',
+    attempt: Number(row.attempt) || 0,
+    error,
+    errorCode: content.errorCode || classifyErrorCode(error),
+    outcome: content.outcome || '',
+  };
+}
+
+// A resolve that failed goes on the listing's timeline (and the task's events, under the
+// task ID), with the reason's code, so a listing still pending can say why. The listing
+// row itself is left alone: the task may retry, and a refresh of a resolved listing
+// that fails must not undo it.
+async function projectTaskFailure(client, attempt, worker, failure, postgres) {
+  if (attempt?.task?.taskType !== 'resolve_backlog_listing') return;
+  const listingId = String(attempt.task.entityId || '').trim();
+  if (!listingId) return;
+  const message = String(failure.error || 'Unknown error').slice(0, 2048);
+  const event = {
+    eventId: `${attempt.leaseId}:${listingId}:failed`,
+    workflowRunId: attempt.task.taskId,
+    listingId,
+    eventType: 'detail_capture_failed',
+    eventAt: nowIso(),
+    workerId: worker?.worker_id || '',
+    sourceUrl: String(attempt.task.payload?.listing?.href || ''),
+    attempt: Number(failure.attempt) || 0,
+    status: failure.willRetry ? 'retrying' : 'failed',
+    content: {
+      workerType: 'resolver',
+      strategy: attempt.task.strategy || '',
+      listingId,
+      errorCode: failure.errorCode || classifyErrorCode(message),
+      errorMessage: message,
+      attempt: Number(failure.attempt) || 0,
+      willRetry: Boolean(failure.willRetry),
+    },
+    error: message,
+  };
+  if (postgres) await createMarketplaceWorkerEventsPostgresStore({ pool: client }).appendListingEvent(event);
+  else appendListingEvent(client, event);
+}
+
 // Where each collect strategy's listings live, so observations become listing rows.
 const TASK_OBSERVATION_SITES = {
   goofish_search: {
@@ -5083,6 +5141,7 @@ function createServer(options) {
       projectTaskResults: (client, task, worker, observations, detail) => projectTaskResults(
         client, task, worker, observations, detail, taskPostgresProjection,
       ),
+      projectTaskFailure: (client, task, worker, failure) => projectTaskFailure(client, task, worker, failure, Boolean(db.pool)),
       onResolveQuerySchedule: async ({ scheduleId, envelope }) => {
         const payload = envelope?.payload || {};
         const queryText = String(payload.query || '').trim();
@@ -5337,9 +5396,26 @@ function createServer(options) {
     requireReadAccess,
   });
 
+  // every 5xx response is recorded as a server_error event (Review > Audit log > Server errors)
+  const serverErrors = createServerErrorRecorder({
+    write: (event) => (isPostgresRuntimeDb(db)
+      ? db.stores.workflowEvents.appendWorkflowEvent(event)
+      : appendWorkflowEvent(db, event)),
+    log: (line) => process.stderr.write(`[${nowIso()}] ${line}\n`),
+  });
+
   const handleRequest = async (request, response) => {
     const requestUrl = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
     attachRequestTiming(request, response, requestUrl);
+    response.once('finish', () => {
+      if (response.statusCode < 500) return;
+      void serverErrors.record({
+        method: request.method,
+        path: requestUrl.pathname,
+        status: response.statusCode,
+        message: response.marketplaceErrorMessage || '',
+      });
+    });
     const access = accessForRequest(options, request, requestUrl);
 
     if (requestUrl.pathname === '/healthz') {
@@ -5813,14 +5889,14 @@ function createServer(options) {
           0,
           source === 'all' ? Math.max(0, EVENT_REGISTRY_ALL_SOURCE_WINDOW - limit) : Number.MAX_SAFE_INTEGER,
         );
-        const total = countEventRegistry(db, { source });
+        const total = isPostgresRuntimeDb(db)
+          ? await db.stores.eventRegistry.countEventRegistry({ source })
+          : countEventRegistry(db, { source });
         const effectiveTotal = source === 'all' ? Math.min(total, EVENT_REGISTRY_ALL_SOURCE_WINDOW) : total;
         writeJson(response, 200, {
-          events: listEventRegistry(db, {
-            source,
-            limit,
-            offset,
-          }),
+          events: isPostgresRuntimeDb(db)
+            ? await db.stores.eventRegistry.listEventRegistry({ source, limit, offset })
+            : listEventRegistry(db, { source, limit, offset }),
           total: effectiveTotal,
           rawTotal: total,
           limit,
@@ -6224,6 +6300,18 @@ function createServer(options) {
       writeJson(response, 200, {
         items: await listListingResolverAssignmentsAsync(db, normalizeListingIds(listingIds)),
       });
+      return;
+    }
+
+    // a listing's recent activity for Item Detail: what happened, when, and why it failed
+    const listingEventsMatch = requestUrl.pathname.match(/^\/api\/listings\/([^/]+)\/events$/);
+    if (listingEventsMatch && request.method === 'GET') {
+      const listingId = decodeURIComponent(listingEventsMatch[1]).trim();
+      const limit = normalizeBoundedInteger(requestUrl.searchParams.get('limit'), 15, 1, 100);
+      const rows = isPostgresRuntimeDb(db)
+        ? await db.stores.workerEvents.getListingEvents(listingId, { limit })
+        : getListingEvents(db, listingId, { limit });
+      writeJson(response, 200, { listingId, events: rows.map(listingActivityEvent) });
       return;
     }
 
@@ -6843,6 +6931,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  projectTaskFailure,
   parseArgs,
   normalizeWorkflowArgs,
   argsWithoutManagedWorkerId,

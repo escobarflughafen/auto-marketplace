@@ -17,7 +17,7 @@ function integerValue(value, fallback = 0) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-const EVENT_REGISTRY_SOURCES = ['inventory', 'listing', 'resolve', 'recommendation', 'workflow'];
+const EVENT_REGISTRY_SOURCES = ['inventory', 'listing', 'resolve', 'recommendation', 'workflow', 'server'];
 const EVENT_REGISTRY_DEFAULT_LIMIT = 100;
 const EVENT_REGISTRY_MAX_LIMIT = 500;
 const EVENT_REGISTRY_ALL_SOURCE_WINDOW = 2500;
@@ -197,6 +197,25 @@ function sourceRowsSql(source) {
         FROM workflow_events events
         LEFT JOIN workflow_runs runs
           ON runs.run_id = events.workflow_run_id
+        WHERE events.workflow_run_id <> 'server'
+        ORDER BY events.event_at DESC
+        LIMIT $1
+        OFFSET $2
+      `;
+    case 'server':
+      // the server's own failures (HTTP 5xx), recorded under the run ID 'server'
+      return `
+        SELECT
+          'server' AS source,
+          events.event_id,
+          events.event_type,
+          events.event_at,
+          events.status,
+          COALESCE(events.content_json::jsonb ->> 'path', '') AS subject_id,
+          events.error AS title,
+          events.content_json::text AS data_json
+        FROM workflow_events events
+        WHERE events.workflow_run_id = 'server'
         ORDER BY events.event_at DESC
         LIMIT $1
         OFFSET $2
@@ -217,7 +236,9 @@ function countSourceSql(source) {
     case 'recommendation':
       return 'SELECT COUNT(*)::BIGINT AS total FROM purchase_history_match_events';
     case 'workflow':
-      return 'SELECT COUNT(*)::BIGINT AS total FROM workflow_events';
+      return "SELECT COUNT(*)::BIGINT AS total FROM workflow_events WHERE workflow_run_id <> 'server'";
+    case 'server':
+      return "SELECT COUNT(*)::BIGINT AS total FROM workflow_events WHERE workflow_run_id = 'server'";
     default:
       return '';
   }

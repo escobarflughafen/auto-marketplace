@@ -78,6 +78,18 @@ const EVENT_DEFINITIONS = Object.freeze([
     workerTypes: [WORKER_TYPES.COLLECTOR, WORKER_TYPES.RESOLVER, WORKER_TYPES.BACKLOG_INDEXER, WORKER_TYPES.PROFILE_ONBOARDER],
     optionalPayloadKeys: ['activeListingId', 'activeCommandId', 'reason'],
   }),
+  // the server's own failures (any HTTP 5xx), under the workflow run ID 'server'
+  // (marketplace-server-errors.js); written by the server, not by a worker
+  freezeDefinition({
+    eventType: 'server_error',
+    origin: 'server',
+    scope: EVENT_SCOPES.WORKFLOW,
+    table: 'workflow_events',
+    workerTypes: [],
+    requiredPayloadKeys: ['method', 'path', 'status', 'message'],
+    optionalPayloadKeys: ['route', 'errorCode', 'occurrences'],
+    channels: [EVENT_CHANNELS.DB],
+  }),
   freezeDefinition({
     eventType: 'shutdown_requested',
     scope: EVENT_SCOPES.WORKFLOW,
@@ -375,7 +387,7 @@ const EVENT_DEFINITIONS = Object.freeze([
     workerTypes: [WORKER_TYPES.RESOLVER],
     strategies: WORKER_STRATEGIES.resolver,
     requiredPayloadKeys: ['listingId', 'attempt', 'errorMessage'],
-    optionalPayloadKeys: ['claimId', 'errorCode', 'retryable'],
+    optionalPayloadKeys: ['claimId', 'errorCode', 'retryable', 'willRetry'],
   }),
   freezeDefinition({
     eventType: 'detail_capture_interrupted',

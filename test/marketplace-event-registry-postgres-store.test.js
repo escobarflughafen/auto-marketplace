@@ -80,6 +80,7 @@ test('listEventRegistry reads source-specific listing events with bounded paging
 test('listEventRegistry merges all source windows by newest event', async () => {
   const pool = createFakePool((sql, params) => {
     assert.deepEqual(params, [3, 0]);
+    if (/workflow_run_id = 'server'/.test(sql)) return [];
     if (/FROM workflow_events events/.test(sql)) {
       return [{
         source: 'workflow',
@@ -117,7 +118,7 @@ test('listEventRegistry merges all source windows by newest event', async () => 
     'listing-newer',
     'inventory-older',
   ]);
-  assert.equal(pool.calls.length, 5);
+  assert.equal(pool.calls.length, 6);
 });
 
 test('countEventRegistry sums all PostgreSQL event sources and closes the pool', async () => {
@@ -129,6 +130,7 @@ test('countEventRegistry sums all PostgreSQL event sources and closes the pool',
     ['workflow_events', 11],
   ]);
   const pool = createFakePool((sql) => {
+    if (/workflow_run_id = 'server'/.test(sql)) return [{ total: '13' }];
     for (const [table, count] of counts.entries()) {
       if (sql.includes(table)) return [{ total: String(count) }];
     }
@@ -136,8 +138,9 @@ test('countEventRegistry sums all PostgreSQL event sources and closes the pool',
   });
   const store = createMarketplaceEventRegistryPostgresStore({ pool });
 
-  assert.equal(await store.countEventRegistry({ source: 'all' }), 28);
+  assert.equal(await store.countEventRegistry({ source: 'all' }), 41);
   assert.equal(await store.countEventRegistry({ source: 'workflow' }), 11);
+  assert.equal(await store.countEventRegistry({ source: 'server' }), 13);
   await store.close();
   assert.equal(pool.ended, true);
 });
