@@ -416,7 +416,7 @@ test('Tasks and Workers separate task setup from worker lifecycle controls', asy
     assert.equal(await page.locator('#workerFleet').isVisible(), false);
 
     await page.getByRole('button', { name: 'Workers', exact: true }).click();
-    await page.getByText('Remote Worker Health', { exact: true }).waitFor();
+    await page.locator('#workerFleet').getByRole('row').filter({ hasText: 'healthy-endpoint-1' }).waitFor();
     assert.equal(await page.locator('#workerControl').isVisible(), false);
     assert.match(page.url(), /#\/workers$/);
 
@@ -695,6 +695,7 @@ test('Workers page starts a local worker with chosen profiles and ends it', asyn
       if (parts[4] === 'stop') {
         stops.push(decodeURIComponent(parts[3]));
         workers[0].running = false;
+        workers[0].stoppedAt = new Date().toISOString();
         return route.fulfill({ status: 202, json: { worker: workers[0] } });
       }
       const body = request.postDataJSON();
@@ -704,25 +705,31 @@ test('Workers page starts a local worker with chosen profiles and ends it', asyn
       return route.fulfill({ status: 201, json: { worker: workers.at(-1) } });
     });
     await page.goto(`${baseUrl}/?token=test-token#/workers`);
-    const card = page.locator('#localWorkers');
-    await card.getByText('No local workers yet.').waitFor();
+    // one Workers list: the registered workers and the ones started here, side by side
+    const list = page.locator('#workerFleet');
+    await list.getByRole('row').filter({ hasText: 'healthy-endpoint-1' }).getByText('Remote', { exact: true }).waitFor();
+    const add = page.locator('#localWorkers');
+    await add.getByText('Add a worker on this server').click();
     // defaults to shared dynamic profile pool unless a profile is explicitly pinned
-    assert.equal(await card.getByLabel('Goofish profile').inputValue(), '');
-    assert.equal(await card.getByLabel('Facebook profile').inputValue(), '');
-    await card.getByLabel('Goofish profile').selectOption('goofish-search-explorer');
-    await card.getByRole('button', { name: 'Start worker' }).click();
-    const row = card.getByRole('row').filter({ hasText: 'local-worker-01' });
-    await row.getByText('Running', { exact: true }).waitFor();
+    assert.equal(await add.getByLabel('Goofish profile').inputValue(), '');
+    assert.equal(await add.getByLabel('Facebook profile').inputValue(), '');
+    await add.getByLabel('Goofish profile').selectOption('goofish-search-explorer');
+    await add.getByRole('button', { name: 'Start worker' }).click();
+    const row = list.getByRole('row').filter({ hasText: 'local-worker-01' });
+    await row.getByText('starting', { exact: true }).waitFor();
+    await row.getByText('Local', { exact: true }).waitFor();
     assert.deepEqual(starts, [{ workerId: '', goofishProfile: 'goofish-search-explorer', facebookProfile: '' }]);
 
-    await row.getByRole('button', { name: 'Output' }).click();
-    await card.getByText('registered session s-1').waitFor();
+    await row.getByText('local-worker-01', { exact: true }).click();
+    const actions = page.locator('#workerActions');
+    await actions.getByRole('button', { name: 'Output' }).click();
+    await add.getByText('registered session s-1').waitFor();
 
     page.once('dialog', (dialog) => dialog.accept());
-    await row.getByRole('button', { name: 'End worker' }).click();
-    await row.getByText('Ended', { exact: true }).waitFor();
+    await actions.getByRole('button', { name: 'Stop' }).click();
+    await row.getByText('ended', { exact: true }).waitFor();
     assert.deepEqual(stops, ['local-worker-01']);
-    await row.getByRole('button', { name: 'Start again' }).waitFor();
+    await actions.getByRole('button', { name: 'Start again' }).waitFor();
   } finally {
     await browser.close();
     await mockServer.close();
@@ -907,6 +914,77 @@ test('Task History shows Resolve all for collection tasks in both list and modal
     await resolveRow.getByText('Resolve Pentax 67 body').click();
     await dialog.getByText('GD-RES001 Resolve Pentax 67 body').waitFor();
     assert.equal(await dialog.getByRole('button', { name: 'Resolve all' }).count(), 0);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('opening and closing an item, or a resolve finishing, keeps the listings on the same page', async () => {
+  const mockServer = createMockMarketplaceMonitorServer({ listingCount: 60 });
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5_000);
+  const offsets = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/listings') offsets.push(Number(url.searchParams.get('offset') || 0));
+  });
+  try {
+    await page.goto(`${baseUrl}/?token=test-token#/listings`);
+    await page.locator('#listingsTable .tabulator-row').first().waitFor();
+    await page.locator('#listingsTable .tabulator-page[data-page="2"]').click();
+    await page.locator('#listingsTable .tabulator-row', { hasText: 'listing title 26 ' }).first().waitFor();
+    const currentPage = () => page.locator('#listingsTable .tabulator-page.active').textContent();
+    assert.equal(await currentPage(), '2');
+
+    // the resolve tray's link opens an item by its address; closing it goes back
+    await page.evaluate(() => { window.location.hash = '#/listings/mock-26'; });
+    await page.waitForTimeout(300);
+    await page.evaluate(() => { window.location.hash = '#/listings'; });
+    await page.waitForTimeout(300);
+    assert.equal(await currentPage(), '2', 'still on page 2');
+    assert.equal(offsets.at(-1), 25, 'the reload fetched page 2, not page 1');
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('the Columns panel shows, hides and orders listing columns, and remembers them', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  page.setDefaultTimeout(5_000);
+  const headers = () => page.locator('#listingsTable .tabulator-col:visible .tabulator-col-title').allTextContents();
+  try {
+    await page.goto(`${baseUrl}/?token=test-token#/listings`);
+    await page.locator('#listingsTable .tabulator-row').first().waitFor();
+    assert.ok(!(await headers()).includes('Location'), 'extra columns start hidden');
+
+    await page.locator('#columnsToggleButton').click();
+    const panel = page.locator('#columnsPopover');
+    await panel.getByLabel('Seller', { exact: true }).uncheck();
+    await panel.getByLabel('Location', { exact: true }).check();
+    await panel.getByRole('button', { name: 'Move Status up' }).click();
+    let shown = await headers();
+    assert.ok(!shown.includes('Seller'));
+    assert.ok(shown.includes('Location'));
+    assert.deepEqual(shown.slice(0, 3), ['Title', 'Status', 'Price']);
+
+    await page.reload();
+    await page.locator('#listingsTable .tabulator-row').first().waitFor();
+    shown = await headers();
+    assert.deepEqual(shown.slice(0, 3), ['Title', 'Status', 'Price'], 'the order is remembered');
+    assert.ok(!shown.includes('Seller') && shown.includes('Location'), 'so is what shows');
+
+    await page.locator('#columnsToggleButton').click();
+    await panel.getByRole('button', { name: 'Reset to default' }).click();
+    shown = await headers();
+    assert.deepEqual(shown.slice(0, 3), ['Title', 'Price', 'Status']);
+    assert.ok(shown.includes('Seller') && !shown.includes('Location'));
   } finally {
     await browser.close();
     await mockServer.close();

@@ -1,3 +1,6 @@
+// the same histogram as the page's (an ES module, shared with the browser)
+const { priceHistogram: buildPriceHistogram } = require('../frontend/marketplace-monitor/price-histogram.mjs');
+
 const CURRENCIES = {
   CAD: ['CA$', 'C$', 'CAD'],
   USD: ['US$', 'USD'],
@@ -159,14 +162,8 @@ function summarizeListingPriceCounts(rows) {
     const pricedCount = amounts.reduce((sum, row) => sum + row.count, 0);
     const priceMin = amounts[0].amount;
     const priceMax = amounts.at(-1).amount;
-    const width = (priceMax - priceMin) / 6;
-    const priceHistogram = width > 0
-      ? Array.from({ length: 6 }, (_, i) => ({
-        min: priceMin + width * i,
-        max: i === 5 ? priceMax : priceMin + width * (i + 1),
-        count: 0,
-      }))
-      : [{ min: priceMin, max: priceMax, count: 0 }];
+    // the bulk of the prices sets the bins; outliers get an "under" and an "over" bin
+    const priceHistogram = buildPriceHistogram(amounts);
     let seen = 0;
     let total = 0;
     const lowerMiddle = Math.floor((pricedCount - 1) / 2);
@@ -178,8 +175,6 @@ function summarizeListingPriceCounts(rows) {
       total += amount * count;
       if (seen > lowerMiddle && lower === undefined) lower = amount;
       if (seen > upperMiddle && upper === undefined) upper = amount;
-      const bucket = width > 0 ? Math.min(5, Math.floor((amount - priceMin) / width)) : 0;
-      priceHistogram[bucket].count += count;
     }
     return { currency, pricedCount, priceMin, priceMax, priceAverage: total / pricedCount, priceMedian: (lower + upper) / 2, priceHistogram };
   });

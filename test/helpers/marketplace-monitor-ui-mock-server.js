@@ -146,8 +146,8 @@ function mockWorkflowConfig() {
   };
 }
 
-function mockListings() {
-  return Array.from({ length: 18 }, (_item, index) => {
+function mockListings(count = 18) {
+  return Array.from({ length: count }, (_item, index) => {
     const listingNumber = index + 1;
     return {
       listing_id: `mock-listing-${String(listingNumber).padStart(2, '0')}`,
@@ -169,7 +169,7 @@ function mockListings() {
   });
 }
 
-function createMockMarketplaceMonitorServer() {
+function createMockMarketplaceMonitorServer({ listingCount = 18 } = {}) {
   const state = {
     startRequests: [],
     workflowRequests: 0,
@@ -177,7 +177,7 @@ function createMockMarketplaceMonitorServer() {
     taskStatus: 'queued',
   };
   const workflowConfig = mockWorkflowConfig();
-  const listings = mockListings();
+  const listings = mockListings(listingCount);
   const remoteWorkers = [
     {
       sessionId: 'remote-session-healthy-1',

@@ -554,3 +554,69 @@ test('Phase 1 JIT blueprint claiming materializes most-overdue blueprint on clai
   const olderSched = activeList.schedules.find((s) => s.id === 'sched-older');
   assert.equal(olderSched.nextRunAt, new Date(now + Math.round(3_600_000 * 1.15)).toISOString(), 'nextRunAt includes +15% jitter');
 });
+
+// A worker cut off from the host past its lease hands its result in late; it is kept.
+async function lateFixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marketplace-task-late-'));
+  let now = Date.parse('2026-12-08T12:00:00Z');
+  const projected = [];
+  const store = await openMarketplaceTaskStore({
+    dbPath: path.join(dir, 'tasks.db'), clock: () => now, retryMs: 20,
+    projectTaskResults: async (_client, task, _worker, observations) => {
+      projected.push({ taskId: task.task.taskId, count: observations.length });
+      return { projected: observations.length };
+    },
+  });
+  t.after(async () => { await store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  return { store, projected, advance: (ms) => { now += ms; } };
+}
+
+test('a late result finishes its task when nobody has taken it since the lease ran out', async (t) => {
+  const { store, projected, advance } = await lateFixture(t);
+  await store.submit(envelope('task-late'), { maxAttempts: 1 });
+  const lease = credentials(await store.claim(worker('one')));
+  await store.start(lease);
+  advance(150);
+  assert.equal(await store.claim(worker('two')), null, 'the expiry is reaped; one attempt allowed, so nothing to claim');
+  assert.equal((await store.get('task-late')).status, 'failed');
+  await assert.rejects(store.finish(lease, { observations: [{ id: 'a' }] }), { code: 'stale_task_lease' });
+
+  const late = await store.finishLate(lease, { result: { count: 2 }, observations: [{ id: 'a' }, { id: 'b' }] });
+  assert.equal(late.late, 'finished');
+  assert.equal(late.task.status, 'succeeded');
+  assert.equal(late.task.result.lateResult, true);
+  assert.equal(late.task.result.projected, 2);
+  assert.deepEqual(projected, [{ taskId: 'task-late', count: 2 }]);
+  assert.equal((await store.finishLate(lease, { observations: [{ id: 'a' }] })).late, 'duplicate', 'a resend changes nothing');
+  assert.equal(projected.length, 1);
+});
+
+test('a late result for a task another attempt took records its listings and leaves the task be', async (t) => {
+  const { store, projected, advance } = await lateFixture(t);
+  await store.submit(envelope('task-moved'), { maxAttempts: 3 });
+  const first = credentials(await store.claim(worker('one')));
+  await store.start(first);
+  advance(150);
+  assert.equal(await store.claim(worker('two')), null, 'the expiry is reaped, the retry waits a moment');
+  advance(30);
+  const second = credentials(await store.claim(worker('two')));
+  assert.notEqual(second.leaseId, first.leaseId);
+
+  const late = await store.finishLate(first, { observations: [{ id: 'a' }] });
+  assert.equal(late.late, 'recorded');
+  assert.equal((await store.get('task-moved')).status, 'leased', 'the other attempt still owns it');
+  assert.deepEqual(projected, [{ taskId: 'task-moved', count: 1 }]);
+  assert.equal((await store.finishLate(first, { error: 'boom' })).late, 'duplicate');
+});
+
+test('a late failure changes nothing, and a lease this worker never held is refused', async (t) => {
+  const { store, projected, advance } = await lateFixture(t);
+  await store.submit(envelope('task-fail'), { maxAttempts: 3 });
+  const lease = credentials(await store.claim(worker('one')));
+  advance(150);
+  await store.claim(worker('nobody-eligible')).catch(() => null);
+  const late = await store.finishLate(lease, { error: 'browser crashed' });
+  assert.equal(late.late, 'ignored');
+  assert.deepEqual(projected, []);
+  await assert.rejects(store.finishLate({ ...lease, sessionId: 'stranger' }, { observations: [{ id: 'x' }] }), { code: 'unknown_task_lease' });
+});

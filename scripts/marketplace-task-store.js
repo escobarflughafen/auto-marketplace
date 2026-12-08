@@ -6,12 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { normalizeTaskEnvelope } = require('./remote-worker-contracts');
 const { runPostgresTransaction } = require('./marketplace-postgres-runtime');
 const { classifyErrorCode } = require('./marketplace-error-codes');
-const {
-  buildFacebookExploreAdapterArgs,
-  chooseNextExploreRound,
-  extractRandomWalkCandidates,
-  parseExplorerState,
-} = require('./marketplace-facebook-explorer');
+const { parseExplorerState } = require('./marketplace-facebook-explorer');
 
 const ACTIVE = "'queued', 'leased', 'running', 'syncing'";
 const LEASED = "'leased', 'running', 'syncing'";
@@ -501,18 +496,6 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     }
   }
 
-  async function pickRandomBagKeyword(query, excludeKeyword = '') {
-    const hasTable = postgres
-      ? Boolean((await query("SELECT to_regclass('search_title_bag') AS tbl"))[0]?.tbl)
-      : Boolean((await query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'search_title_bag'"))[0]?.name);
-    if (!hasTable) return '';
-    const exclude = String(excludeKeyword || '').trim().toLowerCase();
-    const rows = exclude
-      ? await query('SELECT keyword FROM search_title_bag WHERE times_seen >= 1 AND normalized_keyword != ? ORDER BY RANDOM() LIMIT 1', exclude)
-      : await query('SELECT keyword FROM search_title_bag WHERE times_seen >= 1 ORDER BY RANDOM() LIMIT 1');
-    return rows[0]?.keyword ? String(rows[0].keyword) : '';
-  }
-
   async function materializeScheduleTask(query, sched, now, extraPayload = {}) {
     const parsed = JSON.parse(sched.envelope_json);
     if (parsed.strategy !== 'facebook_explore') {
@@ -523,41 +506,16 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         payload: { ...(parsed.payload || {}), ...extraPayload },
       };
     }
-    const payload = parsed.payload || {};
-    const seedQueries = Array.isArray(payload.seedQueries) && payload.seedQueries.length
-      ? payload.seedQueries
-      : (payload.query ? [payload.query] : []);
-    const randomWalksBetweenSeeds = Number.isInteger(payload.randomWalksBetweenSeeds)
-      ? payload.randomWalksBetweenSeeds
-      : 1;
-    const area = String(payload.area || '').trim();
-    const radiusKm = Number.isInteger(payload.radiusKm) ? payload.radiusKm : null;
-    const maxItems = Number.isInteger(payload.maxItems) ? payload.maxItems : 60;
+    // a Facebook explore run is a whole cycle (every seed and its random walks, run by
+    // the worker in one browser session); the schedule only counts the cycles
     const state = parseExplorerState(sched.state_json);
-    const needsBagFallback = (state.randomWalksRemaining || 0) > 0
-      && (!Array.isArray(state.randomWalkCandidates) || state.randomWalkCandidates.length === 0);
-    const bagKeyword = needsBagFallback ? await pickRandomBagKeyword(query, state.lastQuery || '') : '';
-    const plan = chooseNextExploreRound({
-      seedQueries,
-      randomWalksBetweenSeeds,
-      state,
-      bagKeyword,
-      rng,
-    });
-    await query('UPDATE marketplace_task_schedules SET state_json = ? WHERE id = ?', JSON.stringify(plan.nextState), sched.id);
+    const cycleNumber = (Number.isInteger(state.cycleNumber) ? state.cycleNumber : 0) + 1;
+    await query('UPDATE marketplace_task_schedules SET state_json = ? WHERE id = ?', JSON.stringify({ cycleNumber }), sched.id);
     return {
       ...parsed,
       taskId: randomUUID(),
       createdAt: now,
-      payload: {
-        ...payload,
-        ...extraPayload,
-        query: plan.query,
-        querySource: plan.querySource,
-        roundNumber: plan.roundNumber,
-        area,
-        adapterArgs: buildFacebookExploreAdapterArgs({ query: plan.query, area, radiusKm, maxItems }),
-      },
+      payload: { ...(parsed.payload || {}), ...extraPayload, cycleNumber },
     };
   }
 
@@ -1008,6 +966,21 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     });
   }
 
+  // Writes a successful attempt's listings and detail where they belong. With keepResult the
+  // projection's summary is folded into the task's result; a late result whose task has
+  // moved on (taken by another attempt, or cancelled) adds its listings and leaves the task be.
+  async function projectSuccess(query, client, row, { worker, result, observations = [], detail = null, keepResult = true }) {
+    if (!(observations.length || detail || JSON.parse(row.envelope_json).taskType === 'resolve_backlog_listing')) return null;
+    if (!projectTaskResults) throw new Error('Task result projection is not configured.');
+    const projected = await projectTaskResults(client, taskFromRow(row), worker, observations, detail);
+    if (keepResult && projected && typeof projected === 'object' && !Array.isArray(projected)) {
+      const mergedJson = JSON.stringify({ ...(result && typeof result === 'object' ? result : {}), ...projected });
+      await query('UPDATE marketplace_tasks SET result_json = ? WHERE id = ?', mergedJson, row.id);
+      row.result_json = mergedJson;
+    }
+    return projected;
+  }
+
   function withLease({ taskId, sessionId, leaseId }, update) {
     return transaction(async (query, client) => {
       const nowMs = clock();
@@ -1146,6 +1119,34 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           LEFT JOIN marketplace_task_attempts AS latest_attempt ON latest_attempt.task_id = task.id AND latest_attempt.attempt = task.attempt
         WHERE task.id = ?
       `, taskId))[0]));
+    },
+    // What a listing's timeline says about the tasks that touched it: the kind, the
+    // query and, for an explore round, whether it was a seed or a random walk.
+    // -> Map(taskId -> summary); unknown IDs are left out.
+    summaries(taskIds = []) {
+      const ids = [...new Set(taskIds.map((id) => String(id || '').trim()).filter(Boolean))].slice(0, 200);
+      if (!ids.length) return Promise.resolve(new Map());
+      return transaction(async (query) => {
+        const rows = await query(`
+          SELECT id, envelope_json, schedule_id, status FROM marketplace_tasks
+          WHERE id IN (${ids.map(() => '?').join(', ')})
+        `, ...ids);
+        return new Map(rows.map((row) => {
+          const task = JSON.parse(row.envelope_json);
+          const payload = task.payload || {};
+          return [row.id, {
+            taskId: row.id,
+            ref: taskRef(task.strategy, row.id),
+            strategy: task.strategy || '',
+            label: taskLabel(task),
+            query: String(payload.query || ''),
+            querySource: String(payload.querySource || ''),
+            roundNumber: Number.isInteger(payload.roundNumber) ? payload.roundNumber : null,
+            scheduleRef: row.schedule_id == null ? '' : scheduleRef(row.schedule_id),
+            status: row.status,
+          }];
+        }));
+      });
     },
     list(options = {}) {
       return transaction(async (query) => {
@@ -1425,16 +1426,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           RETURNING *
         `, success ? 1 : 0, retryable ? 1 : 0, iso(now + retryMs), JSON.stringify(result), error, ...key);
         if (rows[0]) {
-          if (success && (observations.length || detail || JSON.parse(rows[0].envelope_json).taskType === 'resolve_backlog_listing')) {
-            if (!projectTaskResults) throw new Error('Task result projection is not configured.');
-            const projected = await projectTaskResults(client, taskFromRow(rows[0]), worker, observations, detail);
-            if (projected && typeof projected === 'object' && !Array.isArray(projected)) {
-              const merged = { ...(result && typeof result === 'object' ? result : {}), ...projected };
-              const mergedJson = JSON.stringify(merged);
-              await query('UPDATE marketplace_tasks SET result_json = ? WHERE id = ?', mergedJson, lease.taskId);
-              rows[0].result_json = mergedJson;
-            }
-          }
+          if (success) await projectSuccess(query, client, rows[0], { worker, result, observations, detail });
           const failureCode = success ? null : (errorCode || classifyErrorCode(error));
           await query('UPDATE marketplace_task_attempts SET ended_at = ?, outcome = ?, error = ?, error_code = ? WHERE lease_id = ?',
             iso(now), success ? 'succeeded' : 'failed', error, failureCode, lease.leaseId);
@@ -1445,16 +1437,6 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
             });
           }
           const finishedEnvelope = JSON.parse(rows[0].envelope_json);
-          if (success && rows[0].schedule_id != null && rows[0].strategy === 'facebook_explore' && observations.length) {
-            const candidates = extractRandomWalkCandidates(observations);
-            if (candidates.length) {
-              const [schedRow] = await query('SELECT state_json FROM marketplace_task_schedules WHERE id = ?', rows[0].schedule_id);
-              if (schedRow) {
-                const nextState = { ...parseExplorerState(schedRow.state_json), randomWalkCandidates: candidates };
-                await query('UPDATE marketplace_task_schedules SET state_json = ? WHERE id = ?', JSON.stringify(nextState), rows[0].schedule_id);
-              }
-            }
-          }
           if (rows[0].schedule_id != null && rows[0].worker_type === 'collector' && !finishedEnvelope?.payload?.manualTrigger) {
             const finishedWorkerId = worker?.worker_id
               || (await query('SELECT worker_id FROM marketplace_task_workers WHERE session_id = ? LIMIT 1', lease.sessionId))[0]?.worker_id
@@ -1491,6 +1473,54 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           `, lease.taskId, lease.sessionId, lease.leaseId);
         }
         return rows;
+      });
+    },
+    // A result handed in after its lease ran out: the worker could not reach the host in time
+    // (the dashboard was down or restarting), so the lease expired and the task went back to
+    // the queue. The work was done, so it is not thrown away. If nobody has taken the task
+    // since, it finishes the task as usual; if another attempt has (or it was cancelled or has
+    // finished), its listings are still recorded and the task is left as it is. Recording a
+    // sighting twice is harmless. A failure that arrives late changes nothing: the expiry has
+    // already sent the task back for another try.
+    // -> { task, late: 'finished' | 'recorded' | 'ignored' | 'duplicate' }
+    finishLate(lease, { result = null, error = null, observations = [], detail = null, worker } = {}) {
+      return transaction(async (query, client) => {
+        const now = iso(clock());
+        const [attempt] = await query(
+          'SELECT * FROM marketplace_task_attempts WHERE lease_id = ? AND task_id = ?', lease.leaseId, lease.taskId,
+        );
+        // the session that held the lease, or a later session of the same worker (it restarted
+        // while the host was down, and hands in what the previous run finished)
+        const sameWorker = attempt && (attempt.session_id === lease.sessionId || (await query(`
+          SELECT 1 FROM (SELECT session_id, worker_id FROM marketplace_task_workers
+                         UNION SELECT session_id, worker_id FROM marketplace_task_hosts) AS held
+            JOIN (SELECT session_id, worker_id FROM marketplace_task_workers
+                  UNION SELECT session_id, worker_id FROM marketplace_task_hosts) AS asking
+              ON held.worker_id = asking.worker_id
+          WHERE held.session_id = ? AND asking.session_id = ? LIMIT 1
+        `, attempt.session_id, lease.sessionId)).length > 0);
+        if (!sameWorker) throw conflict('This worker never held that lease.', 'unknown_task_lease');
+        const [current] = await query('SELECT * FROM marketplace_tasks WHERE id = ?', lease.taskId);
+        if (['succeeded', 'late_recorded'].includes(attempt.outcome)) return { task: taskFromRow(current), late: 'duplicate' };
+        if (error != null) return { task: taskFromRow(current), late: 'ignored' };
+        const untaken = current.lease_id === lease.leaseId
+          && (['queued', 'leased', 'running', 'syncing'].includes(current.status)
+            || (current.status === 'failed' && current.last_error === 'Lease expired'));
+        if (untaken) {
+          const [row] = await query(`
+            UPDATE marketplace_tasks SET status = 'succeeded', result_json = ?, last_error = NULL,
+              lease_owner = NULL, lease_profile = NULL, lease_expires_at = NULL
+            WHERE id = ? AND lease_id = ? RETURNING *
+          `, JSON.stringify({ ...(result && typeof result === 'object' ? result : {}), lateResult: true }), lease.taskId, lease.leaseId);
+          await projectSuccess(query, client, row, { worker, result: JSON.parse(row.result_json), observations, detail });
+          await query("UPDATE marketplace_task_attempts SET ended_at = COALESCE(ended_at, ?), outcome = 'succeeded', error = NULL, error_code = NULL WHERE lease_id = ?",
+            now, lease.leaseId);
+          return { task: taskFromRow(row), late: 'finished' };
+        }
+        await projectSuccess(query, client, current, { worker, result, observations, detail, keepResult: false });
+        await query("UPDATE marketplace_task_attempts SET ended_at = COALESCE(ended_at, ?), outcome = 'late_recorded' WHERE lease_id = ?",
+          now, lease.leaseId);
+        return { task: taskFromRow(current), late: 'recorded' };
       });
     },
     cancel(taskId) {

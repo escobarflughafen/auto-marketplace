@@ -91,7 +91,7 @@ async function queryOne(pool, sql, params = []) {
   return rows[0] || null;
 }
 
-function sourceRowsSql(source) {
+function sourceSelectSql(source) {
   switch (source) {
     case 'inventory':
       return `
@@ -108,9 +108,6 @@ function sourceRowsSql(source) {
         LEFT JOIN purchase_history_rows rows
           ON rows.document_id = events.document_id
           AND rows.record_id = events.record_id
-        ORDER BY events.event_at DESC, events.created_at DESC
-        LIMIT $1
-        OFFSET $2
       `;
     case 'listing':
       return `
@@ -122,13 +119,15 @@ function sourceRowsSql(source) {
           events.status,
           events.listing_id AS subject_id,
           COALESCE(NULLIF(listings.detail_title, ''), NULLIF(listings.card_title, ''), events.listing_id) AS title,
-          events.content_json::text AS data_json
+          (COALESCE(NULLIF(events.content_json::text, ''), '{}')::jsonb || jsonb_build_object(
+            'workflow_run_id', events.workflow_run_id,
+            'worker_id', events.worker_id,
+            'attempt', events.attempt,
+            'error', events.error
+          ))::text AS data_json
         FROM listing_events events
         LEFT JOIN homepage_listings listings
           ON listings.listing_id = events.listing_id
-        ORDER BY events.event_at DESC
-        LIMIT $1
-        OFFSET $2
       `;
     case 'resolve':
       return `
@@ -148,9 +147,6 @@ function sourceRowsSql(source) {
         FROM resolve_queue_events events
         LEFT JOIN homepage_listings listings
           ON listings.listing_id = events.listing_id
-        ORDER BY events.event_at DESC
-        LIMIT $1
-        OFFSET $2
       `;
     case 'recommendation':
       return `
@@ -179,9 +175,6 @@ function sourceRowsSql(source) {
           AND rows.record_id = events.record_id
         LEFT JOIN homepage_listings listings
           ON listings.listing_id = events.listing_id
-        ORDER BY events.event_at DESC
-        LIMIT $1
-        OFFSET $2
       `;
     case 'workflow':
       return `
@@ -197,10 +190,6 @@ function sourceRowsSql(source) {
         FROM workflow_events events
         LEFT JOIN workflow_runs runs
           ON runs.run_id = events.workflow_run_id
-        WHERE events.workflow_run_id <> 'server'
-        ORDER BY events.event_at DESC
-        LIMIT $1
-        OFFSET $2
       `;
     case 'server':
       // the server's own failures (HTTP 5xx), recorded under the run ID 'server'
@@ -215,33 +204,49 @@ function sourceRowsSql(source) {
           events.error AS title,
           events.content_json::text AS data_json
         FROM workflow_events events
-        WHERE events.workflow_run_id = 'server'
-        ORDER BY events.event_at DESC
-        LIMIT $1
-        OFFSET $2
       `;
     default:
       return '';
   }
 }
 
-function countSourceSql(source) {
-  switch (source) {
-    case 'inventory':
-      return 'SELECT COUNT(*)::BIGINT AS total FROM purchase_history_events';
-    case 'listing':
-      return 'SELECT COUNT(*)::BIGINT AS total FROM listing_events';
-    case 'resolve':
-      return 'SELECT COUNT(*)::BIGINT AS total FROM resolve_queue_events';
-    case 'recommendation':
-      return 'SELECT COUNT(*)::BIGINT AS total FROM purchase_history_match_events';
-    case 'workflow':
-      return "SELECT COUNT(*)::BIGINT AS total FROM workflow_events WHERE workflow_run_id <> 'server'";
-    case 'server':
-      return "SELECT COUNT(*)::BIGINT AS total FROM workflow_events WHERE workflow_run_id = 'server'";
-    default:
-      return '';
+// What each source can be filtered on. subject is what the audit log shows as the
+// subject (a listing, an inventory record, a run); run is the task or workflow run.
+const SOURCE_FILTERS = {
+  inventory: { table: 'purchase_history_events', subject: 'events.record_id', run: null, order: 'events.event_at DESC, events.created_at DESC' },
+  listing: { table: 'listing_events', subject: 'events.listing_id', run: 'events.workflow_run_id' },
+  resolve: { table: 'resolve_queue_events', subject: 'events.listing_id', run: 'events.workflow_run_id' },
+  recommendation: { table: 'purchase_history_match_events', subject: 'events.listing_id', run: null },
+  workflow: { table: 'workflow_events', subject: 'events.workflow_run_id', run: 'events.workflow_run_id', base: "events.workflow_run_id <> 'server'" },
+  server: { table: 'workflow_events', subject: "COALESCE(events.content_json::jsonb ->> 'path', '')", run: null, base: "events.workflow_run_id = 'server'" },
+};
+
+function normalizeEventRegistryFilters(options = {}) {
+  const text = (value) => normalizeKeyword(value).slice(0, 300);
+  return {
+    eventId: text(options.eventId),
+    subject: text(options.subject),
+    eventType: text(options.eventType),
+    taskId: text(options.taskId),
+  };
+}
+
+// -> { where, params } for a source, or null when the source cannot match the filters
+// (a task filter on a source without runs); placeholders start after `offset` params
+function sourceWhere(source, filters, offset = 0) {
+  const spec = SOURCE_FILTERS[source];
+  if (!spec) return null;
+  const clauses = spec.base ? [spec.base] : [];
+  const params = [];
+  const add = (sql, value) => { params.push(value); clauses.push(`${sql} = $${offset + params.length}`); };
+  if (filters.eventId) add('events.event_id', filters.eventId);
+  if (filters.subject) add(spec.subject, filters.subject);
+  if (filters.eventType) add('events.event_type', filters.eventType);
+  if (filters.taskId) {
+    if (!spec.run) return null;
+    add(spec.run, filters.taskId);
   }
+  return { where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
 }
 
 function sortRegistryRowsDesc(rows = []) {
@@ -263,31 +268,51 @@ function createMarketplaceEventRegistryPostgresStore(options = {}) {
       if (normalizedSource === 'all') return [];
       const limit = normalizeEventRegistryLimit(options.limit);
       const offset = normalizeEventRegistryOffset(options.offset);
-      return queryRows(pool, sourceRowsSql(normalizedSource), [limit, offset]);
+      const filter = sourceWhere(normalizedSource, normalizeEventRegistryFilters(options), 2);
+      if (!filter) return [];
+      const order = SOURCE_FILTERS[normalizedSource].order || 'events.event_at DESC';
+      return queryRows(pool, `${sourceSelectSql(normalizedSource)}
+        ${filter.where}
+        ORDER BY ${order}
+        LIMIT $1
+        OFFSET $2`, [limit, offset, ...filter.params]);
     },
 
+    // filters: eventId, subject (a listing ID, record ID or run ID), eventType, taskId
     async listEventRegistry(options = {}) {
       const source = normalizeEventRegistrySource(options.source);
       const limit = normalizeEventRegistryLimit(options.limit);
       const offset = normalizeEventRegistryOffset(options.offset);
+      const filters = normalizeEventRegistryFilters(options);
       if (source !== 'all') {
-        const rows = await this.listEventRegistrySourceRows(source, { limit, offset });
+        const rows = await this.listEventRegistrySourceRows(source, { limit, offset, ...filters });
         return rows.map(normalizeEventRegistryRow);
       }
 
       const perSourceLimit = Math.min(EVENT_REGISTRY_ALL_SOURCE_WINDOW, offset + limit);
       const rowGroups = await Promise.all(EVENT_REGISTRY_SOURCES.map((eventSource) => (
-        this.listEventRegistrySourceRows(eventSource, { limit: perSourceLimit, offset: 0 })
+        this.listEventRegistrySourceRows(eventSource, { limit: perSourceLimit, offset: 0, ...filters })
       )));
       return sortRegistryRowsDesc(rowGroups.flat())
         .slice(offset, offset + limit)
         .map(normalizeEventRegistryRow);
     },
 
+    // one event, in full, for its own page -> the event or null
+    async getEventRegistryEvent(source, eventId) {
+      const normalizedSource = normalizeEventRegistrySource(source);
+      if (normalizedSource === 'all' || !normalizeKeyword(eventId)) return null;
+      const [row] = await this.listEventRegistrySourceRows(normalizedSource, { limit: 1, eventId });
+      return normalizeEventRegistryRow(row);
+    },
+
     async countEventRegistry(options = {}) {
       const source = normalizeEventRegistrySource(options.source);
+      const filters = normalizeEventRegistryFilters(options);
       const countSource = async (eventSource) => {
-        const row = await queryOne(pool, countSourceSql(eventSource));
+        const filter = sourceWhere(eventSource, filters);
+        if (!filter) return 0;
+        const row = await queryOne(pool, `SELECT COUNT(*)::BIGINT AS total FROM ${SOURCE_FILTERS[eventSource].table} events ${filter.where}`, filter.params);
         return integerValue(row?.total, 0);
       };
       if (source !== 'all') return countSource(source);
@@ -307,5 +332,6 @@ module.exports = {
   normalizeEventRegistrySource,
   normalizeEventRegistryLimit,
   normalizeEventRegistryOffset,
+  normalizeEventRegistryFilters,
   EVENT_REGISTRY_SOURCES,
 };

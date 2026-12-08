@@ -31,7 +31,7 @@ const FREQUENCIES = [
   ['3600', 'Hourly'], ['21600', 'Every 6 hours'], ['86400', 'Daily'], ['604800', 'Weekly'],
   ['custom', 'Custom interval…'],
 ];
-const OUTCOME_COLORS = { succeeded: 'var(--good)', failed: 'var(--bad)', expired: 'var(--warm)', deferred: 'var(--muted)', cancelled: 'var(--muted)' };
+const OUTCOME_COLORS = { succeeded: 'var(--good)', late_recorded: 'var(--good)', failed: 'var(--bad)', expired: 'var(--warm)', deferred: 'var(--muted)', cancelled: 'var(--muted)' };
 const HOUR = 3_600_000;
 const SVG = 'http://www.w3.org/2000/svg';
 
@@ -587,8 +587,11 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const payload = run.task?.payload || {};
     let label = run.label || queryLabel(run.task);
     if (strategyOf(run.task) === 'facebook_explore') {
-      const sourceTag = String(payload.querySource || '').startsWith('round_random_walk') ? 'walk' : (payload.querySource ? 'seed' : '');
-      label = `${label}${sourceTag ? ` (${sourceTag})` : ''}`;
+      // one run is a whole cycle: every seed, each followed by its random walks
+      const walks = Number.isInteger(payload.randomWalksBetweenSeeds) ? payload.randomWalksBetweenSeeds : 1;
+      const searches = Array.isArray(run.result?.rounds) ? run.result.rounds.length : 0;
+      const parts = [walks ? `+${walks} ${walks === 1 ? 'walk' : 'walks'} per seed` : '', searches ? `${searches} searches` : ''].filter(Boolean);
+      label = `${label}${parts.length ? ` (${parts.join(', ')})` : ''}`;
     }
     if (taskSite(run.task) === 'facebook' && payload.area) label = `${areaTag(payload)} · ${label}`;
     return {
@@ -1296,6 +1299,65 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   });
   root.append(dialog);
 
+  const QUERY_SOURCE_WORDS = { seed: 'seed', seed_round_robin: 'seed', round_random_walk: 'random walk', round_random_walk_bag_fallback: 'random walk' };
+
+  // What the task does, in a sentence: what it searches or resolves, where, how much,
+  // and when it runs. -> [text parts]
+  function taskDescriptionParts(run) {
+    const task = run.task || {};
+    const payload = task.payload || {};
+    const site = marketplaceOf(task);
+    const area = areaTag(payload);
+    const max = maxItemsOf(task);
+    const parts = [];
+    const quoted = (text) => `“${shorten(text, 80)}”`;
+    if (task.taskType === 'resolve_backlog_listing') {
+      parts.push(`Resolve the ${site} listing ${payload.listingTitle ? quoted(payload.listingTitle) : ''} (${task.entityId})`.replace('  ', ' '));
+    } else if (strategyOf(task) === 'resolve_query') {
+      parts.push(`Resolve listings matching ${quoted(payload.query || '')}`);
+      if (payload.scope) parts.push(`${payload.scope} only`);
+      if (Number.isInteger(payload.maxItems)) parts.push(`up to ${payload.maxItems}`);
+    } else if (strategyOf(task) === 'facebook_explore') {
+      const seeds = Array.isArray(payload.seedQueries) && payload.seedQueries.length ? payload.seedQueries : [payload.query].filter(Boolean);
+      const walks = Number.isInteger(payload.randomWalksBetweenSeeds) ? payload.randomWalksBetweenSeeds : 1;
+      parts.push(`${site} explore from ${seeds.length === 1 ? 'the seed' : `${seeds.length} seeds`} ${seeds.slice(0, 5).map(quoted).join(', ')}${seeds.length > 5 ? ` +${seeds.length - 5} more` : ''}`);
+      parts.push(walks ? `${walks} random ${walks === 1 ? 'walk' : 'walks'} after each seed` : 'no random walks');
+      if (area) parts.push(area);
+      if (max) parts.push(`up to ${max} cards per search`);
+      if (Number.isInteger(payload.cycleNumber)) parts.push(`cycle ${payload.cycleNumber}`);
+    } else if (taskKind(task) === 'homepage') {
+      parts.push(`${site} homepage feed`);
+      if (area) parts.push(area);
+      if (max) parts.push(`up to ${max} listings`);
+    } else {
+      parts.push(`${site} search for ${quoted(queryLabel(task))}`);
+      if (area) parts.push(area);
+      if (max) parts.push(`up to ${max} listings`);
+    }
+    const schedule = run.scheduleId ? (lastPayload?.schedules || []).find((entry) => entry.id === run.scheduleId) : null;
+    if (schedule) parts.push(`${intervalLabel(schedule.intervalMs).toLowerCase()} (${schedule.ref})`);
+    else if (!run.scheduleId) parts.push('queued once');
+    if (payload.manualTrigger) parts.push('started by hand');
+    return parts;
+  }
+
+  // an explore cycle's searches, in order: seed or walk, the query, cards seen, new to the run
+  function exploreSearchesTable(rounds = []) {
+    const table = el('table', 'task-details-table');
+    table.setAttribute('aria-label', 'Searches');
+    table.append(Object.assign(el('thead'), { innerHTML: '<tr><th>#</th><th>Type</th><th>Query</th><th>Cards</th><th>New in this run</th></tr>' }));
+    const body = el('tbody');
+    for (const round of rounds) {
+      const row = el('tr');
+      row.append(el('td', '', String(round.round)), el('td', '', QUERY_SOURCE_WORDS[round.querySource] || round.querySource || ''),
+        el('td', '', round.query || ''), el('td', '', String(round.count ?? '')),
+        el('td', '', round.error ? `failed: ${round.error}` : String(round.added ?? '')));
+      body.append(row);
+    }
+    table.append(body);
+    return table;
+  }
+
   async function openDetails(taskId) {
     dialog.replaceChildren(el('p', 'process-meta', 'Loading task…'));
     if (!dialog.open) dialog.showModal();
@@ -1350,7 +1412,15 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       headActions.append(resolveAllBtn);
     }
     headActions.append(closeButton());
-    head.append(el('h3', '', `${run.ref || ''} ${shorten(run.label || queryLabel(run.task), 100)}`.trim()), headActions);
+    const titleBlock = el('div', 'task-details-title');
+    titleBlock.append(el('h3', '', `${run.ref || ''} ${shorten(run.label || queryLabel(run.task), 100)}`.trim()));
+    const description = el('p', 'task-details-description', taskDescriptionParts(run).join(' · '));
+    if (run.task?.taskType === 'resolve_backlog_listing' && run.task.entityId) {
+      const itemLink = Object.assign(el('a', '', 'Open item'), { href: `#/listings/${encodeURIComponent(run.task.entityId)}` });
+      description.append(' · ', itemLink);
+    }
+    titleBlock.append(description);
+    head.append(titleBlock, headActions);
     const meta = el('dl', 'task-details-meta');
     const facts = [
       ['Kind', kindLabel(run.task)],
@@ -1387,7 +1457,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
 
     const stickyHead = el('div', 'modal-sticky-head');
     stickyHead.append(head, statusBanner);
-    dialog.replaceChildren(stickyHead, meta, el('h4', '', `Attempts (${attempts.length})`), attemptList,
+    const rounds = Array.isArray(run.result?.rounds) ? run.result.rounds : [];
+    const searches = rounds.length ? [el('h4', '', `Searches (${rounds.length})`), exploreSearchesTable(rounds)] : [];
+    dialog.replaceChildren(stickyHead, meta, ...searches, el('h4', '', `Attempts (${attempts.length})`), attemptList,
       el('h4', '', `Events (${events.length}${events.length >= 1000 ? ', the latest 1000' : ''})`), ...pagedEvents(events));
   }
 

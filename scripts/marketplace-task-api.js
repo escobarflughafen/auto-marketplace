@@ -5,6 +5,7 @@ const GOOFISH_RESOLVE = { workerType: 'resolver', strategy: 'goofish_detail' };
 const FACEBOOK_RESOLVE = { workerType: 'resolver', strategy: 'facebook_detail' };
 const FACEBOOK_HOMEPAGE = { workerType: 'collector', strategy: 'facebook_homepage' };
 const FACEBOOK_SEARCH = { workerType: 'collector', strategy: 'facebook_search' };
+const { MAX_CYCLE_OBSERVATIONS } = require('./marketplace-facebook-explorer');
 const FACEBOOK_EXPLORE = { workerType: 'collector', strategy: 'facebook_explore' };
 // The kinds of work people can queue or schedule from the Tasks page.
 const TASK_KINDS = new Set(['goofish_search', 'facebook_homepage', 'facebook_search', 'facebook_explore', 'resolve_query']);
@@ -218,7 +219,7 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
   const handler = async (request, response, url, access) => {
     const pathname = url.pathname;
     const workerHealthRoute = pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/task-queue\/health$/);
-    const workerRoute = workerHealthRoute ? null : pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/task-queue(?:\/([^/]+)\/(start|renew|sync|finish|defer))?$/);
+    const workerRoute = workerHealthRoute ? null : pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/task-queue(?:\/([^/]+)\/(start|renew|sync|finish|late|defer))?$/);
     const scheduleToggle = pathname.match(/^\/api\/task-schedules\/([^/]+)$/);
     const scheduleRun = pathname.match(/^\/api\/task-schedules\/([^/]+)\/run$/);
     const taskCancel = pathname.match(/^\/api\/tasks\/([^/]+)\/cancel$/);
@@ -304,8 +305,21 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
           const lease = { sessionId, taskId: decodeURIComponent(workerRoute[2]), leaseId: body.leaseId };
           if (typeof lease.leaseId !== 'string' || !lease.leaseId) throw badRequest('A lease ID is required.');
           const observations = body.observations ?? [];
-          if (action === 'finish' && (!Array.isArray(observations) || observations.length > 500)) {
-            throw badRequest('Expected at most 500 listing observations.');
+          // an explore cycle hands in every distinct listing of all its searches at once
+          if (['finish', 'late'].includes(action) && (!Array.isArray(observations) || observations.length > MAX_CYCLE_OBSERVATIONS)) {
+            throw badRequest(`Expected at most ${MAX_CYCLE_OBSERVATIONS} listing observations.`);
+          }
+          // a result handed in after its lease ran out (the host was unreachable): kept, see finishLate
+          if (action === 'late') {
+            const late = await store.finishLate(lease, {
+              result: body.result ?? null,
+              error: body.error == null ? null : String(body.error).slice(0, 2048),
+              observations,
+              detail: body.detail ?? null,
+              worker,
+            });
+            writeJson(response, 200, { attempt: late.task, late: late.late });
+            return true;
           }
           const result = action === 'finish'
             ? await store.finish(lease, {

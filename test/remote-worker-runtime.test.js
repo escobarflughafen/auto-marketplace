@@ -855,6 +855,52 @@ test('Facebook feed and search tasks run in the Facebook browser, and idle claim
   assert.deepEqual(timeouts, [[20_000, 30_000], [0, 10_000]]);
 });
 
+test('a Facebook explore task runs every seed and its random walks in the same browser', async (t) => {
+  const root = createTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = new RemoteWorkerRuntime({
+    localDbPath: path.join(root, 'worker.db'), workerId: 'worker', workerToken: 'test-token', hostUrl: 'http://127.0.0.1',
+  });
+  t.after(() => runtime.close());
+  const results = {
+    'Pentax 67': [{ listingId: '1001', cardTitle: 'Mamiya RB67 Pro S Kit' }],
+    'Mamiya RB67 Pro S Kit': [{ listingId: '1002', cardTitle: 'Hasselblad 500C/M' }, { listingId: '1001', cardTitle: 'Mamiya RB67 Pro S Kit' }],
+    'Nikon FM2': [{ listingId: '2001', cardTitle: 'Nikon FM2 Black Body' }],
+    'Nikon FM2 Black Body': [],
+  };
+  const searches = [];
+  const runIds = [];
+  runtime.addBrowserHost({
+    profileId: 'facebook-profile',
+    site: 'facebook',
+    host: {
+      profileBusy: () => false,
+      run: async ({ args }) => {
+        const [target] = JSON.parse(args[args.indexOf('--keyword-targets') + 1]);
+        searches.push([target.keyword, target.area]);
+        runIds.push(args[args.indexOf('--worker-id') + 1]);
+        const items = results[target.keyword] || [];
+        return { cycleSummary: { items, totalCollected: items.length, collectionStats: { stopReason: 'stable_results' } } };
+      },
+    },
+  });
+  const task = {
+    taskType: 'collect_search_results', strategy: 'facebook_explore',
+    payload: { seedQueries: ['Pentax 67', 'Nikon FM2'], randomWalksBetweenSeeds: 1, area: 'vancouver', maxItems: 20, adapterArgs: [] },
+  };
+  const output = await runtime.executeLeasedBrowserTask(task, 'lease-1');
+  assert.deepEqual(searches, [
+    ['Pentax 67', 'vancouver'], ['Mamiya RB67 Pro S Kit', 'vancouver'], ['Nikon FM2', 'vancouver'], ['Nikon FM2 Black Body', 'vancouver'],
+  ]);
+  assert.deepEqual(runIds, ['leased-facebook:lease-1:1', 'leased-facebook:lease-1:2', 'leased-facebook:lease-1:3', 'leased-facebook:lease-1:4']);
+  assert.deepEqual(output.observations.map((o) => [o.listingId, o.querySource, o.round]), [
+    ['1001', 'seed_round_robin', 1], ['1002', 'round_random_walk', 2], ['2001', 'seed_round_robin', 3],
+  ]);
+  assert.equal(output.result.count, 3);
+  assert.equal(output.result.stopReason, 'completed');
+  assert.deepEqual(output.result.rounds.map((r) => r.query), ['Pentax 67', 'Mamiya RB67 Pro S Kit', 'Nikon FM2', 'Nikon FM2 Black Body']);
+});
+
 test('a Goofish host takes public Facebook searches, but not the Facebook feed', async (t) => {
   const root = createTempDir();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

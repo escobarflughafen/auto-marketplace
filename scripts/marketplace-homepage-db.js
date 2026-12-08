@@ -3365,12 +3365,10 @@ function normalizeEventRegistryOffset(offset) {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
 }
 
-function listEventRegistrySourceRows(db, source, options = {}) {
-  const limit = normalizeEventRegistryLimit(options.limit);
-  const offset = normalizeEventRegistryOffset(options.offset);
+function eventRegistrySelectSql(source) {
   switch (source) {
     case 'inventory':
-      return db.prepare(`
+      return `
         SELECT
           'inventory' AS source,
           events.event_id,
@@ -3384,12 +3382,9 @@ function listEventRegistrySourceRows(db, source, options = {}) {
         LEFT JOIN purchase_history_rows rows
           ON rows.document_id = events.document_id
           AND rows.record_id = events.record_id
-        ORDER BY events.event_at DESC, events.created_at DESC
-        LIMIT ?
-        OFFSET ?
-      `).all(limit, offset);
+      `;
     case 'listing':
-      return db.prepare(`
+      return `
         SELECT
           'listing' AS source,
           events.event_id,
@@ -3398,16 +3393,18 @@ function listEventRegistrySourceRows(db, source, options = {}) {
           events.status,
           events.listing_id AS subject_id,
           COALESCE(NULLIF(listings.detail_title, ''), NULLIF(listings.card_title, ''), events.listing_id) AS title,
-          events.content_json AS data_json
+          json_patch(COALESCE(NULLIF(events.content_json, ''), '{}'), json_object(
+            'workflow_run_id', events.workflow_run_id,
+            'worker_id', events.worker_id,
+            'attempt', events.attempt,
+            'error', events.error
+          )) AS data_json
         FROM listing_events events
         LEFT JOIN homepage_listings listings
           ON listings.listing_id = events.listing_id
-        ORDER BY events.event_at DESC
-        LIMIT ?
-        OFFSET ?
-      `).all(limit, offset);
+      `;
     case 'resolve':
-      return db.prepare(`
+      return `
         SELECT
           'resolve' AS source,
           events.event_id,
@@ -3424,12 +3421,9 @@ function listEventRegistrySourceRows(db, source, options = {}) {
         FROM resolve_queue_events events
         LEFT JOIN homepage_listings listings
           ON listings.listing_id = events.listing_id
-        ORDER BY events.event_at DESC
-        LIMIT ?
-        OFFSET ?
-      `).all(limit, offset);
+      `;
     case 'recommendation':
-      return db.prepare(`
+      return `
         SELECT
           'recommendation' AS source,
           events.event_id,
@@ -3455,12 +3449,9 @@ function listEventRegistrySourceRows(db, source, options = {}) {
           AND rows.record_id = events.record_id
         LEFT JOIN homepage_listings listings
           ON listings.listing_id = events.listing_id
-        ORDER BY events.event_at DESC
-        LIMIT ?
-        OFFSET ?
-      `).all(limit, offset);
+      `;
     case 'workflow':
-      return db.prepare(`
+      return `
         SELECT
           'workflow' AS source,
           events.event_id,
@@ -3473,14 +3464,10 @@ function listEventRegistrySourceRows(db, source, options = {}) {
         FROM workflow_events events
         LEFT JOIN workflow_runs runs
           ON runs.run_id = events.workflow_run_id
-        WHERE events.workflow_run_id <> 'server'
-        ORDER BY events.event_at DESC
-        LIMIT ?
-        OFFSET ?
-      `).all(limit, offset);
+      `;
     case 'server':
       // the server's own failures (HTTP 5xx), recorded under the run ID 'server'
-      return db.prepare(`
+      return `
         SELECT
           'server' AS source,
           events.event_id,
@@ -3491,26 +3478,76 @@ function listEventRegistrySourceRows(db, source, options = {}) {
           events.error AS title,
           events.content_json AS data_json
         FROM workflow_events events
-        WHERE events.workflow_run_id = 'server'
-        ORDER BY events.event_at DESC
-        LIMIT ?
-        OFFSET ?
-      `).all(limit, offset);
+      `;
     default:
-      return [];
+      return '';
   }
 }
 
+
+// What each source can be filtered on. subject is what the audit log shows as the
+// subject (a listing, an inventory record, a run); run is the task or workflow run.
+const EVENT_REGISTRY_SOURCE_FILTERS = {
+  inventory: { table: 'purchase_history_events', subject: 'events.record_id', run: null, order: 'events.event_at DESC, events.created_at DESC' },
+  listing: { table: 'listing_events', subject: 'events.listing_id', run: 'events.workflow_run_id' },
+  resolve: { table: 'resolve_queue_events', subject: 'events.listing_id', run: 'events.workflow_run_id' },
+  recommendation: { table: 'purchase_history_match_events', subject: 'events.listing_id', run: null },
+  workflow: { table: 'workflow_events', subject: 'events.workflow_run_id', run: 'events.workflow_run_id', base: "events.workflow_run_id <> 'server'" },
+  server: { table: 'workflow_events', subject: "COALESCE(json_extract(events.content_json, '$.path'), '')", run: null, base: "events.workflow_run_id = 'server'" },
+};
+
+function normalizeEventRegistryFilters(options = {}) {
+  const text = (value) => normalizeKeyword(value).slice(0, 300);
+  return {
+    eventId: text(options.eventId),
+    subject: text(options.subject),
+    eventType: text(options.eventType),
+    taskId: text(options.taskId),
+  };
+}
+
+// -> { where, params } for a source, or null when the source cannot match the filters
+function eventRegistrySourceWhere(source, filters) {
+  const spec = EVENT_REGISTRY_SOURCE_FILTERS[source];
+  if (!spec) return null;
+  const clauses = spec.base ? [spec.base] : [];
+  const params = [];
+  const add = (sql, value) => { params.push(value); clauses.push(`${sql} = ?`); };
+  if (filters.eventId) add('events.event_id', filters.eventId);
+  if (filters.subject) add(spec.subject, filters.subject);
+  if (filters.eventType) add('events.event_type', filters.eventType);
+  if (filters.taskId) {
+    if (!spec.run) return null;
+    add(spec.run, filters.taskId);
+  }
+  return { where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
+}
+
+function listEventRegistrySourceRows(db, source, options = {}) {
+  const limit = normalizeEventRegistryLimit(options.limit);
+  const offset = normalizeEventRegistryOffset(options.offset);
+  const filter = eventRegistrySourceWhere(source, normalizeEventRegistryFilters(options));
+  if (!filter) return [];
+  const order = EVENT_REGISTRY_SOURCE_FILTERS[source].order || 'events.event_at DESC';
+  return db.prepare(`${eventRegistrySelectSql(source)}
+    ${filter.where}
+    ORDER BY ${order}
+    LIMIT ?
+    OFFSET ?`).all(...filter.params, limit, offset);
+}
+
+// filters: eventId, subject (a listing ID, record ID or run ID), eventType, taskId
 function listEventRegistry(db, options = {}) {
   const source = normalizeEventRegistrySource(options.source);
   const limit = normalizeEventRegistryLimit(options.limit);
   const offset = normalizeEventRegistryOffset(options.offset);
+  const filters = normalizeEventRegistryFilters(options);
   if (source !== 'all') {
-    return listEventRegistrySourceRows(db, source, { limit, offset }).map(normalizeEventRegistryRow);
+    return listEventRegistrySourceRows(db, source, { limit, offset, ...filters }).map(normalizeEventRegistryRow);
   }
   const perSourceLimit = Math.min(EVENT_REGISTRY_ALL_SOURCE_WINDOW, offset + limit);
   const rows = EVENT_REGISTRY_SOURCES.flatMap((eventSource) => (
-    listEventRegistrySourceRows(db, eventSource, { limit: perSourceLimit, offset: 0 })
+    listEventRegistrySourceRows(db, eventSource, { limit: perSourceLimit, offset: 0, ...filters })
   )).sort((left, right) => (
     String(right.event_at || '').localeCompare(String(left.event_at || ''))
     || String(right.event_id || '').localeCompare(String(left.event_id || ''))
@@ -3518,25 +3555,22 @@ function listEventRegistry(db, options = {}) {
   return rows.map(normalizeEventRegistryRow);
 }
 
+// one event, in full, for its own page -> the event or null
+function getEventRegistryEvent(db, source, eventId) {
+  const normalizedSource = normalizeEventRegistrySource(source);
+  if (normalizedSource === 'all' || !normalizeKeyword(eventId)) return null;
+  const [row] = listEventRegistrySourceRows(db, normalizedSource, { limit: 1, eventId });
+  return normalizeEventRegistryRow(row);
+}
+
 function countEventRegistry(db, options = {}) {
   const source = normalizeEventRegistrySource(options.source);
+  const filters = normalizeEventRegistryFilters(options);
   const countSource = (eventSource) => {
-    switch (eventSource) {
-      case 'inventory':
-        return db.prepare('SELECT COUNT(*) AS total FROM purchase_history_events').get().total || 0;
-      case 'listing':
-        return db.prepare('SELECT COUNT(*) AS total FROM listing_events').get().total || 0;
-      case 'resolve':
-        return db.prepare('SELECT COUNT(*) AS total FROM resolve_queue_events').get().total || 0;
-      case 'recommendation':
-        return db.prepare('SELECT COUNT(*) AS total FROM purchase_history_match_events').get().total || 0;
-      case 'workflow':
-        return db.prepare("SELECT COUNT(*) AS total FROM workflow_events WHERE workflow_run_id <> 'server'").get().total || 0;
-      case 'server':
-        return db.prepare("SELECT COUNT(*) AS total FROM workflow_events WHERE workflow_run_id = 'server'").get().total || 0;
-      default:
-        return 0;
-    }
+    const filter = eventRegistrySourceWhere(eventSource, filters);
+    if (!filter) return 0;
+    return db.prepare(`SELECT COUNT(*) AS total FROM ${EVENT_REGISTRY_SOURCE_FILTERS[eventSource].table} events ${filter.where}`)
+      .get(...filter.params).total || 0;
   };
   if (source !== 'all') return countSource(source);
   return EVENT_REGISTRY_SOURCES.reduce((total, eventSource) => total + countSource(eventSource), 0);
@@ -3752,12 +3786,14 @@ function listListingResolverAssignments(db, listingIds = []) {
 
 function listResolveQueueEvents(db, options = {}) {
   const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(options.limit, 200)) : 50;
+  const listingId = String(options.listingId || '').trim();
   return db.prepare(`
     SELECT *
     FROM resolve_queue_events
+    ${listingId ? 'WHERE listing_id = ?' : ''}
     ORDER BY event_at DESC
     LIMIT ?
-  `).all(limit).map(normalizeResolveQueueEventRow);
+  `).all(...(listingId ? [listingId] : []), limit).map(normalizeResolveQueueEventRow);
 }
 
 function getResolveQueueCounts(db) {
@@ -5616,6 +5652,7 @@ module.exports = {
   listPurchaseHistoryEvents,
   listEventRegistry,
   countEventRegistry,
+  getEventRegistryEvent,
   hashContent,
   runTransaction,
   appendListingEvent,

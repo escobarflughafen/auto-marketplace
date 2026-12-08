@@ -1,7 +1,9 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=event-gaps-20261208';
-import { bindLocalWorkers } from './local-workers.js?v=no-poll-flash-20261206';
-import { createListingsViewer } from './listings-viewer.js?v=event-gaps-20261208';
+import { bindTaskQueue } from './task-queue.js?v=listings-drawer-20261208';
+import { auditFilterLabel, auditListParams, auditRouteHash, hasAuditListFilter, parseAuditRoute } from './audit-route.js?v=audit-links-20261208';
+import { bindLocalWorkers } from './local-workers.js?v=workers-unified-20261208';
+import { mergeWorkerRoster, rosterActions, rosterProfiles, rosterState, rosterType } from './workers-roster.js?v=worker-type-20261208';
+import { createListingsViewer } from './listings-viewer.js?v=listings-drawer-20261208';
 import { bindArrowNavigation, fetchListingDescription, isTopDialog, stepListItem, stepTableRow } from './modal-nav.js?v=arrow-nav-20261208';
 import {
   listingDisplayTitle,
@@ -80,7 +82,8 @@ const store = {
   selectedWorkflowId: localStorage.getItem(WORKFLOW_SELECTION_STORAGE_KEY) || '',
   processes: [],
   remoteWorkers: [],
-  selectedRemoteWorkerSessionId: '',
+  selectedWorkerId: '',
+  localWorkerData: null,
   remoteWorkerSignature: '',
   selectedProcessId: '',
   workerDetailProcess: null,
@@ -116,6 +119,7 @@ const store = {
   eventRegistry: [],
   purchaseHistoryLoaded: false,
   eventRegistryLoaded: false,
+  auditFilter: {},
   workflowsLoaded: false,
   savedQueryOverviewMode: localStorage.getItem(SAVED_QUERY_OVERVIEW_MODE_STORAGE_KEY) === 'all' ? 'all' : 'pinned',
   workflowContinuousRefresh: localStorage.getItem(WORKFLOW_CONTINUOUS_REFRESH_STORAGE_KEY) === 'true',
@@ -418,8 +422,12 @@ const taskQueue = bindTaskQueue({
 const localWorkers = bindLocalWorkers({
   root: document.getElementById('localWorkers'),
   fetchJson,
-  Tabulator,
-  onChange: () => { loadWorkflows({ light: true, force: true }).catch(() => {}); },
+  // the workers started here are rows of the one Workers table
+  onChange: (data) => {
+    store.localWorkerData = data;
+    if (isPanelActive('workersPanel')) renderWorkerFleet();
+    loadWorkflows({ light: true, force: true }).catch(() => {});
+  },
 });
 
 function parseMoney(value) {
@@ -2957,7 +2965,8 @@ async function requestAuditLogs(_url, _config, params = {}) {
   const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
   const offset = (page - 1) * size;
   const source = els.eventRegistrySourceSelect?.value || 'all';
-  const payload = await fetchJson(`/api/events?source=${encodeURIComponent(source)}&limit=${size}&offset=${offset}`);
+  const narrowing = auditListParams(store.auditFilter);
+  const payload = await fetchJson(`/api/events?source=${encodeURIComponent(source)}&limit=${size}&offset=${offset}${narrowing ? `&${narrowing}` : ''}`);
   store.eventRegistry = payload.events || [];
   store.eventRegistryLoaded = true;
   const total = payload.total || store.eventRegistry.length;
@@ -2969,6 +2978,7 @@ async function requestAuditLogs(_url, _config, params = {}) {
       : '';
     els.eventRegistryMeta.textContent = `${start}-${end} of ${total}${boundedText} ${source === 'all' ? '' : source} audit logs`;
   }
+  renderAuditFilterChip();
   return {
     data: eventRegistryTableData(store.eventRegistry),
     last_page: Math.max(1, Math.ceil(total / size)),
@@ -3046,9 +3056,68 @@ function openAuditDetail(event) {
   ].filter((entry) => entry[1] !== undefined && entry[1] !== null && entry[1] !== '');
   els.auditDetailTableBody.innerHTML = rows.map(([label, value]) => (
     `<tr><th>${html(label)}</th><td>${html(value)}</td></tr>`
-  )).join('');
+  )).join('') + auditDetailLinksHtml(event);
   els.auditPayloadOutput.value = JSON.stringify(event.data || {}, null, 2);
   if (!els.auditDetailDialog.open) els.auditDetailDialog.showModal();
+  // the address bar names the open event, so it can be shared or reopened
+  if (normalizeRoute(window.location.hash) === '/review' && event.source && event.event_id) {
+    replaceAuditRoute({ ...store.auditFilter, source: els.eventRegistrySourceSelect?.value || store.auditFilter.source, event: event.event_id, eventSource: event.source });
+  }
+}
+
+const LISTING_SUBJECT_SOURCES = new Set(['listing', 'resolve', 'recommendation']);
+
+function auditDetailLinksHtml(event) {
+  const links = [];
+  const subject = String(event.subject_id || '');
+  if (subject && LISTING_SUBJECT_SOURCES.has(event.source)) {
+    links.push(`<a href="#/listings/${encodeURIComponent(subject)}">Open item</a>`);
+    links.push(`<a href="${html(auditRouteHash({ subject }))}">All events of this item</a>`);
+  }
+  const taskId = String(event.data?.workflow_run_id || '');
+  if (taskId && taskId !== 'server') {
+    links.push(`<a href="${html(auditRouteHash({ task: taskId }))}">All events of this task</a>`);
+  }
+  return links.length ? `<tr><th>Links</th><td class="audit-detail-links">${links.join(' · ')}</td></tr>` : '';
+}
+
+// One event by its address: /api/events/<source>/<event ID>
+async function openAuditEventById(source, eventId) {
+  if (!source || source === 'all' || !eventId) return;
+  try {
+    const payload = await fetchJson(`/api/events/${encodeURIComponent(source)}/${encodeURIComponent(eventId)}`);
+    if (payload?.event) openAuditDetail(eventRegistryTableData([payload.event])[0]);
+  } catch (error) {
+    if (els.eventRegistryMeta) els.eventRegistryMeta.textContent = `Event ${eventId} could not be found.`;
+  }
+}
+
+// keeps #/review?… in step with the page without a navigation
+function replaceAuditRoute(filter) {
+  const { eventSource, ...rest } = filter;
+  const route = { ...rest };
+  // an event names its own source; the list keeps the select's
+  if (route.event && eventSource) route.source = eventSource;
+  if (route.source === 'all') delete route.source;
+  window.history.replaceState(null, '', auditRouteHash(route));
+}
+
+function renderAuditFilterChip() {
+  const holder = document.getElementById('eventRegistryFilter');
+  if (!holder) return;
+  const filter = store.auditFilter || {};
+  if (!hasAuditListFilter(filter)) {
+    holder.hidden = true;
+    holder.innerHTML = '';
+    return;
+  }
+  holder.hidden = false;
+  holder.innerHTML = `<span class="audit-filter-chip">Filtered: ${html(auditFilterLabel(filter))}`
+    + ' <button type="button" class="secondary audit-filter-clear" aria-label="Clear filter">Clear</button></span>';
+  holder.querySelector('.audit-filter-clear')?.addEventListener('click', () => {
+    const source = els.eventRegistrySourceSelect?.value || 'all';
+    window.location.hash = auditRouteHash(source === 'all' ? {} : { source });
+  });
 }
 
 function renderEventRegistry() {
@@ -5315,7 +5384,7 @@ function remoteWorkerRenderSignature(workers = store.remoteWorkers) {
     })),
     currentTasks: (worker.currentTasks?.length ? worker.currentTasks : [worker.currentTask].filter(Boolean))
       .map((task) => [task.taskId, task.status, task.startedAt]),
-    selected: worker.sessionId === store.selectedRemoteWorkerSessionId,
+    selected: worker.workerId === store.selectedWorkerId,
   })));
 }
 
@@ -5342,7 +5411,7 @@ function remoteWorkerHostSummary(hosts = []) {
     if (Number.isFinite(host.health?.jobs)) parts.push(`${host.health.jobs} jobs`);
     const lastEvt = host.health?.recentEvents?.at?.(-1);
     if (lastEvt?.type) parts.push(`last: ${lastEvt.type}`);
-    return `${host.profileId || host.site} (${parts.join(' · ')})`;
+    return `${host.profileName || (host.profileId ? `profile ${String(host.profileId).slice(0, 8)}` : host.site)} (${parts.join(' · ')})`;
   }).join('; ');
 }
 
@@ -5403,40 +5472,52 @@ function remoteWorkerPolicySummary(worker) {
   return entries.length ? entries.join(' | ') : '—';
 }
 
-function remoteWorkerRows(workers = store.remoteWorkers) {
-  return logicalRemoteWorkers(workers).map((worker) => ({
-    sessionId: worker.sessionId,
-    workerId: worker.workerId,
-    label: remoteWorkerDisplayLabel(worker),
-    workerType: worker.workerType || '',
-    strategy: worker.strategy || '',
-    tasks: remoteWorkerTasksLabel(worker),
-    // one task per browser: a worker with several browsers can run several at once
-    currentTask: (worker.currentTasks?.length ? worker.currentTasks : [worker.currentTask].filter(Boolean))
-      .map(remoteWorkerCurrentTaskLabel).join('; ') || '—',
-    pacing: remoteWorkerPolicySummary(worker),
-    state: remoteWorkerStateLabel(worker),
-    fsmState: remoteWorkerFsmState(worker),
-    runtimeState: worker.runtimeState || '',
-    livenessState: worker.livenessState || '',
-    sourceId: worker.sourceId || '',
-    pending: worker.pendingEventCount || 0,
-    activeClaims: worker.activeClaimCount || 0,
-    queuedCommands: worker.queuedCommandCount || 0,
-    lastAcked: `${worker.lastAckedSequence || 0}/${worker.lastLocalSequence || 0}`,
-    latestEvent: worker.latestEventType || '',
-    latestEventAt: worker.latestEventAt || '',
-    lastSeen: worker.lastSeenAt || '',
-    registeredAt: worker.registeredAt || '',
-    selected: worker.sessionId === store.selectedRemoteWorkerSessionId,
-  }));
+
+// Every worker in one list: the ones registered with the dashboard and the ones started from
+// this page (which register too, once up), one row per worker name.
+function workerRoster() {
+  return mergeWorkerRoster(logicalRemoteWorkers(store.remoteWorkers || []), store.localWorkerData?.workers || [])
+    .map((entry) => ({ ...entry, state: rosterState(entry, entry.online, remoteWorkerFsmState) }));
 }
 
+const ROSTER_STATE_LABELS = {
+  profile_in_use: 'profile in use', outside_hours: 'outside hours', cooling_down: 'cooling down',
+  starting: 'starting', ending: 'ending', exited: 'exited', ended: 'ended',
+};
+
+function rosterStateLabel(state) {
+  return ROSTER_STATE_LABELS[state] || state;
+}
+
+function remoteWorkerRows() {
+  return workerRoster().map((entry) => {
+    const worker = entry.session || {};
+    const tasks = entry.online ? (worker.currentTasks?.length ? worker.currentTasks : [worker.currentTask].filter(Boolean)) : [];
+    return {
+      workerId: entry.workerId,
+      label: entry.workerId,
+      type: rosterType(entry),
+      state: rosterStateLabel(entry.state),
+      fsmState: entry.state,
+      // one task per browser: a worker with several browsers can run several at once
+      currentTask: tasks.map(remoteWorkerCurrentTaskLabel).join('; ') || '—',
+      profiles: rosterProfiles(entry).join(', ') || '—',
+      pacing: entry.session ? remoteWorkerPolicySummary(worker) : '—',
+      tasks: entry.session ? remoteWorkerTasksLabel(worker) : '—',
+      lastSeen: worker.lastSeenAt || entry.local?.startedAt || '',
+      selected: entry.workerId === store.selectedWorkerId,
+    };
+  });
+}
+
+
+function selectedWorkerEntry(roster = workerRoster()) {
+  return roster.find((entry) => entry.workerId === store.selectedWorkerId) || roster[0] || null;
+}
+
+// the selected worker's registration (session), for commands and its pacing policy
 function selectedRemoteWorker() {
-  const logical = logicalRemoteWorkers(store.remoteWorkers);
-  return logical.find((worker) => worker.sessionId === store.selectedRemoteWorkerSessionId)
-    || logical[0]
-    || null;
+  return selectedWorkerEntry()?.session || null;
 }
 
 function replaceTabulatorDataPreservingScroll(table, tableEl, rows, sigKey) {
@@ -5454,18 +5535,12 @@ function replaceTabulatorDataPreservingScroll(table, tableEl, rows, sigKey) {
   }).catch(() => {});
 }
 
+
 function renderRemoteWorkerHealthTable(rows) {
   const tableEl = document.getElementById('remoteWorkerHealthTable');
   if (!tableEl) return;
   const columns = [
-    {
-      title: 'Remote Worker',
-      field: 'label',
-      minWidth: 220,
-      widthGrow: 2,
-      frozen: true,
-      formatter: 'plaintext',
-    },
+    { title: 'Worker', field: 'label', minWidth: 180, widthGrow: 2, frozen: true, formatter: 'plaintext' },
     {
       title: 'State',
       field: 'state',
@@ -5475,19 +5550,12 @@ function renderRemoteWorkerHealthTable(rows) {
         return `<span class="status ${html(fsm)}">${html(cell.getValue())}</span>`;
       },
     },
+    { title: 'Type', field: 'type', width: 90, formatter: 'plaintext' },
     { title: 'Current Task', field: 'currentTask', minWidth: 180, widthGrow: 2, formatter: 'plaintext' },
-    { title: 'Pacing', field: 'pacing', minWidth: 160, formatter: 'plaintext' },
+    { title: 'Browsers', field: 'profiles', minWidth: 160, widthGrow: 1, formatter: 'plaintext' },
+    { title: 'Pacing', field: 'pacing', minWidth: 140, formatter: 'plaintext' },
     { title: 'Accepts', field: 'tasks', minWidth: 118, formatter: 'plaintext' },
-    { title: 'Runtime', field: 'runtimeState', minWidth: 96, formatter: 'plaintext' },
-    { title: 'Liveness', field: 'livenessState', width: 96, formatter: 'plaintext' },
-    { title: 'Pending', field: 'pending', width: 82, hozAlign: 'right', headerHozAlign: 'right' },
-    { title: 'Claims', field: 'activeClaims', width: 78, hozAlign: 'right', headerHozAlign: 'right' },
-    { title: 'Commands', field: 'queuedCommands', width: 100, hozAlign: 'right', headerHozAlign: 'right' },
-    { title: 'ACK', field: 'lastAcked', width: 96, hozAlign: 'right', headerHozAlign: 'right' },
-    { title: 'Latest Event', field: 'latestEvent', minWidth: 136, formatter: 'plaintext' },
-    { title: 'Event time', field: 'latestEventAt', minWidth: 170, formatter: (cell) => html(formatDate(cell.getValue())) },
-    { title: 'Last Seen', field: 'lastSeen', minWidth: 170, formatter: (cell) => html(formatDate(cell.getValue())) },
-    { title: 'Registered', field: 'registeredAt', minWidth: 170, formatter: (cell) => html(formatDate(cell.getValue())) },
+    { title: 'Last Seen', field: 'lastSeen', minWidth: 150, formatter: (cell) => html(formatDate(cell.getValue())) },
   ];
   if (!store.remoteWorkerTable) {
     store.remoteWorkerTableSig = JSON.stringify(rows);
@@ -5503,13 +5571,14 @@ function renderRemoteWorkerHealthTable(rows) {
       },
     });
     store.remoteWorkerTable.on('rowClick', (_event, row) => {
-      store.selectedRemoteWorkerSessionId = row.getData().sessionId;
+      store.selectedWorkerId = row.getData().workerId;
       renderWorkerFleet();
     });
   } else {
     replaceTabulatorDataPreservingScroll(store.remoteWorkerTable, tableEl, rows, 'remoteWorkerTableSig');
   }
 }
+
 
 function remoteWorkerSelectedRows(selected) {
   if (!selected) return [];
@@ -5521,12 +5590,91 @@ function remoteWorkerSelectedRows(selected) {
     ...(pacing !== '—' ? [['Pacing policy', pacing]] : []),
     ['Registered', formatDate(selected.registeredAt)],
     ['Last seen', formatDate(selected.lastSeenAt)],
-    ['Latest event', formatDate(selected.latestEventAt)],
+    ['Latest event', `${selected.latestEventType || '—'}${selected.latestEventAt ? ` · ${formatDate(selected.latestEventAt)}` : ''}`],
+    ['Events sent', `${selected.lastAckedSequence || 0} of ${selected.lastLocalSequence || 0}${selected.pendingEventCount ? ` · ${selected.pendingEventCount} waiting` : ''}`],
     ['Ended', formatDate(selected.endedAt)],
     ...(Array.isArray(selected.hosts) && selected.hosts.length
       ? [['Browser hosts', remoteWorkerHostSummary(selected.hosts)]]
       : []),
   ];
+}
+
+// the selected worker's facts: its registration's, and for one started here its process's
+function workerDetailRows(entry) {
+  if (!entry) return [];
+  const rows = entry.session ? remoteWorkerSelectedRows(entry.session) : [];
+  const local = entry.local;
+  if (local) {
+    rows.push(['Started here', formatDate(local.startedAt)]);
+    if (local.exited) rows.push(['Exited', 'The process is gone without being ended from here (a crash or a restart).']);
+    else if (local.stoppedAt) rows.push(['Ended here', formatDate(local.stoppedAt)]);
+    const pinned = [local.goofishProfile && `Goofish ${local.goofishProfile}`, local.facebookProfile && `Facebook ${local.facebookProfile}`].filter(Boolean);
+    rows.push(['Profiles', pinned.length ? pinned.join(' · ') : 'Any free profile (shared pool)']);
+  } else if (!entry.session?.sourceId || entry.session.sourceId !== 'local-dashboard') {
+    rows.push(['Managed by', 'Its own host: install, start and remove it there. From here: drain, resume, stop.']);
+  }
+  return rows;
+}
+
+const WORKER_ACTION_LABELS = {
+  drain: ['Drain', 'Finish the current tasks, then take no new ones'],
+  resume: ['Resume', 'Take new work again, and retry now if waiting after a sign-in or challenge block'],
+  stop: ['Stop', ''],
+  start: ['Start again', 'Start this worker again with the same profiles'],
+  remove: ['Remove', 'Forget this ended worker'],
+  output: ['Output', 'The latest lines it printed'],
+};
+
+function workerActionsHtml(entry) {
+  const data = store.localWorkerData || {};
+  const actions = entry ? rosterActions(entry, { canWrite: data.canWrite === true, canStartHere: data.enabled === true }) : [];
+  return actions.map((action) => {
+    const [label, defaultTitle] = WORKER_ACTION_LABELS[action];
+    const title = action === 'stop'
+      ? (entry.local?.running ? 'End the process: it hands back its task and closes its browsers' : 'Ask the worker to shut down')
+      : defaultTitle;
+    const tone = action === 'stop' ? 'danger' : 'secondary';
+    const disabled = action === 'stop' && entry.local?.stopping;
+    return `<button type="button" class="${tone}" data-worker-action="${action}" title="${html(title)}"${disabled ? ' disabled' : ''}>${html(label)}</button>`;
+  }).join('');
+}
+
+async function runWorkerAction(action) {
+  const entry = selectedWorkerEntry();
+  if (!entry) return;
+  const id = entry.workerId;
+  const sessionId = entry.session?.sessionId || '';
+  if (action === 'output') { await localWorkers.showLog(id); return; }
+  if (action === 'start') { await localWorkers.start(entry.local); return; }
+  if (action === 'remove') { await localWorkers.remove(id); return; }
+  if (action === 'stop' && entry.local?.running) {
+    if (!window.confirm(`End ${id}? It finishes or hands back its current task, then closes its browsers.`)) return;
+    await localWorkers.stop(id);
+    return;
+  }
+  const command = action === 'stop' ? 'shutdown' : action;
+  const question = command === 'shutdown'
+    ? `Ask ${id} to shut down? It runs on its own host, so starting it again happens there.`
+    : `${command === 'drain' ? 'Drain' : 'Resume'} ${id}?`;
+  if (!window.confirm(question)) return;
+  try {
+    await sendRemoteWorkerCommand(sessionId, command);
+  } catch (error) {
+    localWorkers.say(error.message || 'The command could not be queued.');
+  }
+}
+
+function syncWorkerSelection(roster) {
+  if (!store.selectedWorkerId || !roster.some((entry) => entry.workerId === store.selectedWorkerId)) {
+    store.selectedWorkerId = roster[0]?.workerId || '';
+  }
+  return selectedWorkerEntry(roster);
+}
+
+function workerSummaryText(entry) {
+  if (!entry) return 'Select a worker.';
+  const seen = entry.session ? ` · last seen ${remoteWorkerLastSeen(entry.session)}` : '';
+  return `${entry.workerId} · ${rosterType(entry).toLowerCase()} · ${rosterStateLabel(entry.state)}${seen}`;
 }
 
 function renderWorkerPastSessions(selected) {
@@ -5538,46 +5686,34 @@ function renderWorkerPastSessions(selected) {
     + `<tbody>${rows}</tbody></table></div></details>`;
 }
 
+
 function renderRemoteWorkerHealthCard() {
-  const workers = logicalRemoteWorkers(store.remoteWorkers || []);
-  if (!workers.length) {
+  const roster = workerRoster();
+  if (!roster.length) {
     store.remoteWorkerTable?.destroy?.();
     store.remoteWorkerTable = null;
-    return '<div class="card remote-worker-card" data-empty="1">'
-      + '<div class="process-header"><div><div class="label">Remote Worker Health</div><div class="process-meta">Installable remote workers appear here after they register to the host API.</div></div></div>'
-      + '<div class="empty-state">No workers have registered yet. Start one under Local workers above, or install one on another machine.</div>'
+    return '<div class="remote-worker-card" data-empty="1">'
+      + '<div class="empty-state">No workers yet. Add one on this server above, or run one on its own host and it appears here once it registers.</div>'
       + '</div>';
   }
-  if (!store.selectedRemoteWorkerSessionId || !workers.some((worker) => worker.sessionId === store.selectedRemoteWorkerSessionId)) {
-    store.selectedRemoteWorkerSessionId = workers[0].sessionId;
-  }
-  const selected = selectedRemoteWorker();
-  const selectedOnline = selected && remoteWorkerFsmState(selected) !== 'offline';
-  const selectedSummary = selected
-    ? `${remoteWorkerDisplayLabel(selected)} · ${remoteWorkerStateLabel(selected)} · last seen ${remoteWorkerLastSeen(selected)}`
-    : 'Select a remote worker row to target control commands.';
-  const selectedTimes = selected ? tableRows(remoteWorkerSelectedRows(selected)) : '';
-  return '<div class="card remote-worker-card" data-mounted="1">'
-    + '<div class="process-header"><div><div class="label">Remote Worker Health</div><div class="process-meta">One logical row per worker agent. Select a worker on the left to inspect details, controls, and pacing policy on the right.</div></div></div>'
-    + '<div class="settings-note remote-worker-note">Workers on other machines are installed, started and removed on their own host; workers on this machine start and end from Local workers above. Standby means the worker is online, idle, and ready for work.</div>'
+  const selected = syncWorkerSelection(roster);
+  const selectedTimes = tableRows(workerDetailRows(selected));
+  return '<div class="remote-worker-card" data-mounted="1">'
     + '<div class="remote-worker-split">'
     + '<div class="remote-worker-list-pane">'
-    + '<div class="tablewrap worker-table-wrap remote-worker-table-wrap" tabindex="0"><div id="remoteWorkerHealthTable" class="utility-table remote-worker-tabulator"></div></div>'
+    + '<div class="tablewrap worker-table-wrap remote-worker-table-wrap" tabindex="0"><div id="remoteWorkerHealthTable" class="utility-table remote-worker-tabulator" aria-label="Workers"></div></div>'
     + '</div>'
     + '<div class="remote-worker-detail-pane">'
     + '<div class="remote-worker-command-bar">'
-    + `<div class="process-meta remote-worker-selected" id="remoteWorkerSelectedSummary">${html(selectedSummary)}</div>`
-    + '<div class="worker-control-actions">'
-    + `<button type="button" class="secondary remote-worker-command-button" data-command="drain"${selectedOnline ? '' : ' disabled'}>Drain</button>`
-    + `<button type="button" class="secondary remote-worker-command-button" data-command="resume" title="Accept new work again, and retry now if the worker is waiting after a sign-in or challenge block"${selectedOnline && selected?.capabilities?.resumeControl ? '' : ' disabled'}>Resume</button>`
-    + `<button type="button" class="danger remote-worker-command-button" data-command="shutdown"${selectedOnline ? '' : ' disabled'}>Shutdown</button>`
+    + `<div class="process-meta remote-worker-selected" id="remoteWorkerSelectedSummary">${html(workerSummaryText(selected))}</div>`
+    + `<div class="worker-control-actions"><span id="workerActions" class="worker-actions">${workerActionsHtml(selected)}</span>`
     + '<button type="button" class="secondary" id="remoteWorkerRefreshButton">Refresh</button>'
     + '</div>'
     + '</div>'
     + `<table class="compact-kv-table" id="remoteWorkerSelectedTimes"${selectedTimes ? '' : ' hidden'}><tbody>${selectedTimes}</tbody></table>`
-    + `<div id="remoteWorkerPastSessionsHost">${renderWorkerPastSessions(selected)}</div>`
-    + `<div id="remoteWorkerBrowserLogHost">${renderWorkerBrowserDebugLog(selected)}</div>`
-    + `<form class="worker-policy-form" id="remoteWorkerPolicyForm"${selected ? '' : ' hidden'}>`
+    + `<div id="remoteWorkerPastSessionsHost">${renderWorkerPastSessions(selected?.session)}</div>`
+    + `<div id="remoteWorkerBrowserLogHost">${renderWorkerBrowserDebugLog(selected?.session)}</div>`
+    + `<form class="worker-policy-form" id="remoteWorkerPolicyForm"${selected?.session ? '' : ' hidden'}>`
     + '<div class="worker-policy-heading">Worker pacing &amp; schedule windows <span class="process-meta">(applies to scheduled runs; manual Resolve &amp; Run now still run immediately)</span></div>'
     + '<div class="worker-policy-fields">'
     + '<label class="settings-field"><span>Site</span><select name="site"><option value="all">All sites</option><option value="goofish">Goofish</option><option value="facebook">Facebook</option></select></label>'
@@ -5883,24 +6019,18 @@ function renderWorkerOverviewTable(rows) {
 
 function renderWorkerFleet() {
   const fleet = document.getElementById('workerFleet');
-  const workers = store.remoteWorkers || [];
-  const mounted = Boolean(fleet?.querySelector('.remote-worker-card[data-mounted="1"]'));
-  if (mounted && workers.length && store.remoteWorkerTable) {
-    // Patch the selected worker summary, detail rows, button states and table data in place.
-    const logical = logicalRemoteWorkers(workers);
-    if (!store.selectedRemoteWorkerSessionId || !logical.some((worker) => worker.sessionId === store.selectedRemoteWorkerSessionId)) {
-      store.selectedRemoteWorkerSessionId = logical[0]?.sessionId || '';
-    }
-    const selected = selectedRemoteWorker();
-    const selectedOnline = selected && remoteWorkerFsmState(selected) !== 'offline';
+  if (!fleet) return;
+  const roster = workerRoster();
+  const mounted = Boolean(fleet.querySelector('.remote-worker-card[data-mounted="1"]'));
+  if (mounted && roster.length && store.remoteWorkerTable) {
+    // Patch the selected worker's summary, details, buttons and the table data in place.
+    const selected = syncWorkerSelection(roster);
     const summaryEl = document.getElementById('remoteWorkerSelectedSummary');
-    const summaryText = selected
-      ? `${remoteWorkerDisplayLabel(selected)} · ${remoteWorkerStateLabel(selected)} · last seen ${remoteWorkerLastSeen(selected)}`
-      : 'Select a remote worker row to target control commands.';
+    const summaryText = workerSummaryText(selected);
     if (summaryEl && summaryEl.textContent !== summaryText) summaryEl.textContent = summaryText;
     const timesTable = document.getElementById('remoteWorkerSelectedTimes');
     if (timesTable) {
-      const pairs = remoteWorkerSelectedRows(selected);
+      const pairs = workerDetailRows(selected);
       timesTable.hidden = !pairs.length;
       const tbody = timesTable.querySelector('tbody');
       if (tbody) {
@@ -5911,9 +6041,15 @@ function renderWorkerFleet() {
         }
       }
     }
+    const actionsEl = document.getElementById('workerActions');
+    const nextActions = workerActionsHtml(selected);
+    if (actionsEl && actionsEl.dataset.sig !== nextActions) {
+      actionsEl.dataset.sig = nextActions;
+      actionsEl.innerHTML = nextActions;
+    }
     const pastHost = document.getElementById('remoteWorkerPastSessionsHost');
     if (pastHost) {
-      const nextPast = renderWorkerPastSessions(selected);
+      const nextPast = renderWorkerPastSessions(selected?.session);
       if (pastHost.dataset.pastSig !== nextPast) {
         const wasOpen = Boolean(pastHost.querySelector('details[open]'));
         pastHost.dataset.pastSig = nextPast;
@@ -5923,7 +6059,7 @@ function renderWorkerFleet() {
     }
     const logHost = document.getElementById('remoteWorkerBrowserLogHost');
     if (logHost) {
-      const nextLog = renderWorkerBrowserDebugLog(selected);
+      const nextLog = renderWorkerBrowserDebugLog(selected?.session);
       if (logHost.dataset.logSig !== nextLog) {
         const wasOpen = Boolean(logHost.querySelector('details[open]'));
         logHost.dataset.logSig = nextLog;
@@ -5931,19 +6067,26 @@ function renderWorkerFleet() {
         if (wasOpen) logHost.querySelector('details')?.setAttribute('open', '');
       }
     }
-    for (const button of fleet.querySelectorAll('.remote-worker-command-button')) {
-      const command = button.dataset.command || '';
-      button.disabled = command === 'resume' ? !(selectedOnline && selected?.capabilities?.resumeControl) : !selectedOnline;
-    }
-    syncRemoteWorkerPolicyForm(selected);
+    syncRemoteWorkerPolicyForm(selected?.session || null);
     renderRemoteWorkerHealthTable(remoteWorkerRows());
     return;
   }
   store.remoteWorkerTable?.destroy?.();
   store.remoteWorkerTable = null;
   fleet.innerHTML = renderRemoteWorkerHealthCard();
+  if (!roster.length) return;
   syncRemoteWorkerPolicyForm(selectedRemoteWorker(), { force: true });
   renderRemoteWorkerHealthTable(remoteWorkerRows());
+  document.getElementById('workerActions')?.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-worker-action]');
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    try {
+      await runWorkerAction(button.dataset.workerAction);
+    } finally {
+      button.disabled = false;
+    }
+  });
   document.getElementById('remoteWorkerRefreshButton')?.addEventListener('click', async () => {
     await loadWorkflows({ light: true, force: true });
   });
@@ -6022,22 +6165,6 @@ function renderWorkerFleet() {
       if (policyStatus) policyStatus.textContent = error.message || 'Could not clear worker policy.';
     }
   });
-  for (const button of document.querySelectorAll('.remote-worker-command-button')) {
-    button.addEventListener('click', async () => {
-      const worker = selectedRemoteWorker();
-      if (!worker) return;
-      const command = button.dataset.command || '';
-      const label = command === 'shutdown' ? 'shutdown' : command === 'resume' ? 'resume' : 'drain';
-      if (!window.confirm(`Queue ${label} command for ${remoteWorkerDisplayLabel(worker)}?`)) return;
-      button.disabled = true;
-      try {
-        await sendRemoteWorkerCommand(worker.sessionId, command);
-      } catch (error) {
-        alert(error.message || 'Remote worker command could not be queued.');
-        button.disabled = false;
-      }
-    });
-  }
 }
 
 function renderProcesses(options = {}) {
@@ -7077,7 +7204,18 @@ function activateRouteView(routePath, options = {}) {
   if (route.historyView) {
     setHistoryView(route.historyView);
   }
-  updateLocationRoute(normalized, options);
+  if (normalized === '/review') {
+    const auditFilter = parseAuditRoute(window.location.hash);
+    store.auditFilter = auditFilter;
+    const select = els.eventRegistrySourceSelect;
+    if (select) {
+      const wanted = auditFilter.event ? (select.value || 'all') : (auditFilter.source || 'all');
+      if ([...select.options].some((option) => option.value === wanted)) select.value = wanted;
+    }
+    updateLocationRoute(auditRouteHash(auditFilter).slice(1), options);
+  } else {
+    updateLocationRoute(normalized, options);
+  }
   taskQueue.setActive(route.panel === 'opsPanel' && hasApiToken());
   localWorkers.setActive(route.panel === 'workersPanel' && hasApiToken());
   if (route.panel === 'opsPanel') {
@@ -7098,13 +7236,18 @@ async function runRouteLoader(routePath) {
   } else if (route.listingView) {
     await listingsViewer.setListingView(route.listingView, { load: false, notify: false });
     await listingsViewer.loadResolveQueue();
-    await listingsViewer.loadRows();
+    // Opening or closing an item, or coming back to Listings, changes the route: refresh the
+    // rows where the reader is (same page, same scroll). Only the first visit starts at page 1.
+    if (listingsViewer.hasLoadedRows()) await listingsViewer.reloadCurrentPage();
+    else await listingsViewer.loadRows();
   }
   if (route.historyView) {
     setHistoryView(route.historyView);
   }
   if (route.panel === 'reviewPanel') {
     await loadEventRegistry();
+    const { source, event } = store.auditFilter || {};
+    if (event) await openAuditEventById(source, event);
   } else if (route.panel === 'historyPanel') {
     if (route.historyView === 'recommendationsView') {
       await loadRecommendations({ refreshBacklog: false });
@@ -7418,6 +7561,9 @@ function bindEvents() {
     }
   });
   els.eventRegistrySourceSelect?.addEventListener('change', async () => {
+    const { event: _openEvent, ...narrowing } = store.auditFilter || {};
+    store.auditFilter = { ...narrowing, source: els.eventRegistrySourceSelect.value };
+    replaceAuditRoute(store.auditFilter);
     try {
       await loadEventRegistry();
     } catch (error) {
@@ -7432,6 +7578,12 @@ function bindEvents() {
     }
   });
   document.getElementById('auditDetailCloseButton')?.addEventListener('click', () => els.auditDetailDialog?.close());
+  els.auditDetailDialog?.addEventListener('close', () => {
+    if (normalizeRoute(window.location.hash) !== '/review') return;
+    const { event: _open, ...filter } = store.auditFilter || {};
+    store.auditFilter = filter;
+    replaceAuditRoute({ ...filter, source: els.eventRegistrySourceSelect?.value || filter.source });
+  });
   document.getElementById('recommendationDetailCloseButton')?.addEventListener('click', () => {
     store.recommendationDetailItemKey = '';
     els.recommendationDetailDialog?.close();
