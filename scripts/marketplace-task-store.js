@@ -5,6 +5,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { DatabaseSync } = require('node:sqlite');
 const { normalizeTaskEnvelope } = require('./remote-worker-contracts');
 const { runPostgresTransaction } = require('./marketplace-postgres-runtime');
+const { classifyErrorCode } = require('./marketplace-error-codes');
 const {
   buildFacebookExploreAdapterArgs,
   chooseNextExploreRound,
@@ -266,6 +267,7 @@ function taskFromRow(row) {
     expiresAt: row.lease_expires_at,
     result: row.result_json == null ? null : JSON.parse(row.result_json),
     lastError: row.last_error,
+    lastErrorCode: classifyErrorCode(row.last_error),
   };
 }
 
@@ -383,7 +385,7 @@ function conflict(message, code) {
 
 // Use an owned SQLite connection. Serial transactions on this connection can
 // await the same SQL helpers as PostgreSQL without interleaving with app writes.
-async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryMs = 30_000, rng = Math.random, scheduleJitterRatio = 0.15, projectTaskResults, onResolveQuerySchedule }) {
+async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryMs = 30_000, rng = Math.random, scheduleJitterRatio = 0.15, projectTaskResults, projectTaskFailure, onResolveQuerySchedule }) {
   const sqlite = pool ? null : new DatabaseSync(dbPath);
   const postgres = Boolean(pool);
   if (sqlite) sqlite.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
@@ -432,6 +434,11 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       if (postgres) await query("ALTER TABLE marketplace_task_workers ADD COLUMN IF NOT EXISTS marketplace TEXT NOT NULL DEFAULT 'goofish'");
       else if (!(await query('PRAGMA table_info(marketplace_task_workers)')).some((column) => column.name === 'marketplace')) {
         await query("ALTER TABLE marketplace_task_workers ADD COLUMN marketplace TEXT NOT NULL DEFAULT 'goofish'");
+      }
+      // why an attempt failed, as a short code (marketplace-error-codes.js); old rows are classified on read
+      if (postgres) await query('ALTER TABLE marketplace_task_attempts ADD COLUMN IF NOT EXISTS error_code TEXT');
+      else if (!(await query('PRAGMA table_info(marketplace_task_attempts)')).some((column) => column.name === 'error_code')) {
+        await query('ALTER TABLE marketplace_task_attempts ADD COLUMN error_code TEXT');
       }
       if (postgres) await query('ALTER TABLE marketplace_task_schedules ADD COLUMN IF NOT EXISTS state_json TEXT');
       else if (!(await query('PRAGMA table_info(marketplace_task_schedules)')).some((column) => column.name === 'state_json')) {
@@ -490,7 +497,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       RETURNING lease_id
     `, iso(nowMs + retryMs), now);
     for (const { lease_id: leaseId } of rows) {
-      await query("UPDATE marketplace_task_attempts SET ended_at = ?, outcome = 'expired', error = 'Lease expired' WHERE lease_id = ?", now, leaseId);
+      await query("UPDATE marketplace_task_attempts SET ended_at = ?, outcome = 'expired', error = 'Lease expired', error_code = 'lease_expired' WHERE lease_id = ?", now, leaseId);
     }
   }
 
@@ -674,8 +681,8 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     for (const { lease_id: leaseId } of rows) {
       if (leaseId) {
         await query(
-          "UPDATE marketplace_task_attempts SET ended_at = ?, outcome = 'deferred', error = ? WHERE lease_id = ? AND ended_at IS NULL",
-          now, reason, leaseId,
+          "UPDATE marketplace_task_attempts SET ended_at = ?, outcome = 'deferred', error = ?, error_code = ? WHERE lease_id = ? AND ended_at IS NULL",
+          now, reason, classifyErrorCode(reason), leaseId,
         );
       }
     }
@@ -1081,6 +1088,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       `, taskId)).map((row) => ({
         attempt: Number(row.attempt), leaseId: row.lease_id, sessionId: row.session_id, workerId: row.worker_id || '',
         startedAt: row.started_at, endedAt: row.ended_at, outcome: row.outcome, error: row.error,
+        errorCode: row.error_code || classifyErrorCode(row.error),
       })));
     },
     updateSchedule(id, { task, intervalMs, nextRunAt }) {
@@ -1390,8 +1398,8 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           WHERE ${leaseFilter} AND status IN ('leased', 'running') RETURNING *
         `, reason, ...key);
         if (rows[0]) {
-          await query("UPDATE marketplace_task_attempts SET ended_at = ?, outcome = 'deferred', error = ? WHERE lease_id = ?",
-            iso(now), reason, lease.leaseId);
+          await query("UPDATE marketplace_task_attempts SET ended_at = ?, outcome = 'deferred', error = ?, error_code = ? WHERE lease_id = ?",
+            iso(now), reason, 'profile_busy', lease.leaseId);
           if (readiness === 'draining' || !targetProfile) {
             await query('UPDATE marketplace_task_hosts SET readiness = ? WHERE session_id = ?', readiness, lease.sessionId);
             await query('UPDATE marketplace_task_workers SET readiness = ? WHERE session_id = ?', readiness, lease.sessionId);
@@ -1405,7 +1413,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         return rows;
       });
     },
-    finish(lease, { result = null, error = null, retryable = false, observations = [], detail = null, worker } = {}) {
+    finish(lease, { result = null, error = null, errorCode = '', retryable = false, observations = [], detail = null, worker } = {}) {
       return withLease(lease, async (query, now, key, client) => {
         const success = error == null;
         const rows = await query(`
@@ -1427,8 +1435,15 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
               rows[0].result_json = mergedJson;
             }
           }
-          await query('UPDATE marketplace_task_attempts SET ended_at = ?, outcome = ?, error = ? WHERE lease_id = ?',
-            iso(now), success ? 'succeeded' : 'failed', error, lease.leaseId);
+          const failureCode = success ? null : (errorCode || classifyErrorCode(error));
+          await query('UPDATE marketplace_task_attempts SET ended_at = ?, outcome = ?, error = ?, error_code = ? WHERE lease_id = ?',
+            iso(now), success ? 'succeeded' : 'failed', error, failureCode, lease.leaseId);
+          // a failed attempt is told where it happened too (a resolve: on the listing's timeline)
+          if (!success && projectTaskFailure) {
+            await projectTaskFailure(client, taskFromRow(rows[0]), worker, {
+              error, errorCode: failureCode, attempt: Number(rows[0].attempt), willRetry: rows[0].status === 'queued',
+            });
+          }
           const finishedEnvelope = JSON.parse(rows[0].envelope_json);
           if (success && rows[0].schedule_id != null && rows[0].strategy === 'facebook_explore' && observations.length) {
             const candidates = extractRandomWalkCandidates(observations);

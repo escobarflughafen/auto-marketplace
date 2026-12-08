@@ -3342,7 +3342,7 @@ function normalizeEventRegistryRow(row) {
   };
 }
 
-const EVENT_REGISTRY_SOURCES = ['inventory', 'listing', 'resolve', 'recommendation', 'workflow'];
+const EVENT_REGISTRY_SOURCES = ['inventory', 'listing', 'resolve', 'recommendation', 'workflow', 'server'];
 const EVENT_REGISTRY_DEFAULT_LIMIT = 100;
 const EVENT_REGISTRY_MAX_LIMIT = 500;
 const EVENT_REGISTRY_ALL_SOURCE_WINDOW = 2500;
@@ -3473,6 +3473,25 @@ function listEventRegistrySourceRows(db, source, options = {}) {
         FROM workflow_events events
         LEFT JOIN workflow_runs runs
           ON runs.run_id = events.workflow_run_id
+        WHERE events.workflow_run_id <> 'server'
+        ORDER BY events.event_at DESC
+        LIMIT ?
+        OFFSET ?
+      `).all(limit, offset);
+    case 'server':
+      // the server's own failures (HTTP 5xx), recorded under the run ID 'server'
+      return db.prepare(`
+        SELECT
+          'server' AS source,
+          events.event_id,
+          events.event_type,
+          events.event_at,
+          events.status,
+          COALESCE(json_extract(events.content_json, '$.path'), '') AS subject_id,
+          events.error AS title,
+          events.content_json AS data_json
+        FROM workflow_events events
+        WHERE events.workflow_run_id = 'server'
         ORDER BY events.event_at DESC
         LIMIT ?
         OFFSET ?
@@ -3512,7 +3531,9 @@ function countEventRegistry(db, options = {}) {
       case 'recommendation':
         return db.prepare('SELECT COUNT(*) AS total FROM purchase_history_match_events').get().total || 0;
       case 'workflow':
-        return db.prepare('SELECT COUNT(*) AS total FROM workflow_events').get().total || 0;
+        return db.prepare("SELECT COUNT(*) AS total FROM workflow_events WHERE workflow_run_id <> 'server'").get().total || 0;
+      case 'server':
+        return db.prepare("SELECT COUNT(*) AS total FROM workflow_events WHERE workflow_run_id = 'server'").get().total || 0;
       default:
         return 0;
     }

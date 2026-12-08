@@ -130,6 +130,7 @@
     "resolvedOnly": "Resolved only",
     "scan": "Scan",
     "inventory": "Inventory",
+    "serverErrors": "Server errors",
     "resolveQueue": "Resolve Queue",
     "auditLogs": "Audit Logs",
     "auditLogsNotLoaded": "Audit logs not loaded.",

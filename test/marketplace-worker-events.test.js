@@ -55,7 +55,8 @@ test('event registry has unique event types and required routing metadata', () =
     assert.ok(definition.eventType);
     assert.ok(definition.scope);
     assert.ok(definition.table);
-    assert.ok(definition.workerTypes.length > 0);
+    // events the server writes about itself (server_error) have no worker type
+    assert.ok(definition.workerTypes.length > 0 || definition.origin === 'server');
     assert.ok(definition.channels.length > 0);
   }
 });
