@@ -775,7 +775,7 @@ async function runCycle(page, db, options, lifecycle = null) {
     maxItemsTarget: targetLabel,
     outcomeCounts,
     counts,
-    items: storedResults.map((result) => {
+    items: storedResults.map((result, index) => {
       const row = result.row;
       return {
         outcome: result.outcome,
@@ -785,6 +785,8 @@ async function runCycle(page, db, options, lifecycle = null) {
         cardText: row.card_text,
         detailStatus: row.detail_status,
         lastSeenRank: row.last_seen_rank,
+        // the card's photos, so a task's worker can hand them to the host
+        photos: (items[index]?.photos || []).slice(0, 4),
       };
     }),
   };

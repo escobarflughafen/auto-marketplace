@@ -98,6 +98,7 @@ const COVERED_POSTGRES_EXPORTS = new Set([
   'listWorkerWorkflowEvents',
   'listEventRegistry',
   'countEventRegistry',
+  'getEventRegistryEvent',
   'runTransaction',
 ]);
 

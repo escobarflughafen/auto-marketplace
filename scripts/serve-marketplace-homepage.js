@@ -48,6 +48,7 @@ const {
   listPurchaseHistoryEvents,
   listEventRegistry,
   countEventRegistry,
+  getEventRegistryEvent,
   appendListingEvent,
   getListingEvents,
   appendWorkflowEvent,
@@ -4344,7 +4345,8 @@ function buildMarketplaceTask(id, body = {}) {
         kind,
         workflowLabel: 'Facebook explore',
         source: 'search',
-        query: seedQueries[0],
+        // the task's label; the worker searches every seed and its random walks
+        query: seedQueries.join(', ').slice(0, 300),
         seedQueries,
         area,
         radiusKm,
@@ -4930,7 +4932,19 @@ async function listListingMediaAsync(db, listingId) {
 function listingPhotoItem(row) {
   const url = /^https:\/\//i.test(row.source_url) ? row.source_url : formatPathLink(row.artifact_path);
   if (!url || row.media_type !== 'image') return null;
-  return { url, alt: row.alt_text || '', major: Boolean(row.metadata?.major) };
+  return {
+    url,
+    alt: row.alt_text || '',
+    major: Boolean(row.metadata?.major),
+    ...(row.media_key === 'search_card:0' && { card: true }),
+  };
+}
+
+// a listing's photos for its pane: the search card's thumbnail only while it has no
+// photos of its own (from a resolve)
+function listingPanePhotos(rows) {
+  const items = rows.map(listingPhotoItem).filter(Boolean);
+  return items.some((item) => !item.card) ? items.filter((item) => !item.card) : items;
 }
 
 async function projectQueuedDetail(client, attempt, worker, detail, postgresStore) {
@@ -4998,21 +5012,82 @@ async function projectQueuedDetail(client, attempt, worker, detail, postgresStor
 }
 
 // One listing event, trimmed for the activity list (the full content stays in the audit log).
+// The price shown on a search card: "US$ 12 | Title | Place" -> "US$ 12"
+function cardTextPrice(cardText) {
+  const first = String(cardText || '').split('|')[0].trim();
+  return /\d/.test(first) && /[$€£¥₩]|free/i.test(first) && first.length <= 24 ? first : '';
+}
+
+// One line of a listing's timeline, with the few facts worth showing (never the page HTML).
 function listingActivityEvent(row) {
   const content = row.content && typeof row.content === 'object' ? row.content : parseSafeJsonObject(row.content_json);
   const error = String(row.error || content.errorMessage || '');
+  const detail = content.detail && typeof content.detail === 'object' ? content.detail : {};
+  const details = {
+    strategy: String(content.strategy || ''),
+    rank: Number.isInteger(content.rank) ? content.rank : null,
+    price: String(detail.price || content.price || cardTextPrice(content.cardText) || ''),
+    previousPrice: String(detail.previousPrice || ''),
+    sourceKeyword: String(content.sourceKeyword || ''),
+    querySource: String(content.querySource || ''),
+    round: Number.isInteger(content.exploreRound) ? content.exploreRound : null,
+  };
   return {
+    source: 'listing',
     eventId: row.event_id,
     eventType: row.event_type,
     eventAt: row.event_at,
     status: row.status || '',
     taskId: row.workflow_run_id || '',
     workerId: row.worker_id || '',
+    actor: '',
     attempt: Number(row.attempt) || 0,
     error,
-    errorCode: content.errorCode || classifyErrorCode(error),
+    errorCode: error ? (content.errorCode || classifyErrorCode(error)) : '',
     outcome: content.outcome || '',
+    willRetry: content.willRetry === true,
+    details: Object.fromEntries(Object.entries(details).filter(([, value]) => value !== '' && value !== null)),
   };
+}
+
+// The resolve queue's record of the listing: added, requeued, cleared, dismissed, and by whom.
+function resolveQueueActivityEvent(row) {
+  const content = row.content && typeof row.content === 'object' ? row.content : parseSafeJsonObject(row.content_json);
+  return {
+    source: 'resolve_queue',
+    eventId: row.event_id,
+    eventType: row.event_type,
+    eventAt: row.event_at,
+    status: row.status || '',
+    taskId: row.workflow_run_id || '',
+    workerId: '',
+    actor: row.actor || '',
+    attempt: 0,
+    error: row.error || '',
+    errorCode: row.error ? classifyErrorCode(row.error) : '',
+    outcome: '',
+    willRetry: false,
+    details: content.previousStatus ? { previousStatus: String(content.previousStatus) } : {},
+  };
+}
+
+// listing events + resolve queue events, newest first, each with the task behind it
+// (kind, query, explore seed or random walk) when there is one
+async function listingTimeline({ listingEvents, queueEvents, taskSummaries, limit }) {
+  const events = [
+    ...listingEvents.map(listingActivityEvent),
+    ...queueEvents.map(resolveQueueActivityEvent),
+  ].sort((left, right) => String(right.eventAt).localeCompare(String(left.eventAt))).slice(0, limit);
+  let tasks = new Map();
+  try {
+    tasks = await taskSummaries(events.map((event) => event.taskId));
+  } catch (_) {
+    // the timeline still shows without task context (e.g. a database without the task tables)
+  }
+  return events.map((event) => {
+    const task = tasks.get(event.taskId);
+    return task ? { ...event, task } : event;
+  });
 }
 
 // A resolve that failed goes on the listing's timeline (and the task's events, under the
@@ -5111,6 +5186,25 @@ async function projectTaskResults(client, attempt, worker, observations, detail,
       cardText: String(observation.text || '').slice(0, 4000),
       price: String(observation.price || '').slice(0, 100),
       rank: Number.isSafeInteger(observation.rank) ? observation.rank : null,
+      // an explore cycle: which of its searches found the listing, a seed or a random walk
+      ...(typeof observation.querySource === 'string' && observation.querySource && { querySource: observation.querySource.slice(0, 60) }),
+      ...(Number.isSafeInteger(observation.round) && { exploreRound: observation.round }),
+      // the card's photo (listing_media), so a listing has a picture before it is resolved.
+      // One row per listing under a fixed key: card image URLs are re-signed on every
+      // page load, so a key from the URL would add a copy at each sighting. It sorts after
+      // the resolved page's own photos.
+      photos: (Array.isArray(observation.photos) ? observation.photos : [])
+        .filter((photo) => /^https:\/\//i.test(String(photo?.sourceUrl || '')) && String(photo.sourceUrl).length <= 2000)
+        .slice(0, 1)
+        .map((photo) => ({
+          mediaKey: 'search_card:0',
+          sourceUrl: String(photo.sourceUrl),
+          altText: String(photo.altText || '').slice(0, 300),
+          width: Number.isSafeInteger(photo.width) ? photo.width : 0,
+          height: Number.isSafeInteger(photo.height) ? photo.height : 0,
+          position: 99,
+          source: 'search_card',
+        })),
     };
     const session = { ...worker, session_id: taskId };
     const projected = postgresStore
@@ -5873,6 +5967,23 @@ function createServer(options) {
       return;
     }
 
+    // one audit event, in full: /api/events/listing/<event ID>
+    const eventDetailMatch = requestUrl.pathname.match(/^\/api\/events\/([a-z_]+)\/(.+)$/);
+    if (eventDetailMatch && request.method === 'GET') {
+      try {
+        const source = eventDetailMatch[1];
+        const eventId = decodeURIComponent(eventDetailMatch[2]);
+        const event = isPostgresRuntimeDb(db)
+          ? await db.stores.eventRegistry.getEventRegistryEvent(source, eventId)
+          : getEventRegistryEvent(db, source, eventId);
+        if (!event) writeJson(response, 404, { error: 'No such event.' });
+        else writeJson(response, 200, { event });
+      } catch (error) {
+        writeJson(response, error.statusCode || 500, { error: error.message });
+      }
+      return;
+    }
+
     if (requestUrl.pathname === '/api/events' && request.method === 'GET') {
       try {
         const requestedSource = requestUrl.searchParams.get('source') || 'all';
@@ -5889,14 +6000,20 @@ function createServer(options) {
           0,
           source === 'all' ? Math.max(0, EVENT_REGISTRY_ALL_SOURCE_WINDOW - limit) : Number.MAX_SAFE_INTEGER,
         );
+        // narrowing: one listing (or record / run), one event type, one task
+        const filters = {
+          subject: requestUrl.searchParams.get('subject') || '',
+          eventType: requestUrl.searchParams.get('type') || '',
+          taskId: requestUrl.searchParams.get('task') || '',
+        };
         const total = isPostgresRuntimeDb(db)
-          ? await db.stores.eventRegistry.countEventRegistry({ source })
-          : countEventRegistry(db, { source });
+          ? await db.stores.eventRegistry.countEventRegistry({ source, ...filters })
+          : countEventRegistry(db, { source, ...filters });
         const effectiveTotal = source === 'all' ? Math.min(total, EVENT_REGISTRY_ALL_SOURCE_WINDOW) : total;
         writeJson(response, 200, {
           events: isPostgresRuntimeDb(db)
-            ? await db.stores.eventRegistry.listEventRegistry({ source, limit, offset })
-            : listEventRegistry(db, { source, limit, offset }),
+            ? await db.stores.eventRegistry.listEventRegistry({ source, limit, offset, ...filters })
+            : listEventRegistry(db, { source, limit, offset, ...filters }),
           total: effectiveTotal,
           rawTotal: total,
           limit,
@@ -6285,7 +6402,7 @@ function createServer(options) {
         return;
       }
       const rows = await listListingMediaAsync(db, listingId);
-      writeJson(response, 200, { items: rows.map(listingPhotoItem).filter(Boolean) });
+      writeJson(response, 200, { items: listingPanePhotos(rows) });
       return;
     }
 
@@ -6307,11 +6424,25 @@ function createServer(options) {
     const listingEventsMatch = requestUrl.pathname.match(/^\/api\/listings\/([^/]+)\/events$/);
     if (listingEventsMatch && request.method === 'GET') {
       const listingId = decodeURIComponent(listingEventsMatch[1]).trim();
-      const limit = normalizeBoundedInteger(requestUrl.searchParams.get('limit'), 15, 1, 100);
-      const rows = isPostgresRuntimeDb(db)
-        ? await db.stores.workerEvents.getListingEvents(listingId, { limit })
-        : getListingEvents(db, listingId, { limit });
-      writeJson(response, 200, { listingId, events: rows.map(listingActivityEvent) });
+      const limit = normalizeBoundedInteger(requestUrl.searchParams.get('limit'), 15, 1, 200);
+      const [listingEvents, queueEvents] = await Promise.all([
+        isPostgresRuntimeDb(db)
+          ? db.stores.workerEvents.getListingEvents(listingId, { limit })
+          : getListingEvents(db, listingId, { limit }),
+        listResolveQueueEventsAsync(db, { listingId, limit }),
+      ]);
+      const events = await listingTimeline({
+        listingEvents,
+        queueEvents,
+        taskSummaries: async (ids) => (await getTaskStore()).summaries(ids),
+        limit,
+      });
+      writeJson(response, 200, {
+        listingId,
+        events,
+        // a full page means there may be older events behind it
+        more: listingEvents.length >= limit || queueEvents.length >= limit,
+      });
       return;
     }
 
@@ -6932,6 +7063,7 @@ if (require.main === module) {
 
 module.exports = {
   projectTaskFailure,
+  projectTaskResults,
   parseArgs,
   normalizeWorkflowArgs,
   argsWithoutManagedWorkerId,

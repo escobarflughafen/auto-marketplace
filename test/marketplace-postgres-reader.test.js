@@ -88,7 +88,9 @@ test('createMarketplacePostgresReader reads result stats per currency in one pas
   assert.equal(stats.priceMedian, null);
   const [cad, cny] = stats.priceByCurrency;
   assert.equal(cad.priceMedian, 500);
-  assert.equal(cad.priceHistogram.length, 6);
+  assert.deepEqual(cad.priceHistogram.map((bin) => [bin.min, bin.max, bin.count]), [
+    [100, 200, 1], [200, 300, 0], [300, 400, 0], [400, 500, 0], [500, 600, 1], [600, 700, 1],
+  ], 'round bin edges over the prices');
   assert.equal(cny.priceAverage, 900.5);
   assert.deepEqual(cny.priceHistogram, [{ min: 900.5, max: 900.5, count: 2 }]);
   assert.deepEqual(stats.statusCounts, [['done', 3]]);

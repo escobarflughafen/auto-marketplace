@@ -10,6 +10,7 @@ const { createMarketplaceTaskBrowser } = require('./marketplace-browser-jobs');
 const { DatabaseSync } = require('node:sqlite');
 const { listedAgoToUnixRange } = require('./marketplace-listed-time-normalizer');
 const { RemoteWorkerApiClient } = require('./remote-worker-api-client');
+const { buildFacebookExploreAdapterArgs, runExploreCycle } = require('./marketplace-facebook-explorer');
 const {
   listListingMedia,
 } = require('./marketplace-homepage-db');
@@ -529,6 +530,24 @@ function taskSite(task) {
 // can take them; its Facebook readiness is then tracked apart from its own site's.
 function runsPublicFacebook(entry) {
   return entry.jobKinds.includes('resolve_backlog_listing') || entry.jobKinds.includes('collect_search_results');
+}
+
+// The card's main photo for an observation: the first https image big enough to be the
+// item rather than an icon (else the first). One per listing keeps a long explore cycle's
+// hand-in small; the resolver captures the full set later.
+function cardPhotos(photos) {
+  const usable = (Array.isArray(photos) ? photos : [])
+    .filter((photo) => /^https:\/\//i.test(String(photo?.sourceUrl || photo?.url || '')) && String(photo.sourceUrl || photo.url).length <= 2000);
+  const main = usable.find((photo) => Number(photo.width) >= 80 && Number(photo.height) >= 80) || usable[0];
+  if (!main) return [];
+  return [{
+    sourceUrl: String(main.sourceUrl || main.url),
+    altText: String(main.altText || main.alt || '').slice(0, 300),
+    width: Number(main.width) || 0,
+    height: Number(main.height) || 0,
+    position: 0,
+    source: String(main.source || 'search_card').slice(0, 40),
+  }];
 }
 
 class RemoteWorkerRuntime {
@@ -1443,12 +1462,52 @@ class RemoteWorkerRuntime {
       };
     }
     if (task.taskType !== 'collect_search_results') throw new Error('Unsupported task type.');
+    const payload = task.payload || {};
+    // a Facebook explore runs its whole cycle here: every seed, each followed by its
+    // random walks, one search after another in the same browser
+    if (task.strategy === 'facebook_explore' && Array.isArray(payload.seedQueries) && payload.seedQueries.length) {
+      const cycle = await runExploreCycle({
+        seedQueries: payload.seedQueries,
+        randomWalksBetweenSeeds: Number.isInteger(payload.randomWalksBetweenSeeds) ? payload.randomWalksBetweenSeeds : 1,
+        // a stopping or draining worker ends the cycle and hands in what it found so far
+        shouldStop: () => this.shutdownRequested || this.drainRequested,
+        runRound: async (query, { round }) => (await this.runCollectorAdapter(entry, task, `${leaseId}:${round}`, buildFacebookExploreAdapterArgs({
+          query,
+          area: payload.area || '',
+          radiusKm: Number.isInteger(payload.radiusKm) ? payload.radiusKm : null,
+          maxItems: Number.isInteger(payload.maxItems) ? payload.maxItems : 60,
+        }))).observations,
+      });
+      return {
+        observations: cycle.observations,
+        profileId: entry.profileId,
+        ...(cycle.blocked && { blocked: true }),
+        result: {
+          count: cycle.observations.length,
+          stopReason: cycle.stopReason,
+          rounds: cycle.rounds.map(({ round, query, querySource, count, added, error }) => ({
+            round, query: String(query).slice(0, 120), querySource, count, ...(added !== undefined && { added }), ...(error && { error }),
+          })),
+          ...(cycle.error && { error: cycle.error.slice(0, 300) }),
+        },
+      };
+    }
+    const { observations, stopReason } = await this.runCollectorAdapter(entry, task, leaseId, payload.adapterArgs);
+    return {
+      observations,
+      profileId: entry.profileId,
+      result: { count: observations.length, stopReason },
+    };
+  }
+
+  // one run of the site's collector script (one search, or one homepage pass)
+  async runCollectorAdapter(entry, task, runKey, adapterArgs) {
     const facebook = ['facebook_homepage', 'facebook_search', 'facebook_explore'].includes(task.strategy);
     const paths = this.collectorAdapterPaths(facebook ? task.strategy : 'goofish_search');
-    const adapterRunId = `leased-${facebook ? 'facebook' : 'goofish'}:${leaseId}`;
+    const adapterRunId = `leased-${facebook ? 'facebook' : 'goofish'}:${runKey}`;
     await fs.promises.mkdir(path.dirname(paths.adapterDbPath), { recursive: true });
     const args = [
-      ...task.payload.adapterArgs,
+      ...adapterArgs,
       '--db-path', paths.adapterDbPath,
       '--worker-id', adapterRunId,
       '--log-file', paths.logFile,
@@ -1465,6 +1524,7 @@ class RemoteWorkerRuntime {
         text: String(item.cardText || item.text || '').slice(0, 1200),
         price: String(item.price || '').slice(0, 100),
         rank: item.lastSeenRank ?? item.rank ?? (idx + 1),
+        photos: cardPhotos(item.photos),
       }));
     } else {
       const { listingEvents } = readCollectorRunEvents(paths.adapterDbPath, adapterRunId);
@@ -1480,11 +1540,7 @@ class RemoteWorkerRuntime {
     if (observations.length !== cycleSummary.totalCollected) {
       throw new Error('Collected listings are missing from the worker event store.');
     }
-    return {
-      observations,
-      profileId: entry.profileId,
-      result: { count: observations.length, stopReason: cycleSummary.collectionStats.stopReason },
-    };
+    return { observations, stopReason: cycleSummary.collectionStats.stopReason };
   }
 
   async runLeasedBrowserTask(attempt) {
@@ -1516,9 +1572,11 @@ class RemoteWorkerRuntime {
       let output;
       try {
         const executed = await this.executeLeasedBrowserTask(task, attempt.leaseId, entry?.profileId || '');
-        const { profileId: usedProfile, ...payload } = executed;
+        const { profileId: usedProfile, blocked, ...payload } = executed;
         output = payload;
-        if (usedProfile && (output.detail || output.observations?.length)) {
+        // an explore cycle that ended on a blocked browser still hands in what it found
+        if (usedProfile && blocked) this.rememberHostReadiness(usedProfile, site, 'blocked');
+        else if (usedProfile && (output.detail || output.observations?.length)) {
           this.rememberHostReadiness(usedProfile, site, 'ready');
         }
       } catch (error) {
@@ -1834,6 +1892,7 @@ if (require.main === module) {
 
 module.exports = {
   parseArgs,
+  cardPhotos,
   loadWorkerToken,
   RemoteWorkerRuntime,
   collectorDbNameForStrategy,

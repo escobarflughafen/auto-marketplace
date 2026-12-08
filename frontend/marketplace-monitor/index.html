@@ -31,7 +31,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=event-gaps-20261208">
+  <link rel="stylesheet" href="/app/styles.css?v=task-detail-20261208">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -457,6 +457,7 @@
             </select>
           </label>
           <button type="button" class="secondary" id="eventRegistryRefreshButton">{{t:index.refresh}}</button>
+          <span class="audit-filter" id="eventRegistryFilter" hidden></span>
         </div>
         <section class="history-table-section">
           <div class="history-table-header">
@@ -948,6 +949,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=event-gaps-20261208"></script>
+  <script type="module" src="/app/app.js?v=task-detail-20261208"></script>
 </body>
 </html>

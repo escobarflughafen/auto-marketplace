@@ -122,86 +122,96 @@ function pickRandomItem(items, rng = Math.random) {
   return items[Math.floor(clamped * items.length)];
 }
 
-function chooseNextExploreRound({
+// Stop reasons that mean the browser cannot go on (signed out, a challenge, blocked):
+// the rest of the cycle would fail the same way.
+const BLOCKING_STOP_REASONS = new Set(['auth_required', 'no_results_signed_out', 'challenge', 'access_blocked', 'browser_crashed']);
+const MAX_CYCLE_OBSERVATIONS = 2000;
+
+function isBlockingRoundError(error) {
+  return Boolean(error?.stopsRun)
+    || String(error?.collectorStopReason || '').split(',').some((reason) => BLOCKING_STOP_REASONS.has(reason.trim()));
+}
+
+// One explore run, in one browser session: each seed in turn, and after each seed its
+// random walks, every walk searching a title from the previous search's results, until
+// the last seed (and its walks) has been searched.
+//   runRound(query) -> observations of that search ({ listingId, title, ... })
+//   shouldStop() -> true to end the run before its next search (the worker is stopping)
+// -> { observations (distinct listings, each with the query, querySource and round that
+//    first found it), rounds (one line per search), stopReason }
+async function runExploreCycle({
   seedQueries = [],
   randomWalksBetweenSeeds = DEFAULT_RANDOM_WALKS_BETWEEN_SEEDS,
-  state = {},
-  bagKeyword = '',
+  runRound,
   rng = Math.random,
+  maxObservations = MAX_CYCLE_OBSERVATIONS,
+  shouldStop = () => false,
+  log = () => {},
 }) {
   const seeds = parseSeedQueries(seedQueries);
-  if (!seeds.length) {
-    throw new Error('Facebook explore requires at least one seed keyword.');
-  }
-  const current = parseExplorerState(state);
-  const roundNumber = (Number.isInteger(current.roundNumber) ? current.roundNumber : 0) + 1;
-  const seedIndex = Number.isInteger(current.seedIndex) && current.seedIndex >= 0 ? current.seedIndex : 0;
-  const walksLeft = Number.isInteger(current.randomWalksRemaining) && current.randomWalksRemaining > 0
-    ? current.randomWalksRemaining
-    : 0;
-  const lastQueryKey = normalizeKeywordText(current.lastQuery || '').toLowerCase();
-  const rawCandidates = Array.isArray(current.randomWalkCandidates)
-    ? current.randomWalkCandidates.map((item) => normalizeKeywordText(item)).filter(Boolean)
-    : [];
+  if (!seeds.length) throw new Error('Facebook explore requires at least one seed keyword.');
+  if (typeof runRound !== 'function') throw new Error('runExploreCycle requires runRound(query).');
+  const walks = Number.isInteger(randomWalksBetweenSeeds)
+    ? Math.min(MAX_RANDOM_WALKS_BETWEEN_SEEDS, Math.max(0, randomWalksBetweenSeeds))
+    : DEFAULT_RANDOM_WALKS_BETWEEN_SEEDS;
+  const observations = [];
+  const seen = new Set();
+  const visited = new Set();
+  const rounds = [];
+  let lastError = null;
+  let stopReason = 'completed';
 
-  if (walksLeft > 0) {
-    const distinctCandidates = rawCandidates.filter((item) => item.toLowerCase() !== lastQueryKey);
-    const pool = distinctCandidates.length ? distinctCandidates : rawCandidates;
-    const candidate = pickRandomItem(pool, rng);
-    if (candidate) {
-      const nextWalks = walksLeft - 1;
-      return {
-        query: candidate,
-        querySource: 'round_random_walk',
-        roundNumber,
-        nextState: {
-          ...current,
-          roundNumber,
-          seedIndex,
-          randomWalksRemaining: nextWalks,
-          lastQuery: candidate,
-          lastQuerySource: 'round_random_walk',
-        },
-      };
+  async function search(query, querySource, seedIndex) {
+    const round = rounds.length + 1;
+    visited.add(query.toLowerCase());
+    let found;
+    try {
+      found = await runRound(query, { round, querySource, seedIndex });
+    } catch (error) {
+      lastError = error;
+      rounds.push({ round, query, querySource, seedIndex, count: 0, error: String(error?.message || error).slice(0, 300) });
+      log(`explore_round_failed round=${round} query_source=${querySource} error=${error?.message || error}`);
+      if (isBlockingRoundError(error)) throw error;
+      return null;
     }
-
-    const fallback = normalizeKeywordText(bagKeyword);
-    if (fallback) {
-      const nextWalks = walksLeft - 1;
-      return {
-        query: fallback,
-        querySource: 'round_random_walk_bag_fallback',
-        roundNumber,
-        nextState: {
-          ...current,
-          roundNumber,
-          seedIndex,
-          randomWalksRemaining: nextWalks,
-          lastQuery: fallback,
-          lastQuerySource: 'round_random_walk_bag_fallback',
-        },
-      };
+    let added = 0;
+    for (const observation of found || []) {
+      if (!observation?.listingId || seen.has(observation.listingId)) continue;
+      if (observations.length >= maxObservations) break;
+      seen.add(observation.listingId);
+      observations.push({ ...observation, query: observation.query || query, querySource, round });
+      added += 1;
     }
+    rounds.push({ round, query, querySource, seedIndex, count: (found || []).length, added });
+    return found || [];
   }
 
-  const normalizedSeedIndex = seedIndex % seeds.length;
-  const query = seeds[normalizedSeedIndex];
-  const nextSeedIndex = (normalizedSeedIndex + 1) % seeds.length;
-  const nextWalks = Math.max(0, Number.isInteger(randomWalksBetweenSeeds) ? randomWalksBetweenSeeds : 0);
-  const querySource = seeds.length > 1 ? 'seed_round_robin' : 'seed';
-  return {
-    query,
-    querySource,
-    roundNumber,
-    nextState: {
-      ...current,
-      roundNumber,
-      seedIndex: nextSeedIndex,
-      randomWalksRemaining: nextWalks,
-      lastQuery: query,
-      lastQuerySource: querySource,
-    },
-  };
+  try {
+    cycle: for (let seedIndex = 0; seedIndex < seeds.length; seedIndex += 1) {
+      if (observations.length >= maxObservations) { stopReason = 'observation_cap'; break; }
+      if (shouldStop()) { stopReason = 'stopped'; break; }
+      const seedResults = await search(seeds[seedIndex], seeds.length > 1 ? 'seed_round_robin' : 'seed', seedIndex);
+      let candidates = seedResults ? extractRandomWalkCandidates(seedResults) : [];
+      for (let walk = 0; walk < walks; walk += 1) {
+        if (observations.length >= maxObservations) { stopReason = 'observation_cap'; break cycle; }
+        if (shouldStop()) { stopReason = 'stopped'; break cycle; }
+        const next = pickRandomItem(candidates.filter((item) => !visited.has(item.toLowerCase())), rng);
+        if (!next) break;
+        const walkResults = await search(next, 'round_random_walk', seedIndex);
+        const fresh = walkResults ? extractRandomWalkCandidates(walkResults) : [];
+        // the walk goes on from what this search found; a search that found nothing
+        // leaves the walk on the previous results
+        if (fresh.length) candidates = fresh;
+      }
+    }
+  } catch (error) {
+    // a blocked browser ends the cycle; what was found before it still counts
+    if (!observations.length) throw error;
+    stopReason = error.collectorStopReason || 'blocked';
+    return { observations, rounds, stopReason, blocked: true, error: String(error?.message || error) };
+  }
+  if (!rounds.some((round) => !round.error) && lastError) throw lastError;
+  return { observations, rounds, stopReason };
 }
 
 module.exports = {
@@ -215,5 +225,6 @@ module.exports = {
   extractRandomWalkCandidates,
   buildFacebookExploreAdapterArgs,
   parseExplorerState,
-  chooseNextExploreRound,
+  MAX_CYCLE_OBSERVATIONS,
+  runExploreCycle,
 };

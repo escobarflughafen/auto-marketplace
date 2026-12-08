@@ -1033,7 +1033,7 @@ async function runRound(page, db, options, state, apiCapture) {
     collectionStats,
     maxItemsTarget: targetLabel,
     outcomeCounts,
-    items: storedResults.map((result) => ({
+    items: storedResults.map((result, index) => ({
       outcome: result.outcome,
       listingId: result.row.listing_id,
       href: result.row.href,
@@ -1043,6 +1043,8 @@ async function runRound(page, db, options, state, apiCapture) {
       cardText: result.row.card_text,
       detailStatus: result.row.detail_status,
       lastSeenRank: result.row.last_seen_rank,
+      // the card's photos, so a task's worker can hand them to the host
+      photos: (items[index]?.photos || []).slice(0, 4),
     })),
   };
 

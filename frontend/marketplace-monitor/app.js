@@ -1,7 +1,8 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=event-gaps-20261208';
+import { bindTaskQueue } from './task-queue.js?v=task-detail-20261208';
+import { auditFilterLabel, auditListParams, auditRouteHash, hasAuditListFilter, parseAuditRoute } from './audit-route.js?v=audit-links-20261208';
 import { bindLocalWorkers } from './local-workers.js?v=no-poll-flash-20261206';
-import { createListingsViewer } from './listings-viewer.js?v=event-gaps-20261208';
+import { createListingsViewer } from './listings-viewer.js?v=price-bins-20261208';
 import { bindArrowNavigation, fetchListingDescription, isTopDialog, stepListItem, stepTableRow } from './modal-nav.js?v=arrow-nav-20261208';
 import {
   listingDisplayTitle,
@@ -116,6 +117,7 @@ const store = {
   eventRegistry: [],
   purchaseHistoryLoaded: false,
   eventRegistryLoaded: false,
+  auditFilter: {},
   workflowsLoaded: false,
   savedQueryOverviewMode: localStorage.getItem(SAVED_QUERY_OVERVIEW_MODE_STORAGE_KEY) === 'all' ? 'all' : 'pinned',
   workflowContinuousRefresh: localStorage.getItem(WORKFLOW_CONTINUOUS_REFRESH_STORAGE_KEY) === 'true',
@@ -2957,7 +2959,8 @@ async function requestAuditLogs(_url, _config, params = {}) {
   const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
   const offset = (page - 1) * size;
   const source = els.eventRegistrySourceSelect?.value || 'all';
-  const payload = await fetchJson(`/api/events?source=${encodeURIComponent(source)}&limit=${size}&offset=${offset}`);
+  const narrowing = auditListParams(store.auditFilter);
+  const payload = await fetchJson(`/api/events?source=${encodeURIComponent(source)}&limit=${size}&offset=${offset}${narrowing ? `&${narrowing}` : ''}`);
   store.eventRegistry = payload.events || [];
   store.eventRegistryLoaded = true;
   const total = payload.total || store.eventRegistry.length;
@@ -2969,6 +2972,7 @@ async function requestAuditLogs(_url, _config, params = {}) {
       : '';
     els.eventRegistryMeta.textContent = `${start}-${end} of ${total}${boundedText} ${source === 'all' ? '' : source} audit logs`;
   }
+  renderAuditFilterChip();
   return {
     data: eventRegistryTableData(store.eventRegistry),
     last_page: Math.max(1, Math.ceil(total / size)),
@@ -3046,9 +3050,68 @@ function openAuditDetail(event) {
   ].filter((entry) => entry[1] !== undefined && entry[1] !== null && entry[1] !== '');
   els.auditDetailTableBody.innerHTML = rows.map(([label, value]) => (
     `<tr><th>${html(label)}</th><td>${html(value)}</td></tr>`
-  )).join('');
+  )).join('') + auditDetailLinksHtml(event);
   els.auditPayloadOutput.value = JSON.stringify(event.data || {}, null, 2);
   if (!els.auditDetailDialog.open) els.auditDetailDialog.showModal();
+  // the address bar names the open event, so it can be shared or reopened
+  if (normalizeRoute(window.location.hash) === '/review' && event.source && event.event_id) {
+    replaceAuditRoute({ ...store.auditFilter, source: els.eventRegistrySourceSelect?.value || store.auditFilter.source, event: event.event_id, eventSource: event.source });
+  }
+}
+
+const LISTING_SUBJECT_SOURCES = new Set(['listing', 'resolve', 'recommendation']);
+
+function auditDetailLinksHtml(event) {
+  const links = [];
+  const subject = String(event.subject_id || '');
+  if (subject && LISTING_SUBJECT_SOURCES.has(event.source)) {
+    links.push(`<a href="#/listings/${encodeURIComponent(subject)}">Open item</a>`);
+    links.push(`<a href="${html(auditRouteHash({ subject }))}">All events of this item</a>`);
+  }
+  const taskId = String(event.data?.workflow_run_id || '');
+  if (taskId && taskId !== 'server') {
+    links.push(`<a href="${html(auditRouteHash({ task: taskId }))}">All events of this task</a>`);
+  }
+  return links.length ? `<tr><th>Links</th><td class="audit-detail-links">${links.join(' · ')}</td></tr>` : '';
+}
+
+// One event by its address: /api/events/<source>/<event ID>
+async function openAuditEventById(source, eventId) {
+  if (!source || source === 'all' || !eventId) return;
+  try {
+    const payload = await fetchJson(`/api/events/${encodeURIComponent(source)}/${encodeURIComponent(eventId)}`);
+    if (payload?.event) openAuditDetail(eventRegistryTableData([payload.event])[0]);
+  } catch (error) {
+    if (els.eventRegistryMeta) els.eventRegistryMeta.textContent = `Event ${eventId} could not be found.`;
+  }
+}
+
+// keeps #/review?… in step with the page without a navigation
+function replaceAuditRoute(filter) {
+  const { eventSource, ...rest } = filter;
+  const route = { ...rest };
+  // an event names its own source; the list keeps the select's
+  if (route.event && eventSource) route.source = eventSource;
+  if (route.source === 'all') delete route.source;
+  window.history.replaceState(null, '', auditRouteHash(route));
+}
+
+function renderAuditFilterChip() {
+  const holder = document.getElementById('eventRegistryFilter');
+  if (!holder) return;
+  const filter = store.auditFilter || {};
+  if (!hasAuditListFilter(filter)) {
+    holder.hidden = true;
+    holder.innerHTML = '';
+    return;
+  }
+  holder.hidden = false;
+  holder.innerHTML = `<span class="audit-filter-chip">Filtered: ${html(auditFilterLabel(filter))}`
+    + ' <button type="button" class="secondary audit-filter-clear" aria-label="Clear filter">Clear</button></span>';
+  holder.querySelector('.audit-filter-clear')?.addEventListener('click', () => {
+    const source = els.eventRegistrySourceSelect?.value || 'all';
+    window.location.hash = auditRouteHash(source === 'all' ? {} : { source });
+  });
 }
 
 function renderEventRegistry() {
@@ -7077,7 +7140,18 @@ function activateRouteView(routePath, options = {}) {
   if (route.historyView) {
     setHistoryView(route.historyView);
   }
-  updateLocationRoute(normalized, options);
+  if (normalized === '/review') {
+    const auditFilter = parseAuditRoute(window.location.hash);
+    store.auditFilter = auditFilter;
+    const select = els.eventRegistrySourceSelect;
+    if (select) {
+      const wanted = auditFilter.event ? (select.value || 'all') : (auditFilter.source || 'all');
+      if ([...select.options].some((option) => option.value === wanted)) select.value = wanted;
+    }
+    updateLocationRoute(auditRouteHash(auditFilter).slice(1), options);
+  } else {
+    updateLocationRoute(normalized, options);
+  }
   taskQueue.setActive(route.panel === 'opsPanel' && hasApiToken());
   localWorkers.setActive(route.panel === 'workersPanel' && hasApiToken());
   if (route.panel === 'opsPanel') {
@@ -7105,6 +7179,8 @@ async function runRouteLoader(routePath) {
   }
   if (route.panel === 'reviewPanel') {
     await loadEventRegistry();
+    const { source, event } = store.auditFilter || {};
+    if (event) await openAuditEventById(source, event);
   } else if (route.panel === 'historyPanel') {
     if (route.historyView === 'recommendationsView') {
       await loadRecommendations({ refreshBacklog: false });
@@ -7418,6 +7494,9 @@ function bindEvents() {
     }
   });
   els.eventRegistrySourceSelect?.addEventListener('change', async () => {
+    const { event: _openEvent, ...narrowing } = store.auditFilter || {};
+    store.auditFilter = { ...narrowing, source: els.eventRegistrySourceSelect.value };
+    replaceAuditRoute(store.auditFilter);
     try {
       await loadEventRegistry();
     } catch (error) {
@@ -7432,6 +7511,12 @@ function bindEvents() {
     }
   });
   document.getElementById('auditDetailCloseButton')?.addEventListener('click', () => els.auditDetailDialog?.close());
+  els.auditDetailDialog?.addEventListener('close', () => {
+    if (normalizeRoute(window.location.hash) !== '/review') return;
+    const { event: _open, ...filter } = store.auditFilter || {};
+    store.auditFilter = filter;
+    replaceAuditRoute({ ...filter, source: els.eventRegistrySourceSelect?.value || filter.source });
+  });
   document.getElementById('recommendationDetailCloseButton')?.addEventListener('click', () => {
     store.recommendationDetailItemKey = '';
     els.recommendationDetailDialog?.close();

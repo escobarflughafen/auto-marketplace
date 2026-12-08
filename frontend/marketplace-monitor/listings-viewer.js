@@ -21,6 +21,9 @@ import {
   fetchListingDescription,
   stepTableRow,
 } from './modal-nav.js?v=arrow-nav-20261208';
+import { foldTimeline, timelineLineHtml } from './listing-timeline.js?v=audit-links-20261208';
+import { auditRouteHash } from './audit-route.js?v=audit-links-20261208';
+import { priceHistogram, typicalPriceRange } from './price-histogram.mjs?v=price-bins-20261208';
 
 const SORT_BY_FIELD = {
   listing_id: 'id',
@@ -328,28 +331,6 @@ function median(values) {
     : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-function buildHistogram(values, requestedBins = 6) {
-  const numbers = (values || []).filter((value) => typeof value === 'number' && Number.isFinite(value));
-  if (!numbers.length) return [];
-  const min = Math.min(...numbers);
-  const max = Math.max(...numbers);
-  if (min === max) {
-    return [{ min, max, count: numbers.length }];
-  }
-  const binCount = Math.max(2, Math.min(requestedBins, numbers.length));
-  const width = (max - min) / binCount;
-  const bins = Array.from({ length: binCount }, (_item, index) => ({
-    min: min + width * index,
-    max: index === binCount - 1 ? max : min + width * (index + 1),
-    count: 0,
-  }));
-  for (const value of numbers) {
-    const index = Math.min(binCount - 1, Math.floor((value - min) / width));
-    bins[index].count += 1;
-  }
-  return bins;
-}
-
 function countBy(rows, field) {
   const counts = new Map();
   for (const row of rows || []) {
@@ -384,7 +365,8 @@ function renderBarRows(items) {
         + ` data-query-price-currency="${escapeHtml(item.currency || '')}"`
         + ` aria-label="Filter to ${escapeHtml(item.label)}"`
       : ' class="query-chart-row"';
-    return `<${tag}${buttonAttrs}>`
+    const rowClass = item.outlier ? ' is-outlier' : '';
+    return `<${tag}${buttonAttrs.replace('class="query-chart-row', `class="query-chart-row${rowClass}`)}>`
       + `<div class="query-chart-label">${escapeHtml(item.label)}</div>`
       + '<div class="query-chart-track">'
         + `<div class="query-chart-bar" style="width:${width}%"></div>`
@@ -394,10 +376,17 @@ function renderBarRows(items) {
   }).join('');
 }
 
+function priceBinLabel(bin, currency) {
+  if (bin.outlier === 'below') return `under ${formatListingMoney(bin.max, currency)}`;
+  if (bin.outlier === 'above') return `over ${formatListingMoney(bin.min, currency)}`;
+  return priceSpan({ priceMin: bin.min, priceMax: bin.max, currency });
+}
+
 function renderQueryResultChartHtml(stats = {}) {
   const priceCharts = priceGroups(stats).map((group) => {
     const histogram = (group.priceHistogram || []).map((bin) => ({
-      label: priceSpan({ priceMin: bin.min, priceMax: bin.max, currency: group.currency }),
+      label: priceBinLabel(bin, group.currency),
+      outlier: bin.outlier || '',
       value: bin.count,
       min: bin.min,
       max: bin.max,
@@ -437,17 +426,21 @@ function renderCompactPriceDistributionHtml(stats = {}) {
     + '</span>';
   }
   const maxCount = Math.max(...histogram.map((bin) => bin.count), 1);
-  const span = priceSpan(group);
+  const typical = typicalPriceRange(histogram);
+  const outliers = histogram.filter((bin) => bin.outlier).reduce((sum, bin) => sum + bin.count, 0);
+  const span = (typical ? priceSpan({ priceMin: typical.min, priceMax: typical.max, currency: group.currency }) : priceSpan(group))
+    + (outliers ? ` +${outliers}` : '');
+  const spanTitle = outliers ? `Most prices; ${outliers} more outside this range` : 'Price range';
   const bars = histogram.map((bin) => {
     const height = Math.max(16, Math.round((bin.count / maxCount) * 100));
-    const label = priceSpan({ priceMin: bin.min, priceMax: bin.max, currency: group.currency });
-    return '<span class="results-price-bar"'
+    const label = priceBinLabel(bin, group.currency);
+    return `<span class="results-price-bar${bin.outlier ? ' is-outlier' : ''}"`
       + ` style="height:${height}%" title="${escapeHtml(`${label}: ${bin.count}`)}"></span>`;
   }).join('');
   return '<span class="results-price-plot" aria-label="Price distribution">'
     + '<span class="results-price-plot-label">Price</span>'
     + `<span class="results-price-bars" aria-hidden="true">${bars}</span>`
-    + `<span class="results-price-span">${escapeHtml(span)}</span>`
+    + `<span class="results-price-span" title="${escapeHtml(spanTitle)}">${escapeHtml(span)}</span>`
   + '</span>';
 }
 
@@ -1676,7 +1669,7 @@ export function createListingsViewer(config = {}) {
       priceMax: Math.max(...values),
       priceAverage: average(values),
       priceMedian: median(values),
-      priceHistogram: buildHistogram(values),
+      priceHistogram: priceHistogram(values),
     }));
     const pricedCount = priceByCurrency.reduce((count, group) => count + group.pricedCount, 0);
     const pageResultStats = {
@@ -2065,74 +2058,36 @@ export function createListingsViewer(config = {}) {
       + `<p class="snapshot-description-text">${escapeHtml(text.trim())}</p></section>`);
   }
 
-  // What happened to the listing, newest first: sightings (repeats folded into one line),
-  // resolves, and failed resolves with their reason, so a listing still pending says why.
-  const ACTIVITY_LABELS = {
-    listing_observed: 'Seen by a collector',
-    detail_capture_started: 'Resolve started',
-    detail_capture_succeeded: 'Resolved',
-    detail_capture_bypassed: 'Resolved (no longer available)',
-    detail_capture_failed: 'Resolve failed',
-    detail_capture_interrupted: 'Resolve interrupted',
-    listing_unavailable: 'Unavailable',
-    content_changed: 'Details changed',
-  };
-  const ACTIVITY_ERROR_LABELS = {
-    server_error: 'Server error', signed_out: 'Signed out', login_wall: 'Login page shown',
-    blocked: 'Blocked or verification', listing_unavailable: 'Listing unavailable', no_results: 'No results',
-    timeout: 'Timed out', network: 'Network error', browser_closed: 'Browser closed or crashed',
-  };
+  // What happened to the listing, newest first: sightings (with the query and task that
+  // found it), resolves and their failures, and resolve-queue changes. Eight lines at
+  // first; "Show all" loads the rest.
   let activityRender = 0;
-  function foldActivity(events) {
-    const lines = [];
-    for (const event of events) {
-      const previous = lines[lines.length - 1];
-      if (previous && event.eventType === 'listing_observed' && previous.eventType === 'listing_observed') {
-        previous.count += 1;
-        previous.firstAt = event.eventAt;
-        previous.sawNew ||= event.outcome === 'new';
-        continue;
-      }
-      lines.push({ ...event, count: 1, firstAt: event.eventAt, sawNew: event.outcome === 'new' });
-    }
-    return lines;
-  }
-  function activityLineHtml(line) {
-    const label = ACTIVITY_LABELS[line.eventType] || line.eventType;
-    const when = line.count > 1
-      ? `${formatDate(line.firstAt)} – ${formatDate(line.eventAt)}`
-      : formatDate(line.eventAt);
-    const extra = [];
-    if (line.count > 1) extra.push(`${line.count} times`);
-    if (line.eventType === 'listing_observed' && line.sawNew) extra.push('includes first sighting');
-    if (line.eventType === 'detail_capture_failed') {
-      if (line.attempt) extra.push(`attempt ${line.attempt}`);
-      if (line.status === 'retrying') extra.push('will retry');
-    }
-    const reason = line.error
-      ? `<div class="snapshot-activity-error">${escapeHtml([ACTIVITY_ERROR_LABELS[line.errorCode], line.error].filter(Boolean).join(' — '))}</div>`
-      : '';
-    const tone = line.eventType === 'detail_capture_failed' ? ' is-failed' : '';
-    return `<li class="snapshot-activity-item${tone}"><span class="snapshot-activity-label">${escapeHtml(label)}</span>`
-      + `${extra.length ? ` <span class="snapshot-activity-extra">· ${escapeHtml(extra.join(' · '))}</span>` : ''}`
-      + `<div class="snapshot-activity-when">${escapeHtml(when || '')}</div>${reason}</li>`;
-  }
-  async function loadSnapshotActivity(row) {
+  async function loadSnapshotActivity(row, { all = false } = {}) {
     const listingId = row?.listing_id || '';
     const render = ++activityRender;
     if (!listingId) return;
-    let events = [];
+    let payload = {};
     try {
-      events = (await fetchJson(`/api/listings/${encodeURIComponent(listingId)}/events?limit=40`)).events || [];
+      payload = await fetchJson(`/api/listings/${encodeURIComponent(listingId)}/events?limit=${all ? 200 : 40}`);
     } catch (_) {
       return;
     }
+    const events = payload.events || [];
     if (render !== activityRender || state.selectedSnapshotListingId !== listingId || !events.length) return;
-    const lines = foldActivity(events).slice(0, 8);
+    const folded = foldTimeline(events);
+    const lines = all ? folded : folded.slice(0, 8);
+    const canShowMore = !all && (folded.length > lines.length || payload.more);
     els.snapshotDetails.querySelector('.snapshot-activity-section')?.remove();
     els.snapshotDetails.insertAdjacentHTML('beforeend', '<section class="snapshot-detail-section snapshot-activity-section">'
-      + '<h3 class="snapshot-section-heading">Recent activity</h3>'
-      + `<ol class="snapshot-activity-list">${lines.map(activityLineHtml).join('')}</ol></section>`);
+      + '<h3 class="snapshot-section-heading">Activity</h3>'
+      + `<ol class="snapshot-activity-list">${lines.map((line) => timelineLineHtml(line, { escapeHtml, formatDate, listingId })).join('')}</ol>`
+      + (canShowMore ? '<button type="button" class="snapshot-activity-more">Show all</button>' : '')
+      + (all && payload.more ? '<div class="snapshot-activity-when snapshot-activity-note">Showing the latest 200 events.</div>' : '')
+      + `<div class="snapshot-activity-footer"><a href="${escapeHtml(auditRouteHash({ subject: listingId }))}">All events of this item in the audit log</a></div>`
+      + '</section>');
+    els.snapshotDetails.querySelector('.snapshot-activity-more')?.addEventListener('click', () => {
+      void loadSnapshotActivity(row, { all: true });
+    });
   }
 
   // Left/Right: previous/next listing of the table, in its current order and pages.

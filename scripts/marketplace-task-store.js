@@ -6,12 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { normalizeTaskEnvelope } = require('./remote-worker-contracts');
 const { runPostgresTransaction } = require('./marketplace-postgres-runtime');
 const { classifyErrorCode } = require('./marketplace-error-codes');
-const {
-  buildFacebookExploreAdapterArgs,
-  chooseNextExploreRound,
-  extractRandomWalkCandidates,
-  parseExplorerState,
-} = require('./marketplace-facebook-explorer');
+const { parseExplorerState } = require('./marketplace-facebook-explorer');
 
 const ACTIVE = "'queued', 'leased', 'running', 'syncing'";
 const LEASED = "'leased', 'running', 'syncing'";
@@ -501,18 +496,6 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     }
   }
 
-  async function pickRandomBagKeyword(query, excludeKeyword = '') {
-    const hasTable = postgres
-      ? Boolean((await query("SELECT to_regclass('search_title_bag') AS tbl"))[0]?.tbl)
-      : Boolean((await query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'search_title_bag'"))[0]?.name);
-    if (!hasTable) return '';
-    const exclude = String(excludeKeyword || '').trim().toLowerCase();
-    const rows = exclude
-      ? await query('SELECT keyword FROM search_title_bag WHERE times_seen >= 1 AND normalized_keyword != ? ORDER BY RANDOM() LIMIT 1', exclude)
-      : await query('SELECT keyword FROM search_title_bag WHERE times_seen >= 1 ORDER BY RANDOM() LIMIT 1');
-    return rows[0]?.keyword ? String(rows[0].keyword) : '';
-  }
-
   async function materializeScheduleTask(query, sched, now, extraPayload = {}) {
     const parsed = JSON.parse(sched.envelope_json);
     if (parsed.strategy !== 'facebook_explore') {
@@ -523,41 +506,16 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         payload: { ...(parsed.payload || {}), ...extraPayload },
       };
     }
-    const payload = parsed.payload || {};
-    const seedQueries = Array.isArray(payload.seedQueries) && payload.seedQueries.length
-      ? payload.seedQueries
-      : (payload.query ? [payload.query] : []);
-    const randomWalksBetweenSeeds = Number.isInteger(payload.randomWalksBetweenSeeds)
-      ? payload.randomWalksBetweenSeeds
-      : 1;
-    const area = String(payload.area || '').trim();
-    const radiusKm = Number.isInteger(payload.radiusKm) ? payload.radiusKm : null;
-    const maxItems = Number.isInteger(payload.maxItems) ? payload.maxItems : 60;
+    // a Facebook explore run is a whole cycle (every seed and its random walks, run by
+    // the worker in one browser session); the schedule only counts the cycles
     const state = parseExplorerState(sched.state_json);
-    const needsBagFallback = (state.randomWalksRemaining || 0) > 0
-      && (!Array.isArray(state.randomWalkCandidates) || state.randomWalkCandidates.length === 0);
-    const bagKeyword = needsBagFallback ? await pickRandomBagKeyword(query, state.lastQuery || '') : '';
-    const plan = chooseNextExploreRound({
-      seedQueries,
-      randomWalksBetweenSeeds,
-      state,
-      bagKeyword,
-      rng,
-    });
-    await query('UPDATE marketplace_task_schedules SET state_json = ? WHERE id = ?', JSON.stringify(plan.nextState), sched.id);
+    const cycleNumber = (Number.isInteger(state.cycleNumber) ? state.cycleNumber : 0) + 1;
+    await query('UPDATE marketplace_task_schedules SET state_json = ? WHERE id = ?', JSON.stringify({ cycleNumber }), sched.id);
     return {
       ...parsed,
       taskId: randomUUID(),
       createdAt: now,
-      payload: {
-        ...payload,
-        ...extraPayload,
-        query: plan.query,
-        querySource: plan.querySource,
-        roundNumber: plan.roundNumber,
-        area,
-        adapterArgs: buildFacebookExploreAdapterArgs({ query: plan.query, area, radiusKm, maxItems }),
-      },
+      payload: { ...(parsed.payload || {}), ...extraPayload, cycleNumber },
     };
   }
 
@@ -1147,6 +1105,34 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         WHERE task.id = ?
       `, taskId))[0]));
     },
+    // What a listing's timeline says about the tasks that touched it: the kind, the
+    // query and, for an explore round, whether it was a seed or a random walk.
+    // -> Map(taskId -> summary); unknown IDs are left out.
+    summaries(taskIds = []) {
+      const ids = [...new Set(taskIds.map((id) => String(id || '').trim()).filter(Boolean))].slice(0, 200);
+      if (!ids.length) return Promise.resolve(new Map());
+      return transaction(async (query) => {
+        const rows = await query(`
+          SELECT id, envelope_json, schedule_id, status FROM marketplace_tasks
+          WHERE id IN (${ids.map(() => '?').join(', ')})
+        `, ...ids);
+        return new Map(rows.map((row) => {
+          const task = JSON.parse(row.envelope_json);
+          const payload = task.payload || {};
+          return [row.id, {
+            taskId: row.id,
+            ref: taskRef(task.strategy, row.id),
+            strategy: task.strategy || '',
+            label: taskLabel(task),
+            query: String(payload.query || ''),
+            querySource: String(payload.querySource || ''),
+            roundNumber: Number.isInteger(payload.roundNumber) ? payload.roundNumber : null,
+            scheduleRef: row.schedule_id == null ? '' : scheduleRef(row.schedule_id),
+            status: row.status,
+          }];
+        }));
+      });
+    },
     list(options = {}) {
       return transaction(async (query) => {
         const schedules = await query(`
@@ -1445,16 +1431,6 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
             });
           }
           const finishedEnvelope = JSON.parse(rows[0].envelope_json);
-          if (success && rows[0].schedule_id != null && rows[0].strategy === 'facebook_explore' && observations.length) {
-            const candidates = extractRandomWalkCandidates(observations);
-            if (candidates.length) {
-              const [schedRow] = await query('SELECT state_json FROM marketplace_task_schedules WHERE id = ?', rows[0].schedule_id);
-              if (schedRow) {
-                const nextState = { ...parseExplorerState(schedRow.state_json), randomWalkCandidates: candidates };
-                await query('UPDATE marketplace_task_schedules SET state_json = ? WHERE id = ?', JSON.stringify(nextState), rows[0].schedule_id);
-              }
-            }
-          }
           if (rows[0].schedule_id != null && rows[0].worker_type === 'collector' && !finishedEnvelope?.payload?.manualTrigger) {
             const finishedWorkerId = worker?.worker_id
               || (await query('SELECT worker_id FROM marketplace_task_workers WHERE session_id = ? LIMIT 1', lease.sessionId))[0]?.worker_id

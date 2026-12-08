@@ -269,12 +269,14 @@ function createMarketplaceResolveQueuePostgresStore(options = {}) {
 
     async listResolveQueueEvents(options = {}) {
       const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(options.limit, 200)) : 50;
+      const listingId = String(options.listingId || '').trim();
       const rows = await queryRows(pool, `
         SELECT *
         FROM resolve_queue_events
+        ${listingId ? 'WHERE listing_id = $2' : ''}
         ORDER BY event_at DESC
         LIMIT $1
-      `, [limit]);
+      `, listingId ? [limit, listingId] : [limit]);
       return rows.map(normalizeResolveQueueEventRow);
     },
 
