@@ -568,8 +568,8 @@ test('Tasks page queues and schedules every kind, edits and deletes schedules, a
     await page.locator('[data-task-timetable] svg').getByText('Facebook · fb-worker').waitFor();
     assert.equal(await page.locator('[data-task-timetable] .timeline-run').count(), 1);
 
-    // a task opens with its attempts and the listings it touched in Past Tasks
-    await page.getByRole('tab', { name: 'Past Tasks' }).click();
+    // a task opens with its attempts and the listings it touched in Task History
+    await page.getByRole('tab', { name: 'Task History' }).click();
     const taskTable = page.getByRole('table', { name: 'Tasks' });
     const facebookTask = taskTable.getByRole('row').filter({ hasText: 'Facebook camera' });
     await facebookTask.getByText('Next available Facebook worker').waitFor();
@@ -645,7 +645,7 @@ test('a running task opens its assigned profile directly in Live View', async ()
     await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [task], total: 1, page: 1, lastPage: 1, size: 25, canWrite: false } }));
     await page.route(/\/api\/tasks\/active-task\?/, (route) => route.fulfill({ json: { task } }));
     await page.goto(baseUrl + '/?token=read-token#/tasks');
-    await page.getByRole('tab', { name: 'Past Tasks' }).click();
+    await page.getByRole('tab', { name: 'Task History' }).click();
     const row = page.getByRole('row').filter({ hasText: 'Pentax 67' });
     const link = row.getByRole('link', { name: 'Go to Live View' });
     await link.waitFor();
@@ -783,7 +783,7 @@ test('Worker timeline keeps Overview and offers Detailed timetable with range co
     });
 
     await page.goto(`${baseUrl}/?token=test-token#/tasks`);
-    // Schedules sub-tab is active by default; Timetable and Past Tasks are hidden
+    // Schedules sub-tab is active by default; Timetable and Task History are hidden
     assert.equal(await page.locator('[data-timeline-panel="schedules"]').isHidden(), false);
     assert.equal(await page.locator('[data-timeline-panel="timetable"]').isHidden(), true);
     assert.equal(await page.locator('[data-timeline-panel="history"]').isHidden(), true);
@@ -808,6 +808,105 @@ test('Worker timeline keeps Overview and offers Detailed timetable with range co
     await page.waitForFunction(() => document.querySelector('[data-tt-editor]')?.hidden === true);
     assert.equal(patches.length, 1);
     assert.equal(patches[0].intervalSeconds, 7200);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('Task History shows Resolve all for collection tasks in both list and modal, not resolve tasks', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(5_000);
+  const now = new Date().toISOString();
+  const collectRun = {
+    ref: 'GS-COL001',
+    label: 'Pentax 67',
+    status: 'succeeded',
+    createdAt: now,
+    startedAt: now,
+    endedAt: now,
+    result: { count: 4 },
+    task: {
+      taskId: 'collect-1',
+      workerType: 'collector',
+      taskType: 'collect_search_results',
+      strategy: 'goofish_search',
+      payload: { query: 'Pentax 67' },
+    },
+  };
+  const resolveRun = {
+    ref: 'GD-RES001',
+    label: 'Resolve Pentax 67 body',
+    status: 'succeeded',
+    createdAt: now,
+    startedAt: now,
+    endedAt: now,
+    result: { ok: true },
+    task: {
+      taskId: 'resolve-1',
+      workerType: 'resolver',
+      taskType: 'resolve_backlog_listing',
+      strategy: 'goofish_detail',
+      entityId: 'gf-1',
+      payload: { listingTitle: 'Pentax 67 body' },
+    },
+  };
+  const resolveCalls = [];
+  try {
+    await page.route(/\/api\/tasks(?:\?.*)?$/, (route) => route.fulfill({
+      json: { tasks: [collectRun, resolveRun], schedules: [], workers: [], timeline: { attempts: [] }, canWrite: true },
+    }));
+    await page.route(/\/api\/task-runs(?:\?.*)?$/, (route) => route.fulfill({
+      json: { tasks: [collectRun, resolveRun], total: 2, page: 1, lastPage: 1, size: 25, canWrite: true },
+    }));
+    await page.route(/\/api\/tasks\/collect-1\?details=1/, (route) => route.fulfill({
+      json: {
+        task: collectRun,
+        attempts: [{ attempt: 1, workerId: 'local-1', startedAt: now, endedAt: now, outcome: 'succeeded' }],
+        events: [{ event_type: 'listing_observed', listing_id: 'gf-1', detail_title: 'Pentax 67 body', event_at: now }],
+      },
+    }));
+    await page.route(/\/api\/tasks\/resolve-1\?details=1/, (route) => route.fulfill({
+      json: { task: resolveRun, attempts: [], events: [] },
+    }));
+    await page.route(/\/api\/tasks\/collect-1\/resolve-collected(?:\?|$)/, (route) => {
+      resolveCalls.push(route.request().postDataJSON());
+      return route.fulfill({
+        status: 202,
+        json: { groupId: 'RG-COL001', listingCount: 3, totalCollected: 4, skipped: [] },
+      });
+    });
+
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.getByRole('tab', { name: 'Task History' }).click();
+    const taskTable = page.getByRole('table', { name: 'Tasks' });
+    const collectRow = taskTable.getByRole('row').filter({ hasText: 'GS-COL001' });
+    const resolveRow = taskTable.getByRole('row').filter({ hasText: 'GD-RES001' });
+    await collectRow.getByRole('button', { name: 'Resolve all' }).waitFor();
+    assert.equal(await resolveRow.getByRole('button', { name: 'Resolve all' }).count(), 0);
+
+    // Click Resolve all from the Task History list row
+    await collectRow.getByRole('button', { name: 'Resolve all' }).click();
+    await page.locator('[data-task-status]').getByText('Queued 3 resolve tasks (RG-COL001).').waitFor();
+    assert.equal(resolveCalls.length, 1);
+    assert.equal(resolveCalls[0].scope, 'unresolved');
+
+    // Open collection task modal -> Resolve all button appears and triggers endpoint
+    await collectRow.getByText('Pentax 67').click();
+    const dialog = page.getByRole('dialog', { name: 'Task details' });
+    await dialog.getByRole('button', { name: 'Resolve all' }).click();
+    await dialog.locator('.view-progress-banner').getByText('Queued 3 resolve tasks (RG-COL001).').waitFor();
+    assert.equal(resolveCalls.length, 2);
+    await dialog.getByRole('button', { name: 'Close' }).click();
+
+    // Open resolve task modal -> no Resolve all button
+    await resolveRow.getByText('Resolve Pentax 67 body').click();
+    await dialog.getByText('GD-RES001 Resolve Pentax 67 body').waitFor();
+    assert.equal(await dialog.getByRole('button', { name: 'Resolve all' }).count(), 0);
   } finally {
     await browser.close();
     await mockServer.close();

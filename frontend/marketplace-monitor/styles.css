@@ -4359,6 +4359,12 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   align-items: center;
   gap: 12px;
 }
+.task-details-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
 .task-details-head h3 {
   margin: 0;
   font-size: 15px;
