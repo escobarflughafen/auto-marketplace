@@ -3246,8 +3246,8 @@ function historyDbRowsToCsvRows(rows, fields) {
   });
 }
 
-function attachPurchaseHistoryListingLinks(db, rows, documentId) {
-  const links = listPurchaseHistoryListingLinks(db, { documentId });
+async function attachPurchaseHistoryListingLinks(db, rows, documentId) {
+  const links = await purchaseHistoryStore(db).listPurchaseHistoryListingLinks({ documentId });
   const linksByRecord = links.reduce((accumulator, link) => {
     accumulator[link.record_id] ||= [];
     accumulator[link.record_id].push(link);
@@ -3259,13 +3259,13 @@ function attachPurchaseHistoryListingLinks(db, rows, documentId) {
   }));
 }
 
-function ensurePurchaseHistorySeedDocument(db, fields = readTradingHistoryFields()) {
-  let documents = listPurchaseHistoryDocuments(db);
+async function ensurePurchaseHistorySeedDocument(db, fields = readTradingHistoryFields()) {
+  let documents = await purchaseHistoryStore(db).listPurchaseHistoryDocuments();
   if (documents.length > 0) {
     return documents;
   }
 
-  const seeded = createPurchaseHistoryDocument(db, {
+  const seeded = await purchaseHistoryStore(db).createPurchaseHistoryDocument({
     documentId: DEFAULT_PURCHASE_HISTORY_DOCUMENT_ID,
     name: 'Inventory Import',
     description: 'Seeded from output/trading-history.normalized.csv',
@@ -3274,22 +3274,22 @@ function ensurePurchaseHistorySeedDocument(db, fields = readTradingHistoryFields
   if (fs.existsSync(PURCHASE_HISTORY_CSV_PATH)) {
     const rows = parseTradingHistoryCsv(fs.readFileSync(PURCHASE_HISTORY_CSV_PATH, 'utf8'), fields);
     if (rows.length > 0) {
-      upsertPurchaseHistoryRows(db, seeded.document_id, rows);
+      await purchaseHistoryStore(db).upsertPurchaseHistoryRows(seeded.document_id, rows);
     }
   }
 
-  documents = listPurchaseHistoryDocuments(db);
+  documents = await purchaseHistoryStore(db).listPurchaseHistoryDocuments();
   return documents;
 }
 
-function selectedPurchaseHistoryDocument(db, requestedDocumentId, fields = readTradingHistoryFields()) {
-  const documents = ensurePurchaseHistorySeedDocument(db, fields);
+async function selectedPurchaseHistoryDocument(db, requestedDocumentId, fields = readTradingHistoryFields()) {
+  const documents = await ensurePurchaseHistorySeedDocument(db, fields);
   if (!documents.length) {
     return null;
   }
   if (requestedDocumentId) {
     const requested = documents.find((document) => document.document_id === requestedDocumentId)
-      || getPurchaseHistoryDocument(db, requestedDocumentId);
+      || await purchaseHistoryStore(db).getPurchaseHistoryDocument(requestedDocumentId);
     if (requested) {
       return requested;
     }
@@ -3432,12 +3432,12 @@ function sanitizePurchaseHistoryRow(input, fields, existingRows) {
   return applyPurchaseHistoryCalculations(row);
 }
 
-function purchaseHistoryPayload(db, access, requestedDocumentId = '') {
+async function purchaseHistoryPayload(db, access, requestedDocumentId = '') {
   const fields = readTradingHistoryFields();
-  const documents = ensurePurchaseHistorySeedDocument(db, fields);
-  const document = selectedPurchaseHistoryDocument(db, requestedDocumentId, fields);
+  const documents = await ensurePurchaseHistorySeedDocument(db, fields);
+  const document = await selectedPurchaseHistoryDocument(db, requestedDocumentId, fields);
   const dbRows = document
-    ? attachPurchaseHistoryListingLinks(db, listPurchaseHistoryRows(db, document.document_id), document.document_id)
+    ? await attachPurchaseHistoryListingLinks(db, await purchaseHistoryStore(db).listPurchaseHistoryRows(document.document_id), document.document_id)
     : [];
   const rows = historyDbRowsToCsvRows(dbRows, fields);
   return {
@@ -3479,7 +3479,7 @@ async function addManualListingLink(db, body = {}) {
     ? 'same_listing'
     : 'same_model';
   const linkedAt = new Date().toISOString();
-  const inventoryRow = listPurchaseHistoryRows(db, documentId).find((row) => row.record_id === recordId);
+  const inventoryRow = (await purchaseHistoryStore(db).listPurchaseHistoryRows(documentId)).find((row) => row.record_id === recordId);
   if (!inventoryRow) {
     const error = new Error(`Unknown purchase history record: ${recordId}`);
     error.statusCode = 404;
@@ -3487,7 +3487,7 @@ async function addManualListingLink(db, body = {}) {
   }
   const inventoryData = inventoryRow.data || {};
   const title = inventoryData.title || inventoryRow.title || [inventoryData.brand, inventoryData.model].filter(Boolean).join(' ');
-  const listingResult = upsertHomepageListingWithStatus(db, {
+  const listingCard = {
     listingId,
     href,
     title,
@@ -3499,12 +3499,12 @@ async function addManualListingLink(db, body = {}) {
     ].filter(Boolean).join(' / '),
     source: 'manual',
     sourceKeyword: relationshipType,
-  }, {
-    source: 'manual',
-    sourceKeyword: relationshipType,
-    seenAt: linkedAt,
-  });
-  appendListingEvent(db, {
+  };
+  const listingOptions = { source: 'manual', sourceKeyword: relationshipType, seenAt: linkedAt };
+  const listingResult = isPostgresRuntimeDb(db)
+    ? await db.stores.listings.upsertHomepageListingWithStatus(listingCard, listingOptions)
+    : upsertHomepageListingWithStatus(db, listingCard, listingOptions);
+  const listingEvent = {
     listingId,
     eventType: 'listing_observed',
     eventAt: linkedAt,
@@ -3519,8 +3519,10 @@ async function addManualListingLink(db, body = {}) {
       documentId,
       recordId,
     },
-  });
-  const link = upsertPurchaseHistoryListingLink(db, {
+  };
+  if (isPostgresRuntimeDb(db)) await db.stores.workerEvents.appendListingEvent(listingEvent);
+  else appendListingEvent(db, listingEvent);
+  const link = await purchaseHistoryStore(db).upsertPurchaseHistoryListingLink({
     documentId,
     recordId,
     listingId,
@@ -3769,6 +3771,26 @@ function remoteWorkerAgeSeconds(row = {}) {
 
 function isPostgresRuntimeDb(db) {
   return Boolean(db && db.dialect === 'postgres' && db.stores && db.pool);
+}
+
+// Trade & Match documents, rows, links and events: the PostgreSQL store on a
+// PostgreSQL runtime, the synchronous SQLite functions otherwise. Always await.
+const SQLITE_PURCHASE_HISTORY = {
+  createPurchaseHistoryDocument,
+  listPurchaseHistoryDocuments,
+  getPurchaseHistoryDocument,
+  listPurchaseHistoryRows,
+  upsertPurchaseHistoryRows,
+  mergePurchaseHistoryDocuments,
+  listPurchaseHistoryListingLinks,
+  upsertPurchaseHistoryListingLink,
+  listPurchaseHistoryEvents,
+};
+
+function purchaseHistoryStore(db) {
+  if (isPostgresRuntimeDb(db)) return db.stores.purchaseHistory;
+  return Object.fromEntries(Object.entries(SQLITE_PURCHASE_HISTORY)
+    .map(([name, fn]) => [name, async (...args) => fn(db, ...args)]));
 }
 
 function remoteWorkerUiRow(row) {
@@ -5619,7 +5641,7 @@ function createServer(options) {
         const fields = readTradingHistoryFields();
         writeJson(response, 200, {
           fields,
-          documents: ensurePurchaseHistorySeedDocument(db, fields),
+          documents: await ensurePurchaseHistorySeedDocument(db, fields),
           auth: authPayloadForAccess(access),
         });
       } catch (error) {
@@ -5635,12 +5657,12 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const document = createPurchaseHistoryDocument(db, {
+        const document = await purchaseHistoryStore(db).createPurchaseHistoryDocument({
           name: body.name || 'Purchase History',
           description: body.description || '',
         });
         writeJson(response, 201, {
-          ...purchaseHistoryPayload(db, access, document.document_id),
+          ...(await purchaseHistoryPayload(db, access, document.document_id)),
           document,
         });
       } catch (error) {
@@ -5652,12 +5674,12 @@ function createServer(options) {
     if (requestUrl.pathname === '/api/purchase-history/export' && request.method === 'GET') {
       try {
         const fields = readTradingHistoryFields();
-        const document = selectedPurchaseHistoryDocument(db, requestUrl.searchParams.get('documentId') || '', fields);
+        const document = await selectedPurchaseHistoryDocument(db, requestUrl.searchParams.get('documentId') || '', fields);
         if (!document) {
           writeJson(response, 404, { error: 'No purchase history document available' });
           return;
         }
-        const rows = historyDbRowsToCsvRows(listPurchaseHistoryRows(db, document.document_id), fields);
+        const rows = historyDbRowsToCsvRows(await purchaseHistoryStore(db).listPurchaseHistoryRows(document.document_id), fields);
         writeCsv(response, `${document.document_id}.csv`, rows, fields);
       } catch (error) {
         writeJson(response, error.statusCode || 500, { error: error.message });
@@ -5673,20 +5695,20 @@ function createServer(options) {
       try {
         const body = await readRequestJson(request);
         const fields = readTradingHistoryFields();
-        ensurePurchaseHistorySeedDocument(db, fields);
+        await ensurePurchaseHistorySeedDocument(db, fields);
         let document = body.createDocument
-          ? createPurchaseHistoryDocument(db, {
+          ? await purchaseHistoryStore(db).createPurchaseHistoryDocument({
             name: body.name || 'Imported History',
             description: body.description || 'Imported from CSV',
           })
-          : selectedPurchaseHistoryDocument(db, body.documentId || '', fields);
+          : await selectedPurchaseHistoryDocument(db, body.documentId || '', fields);
         if (!document) {
-          document = createPurchaseHistoryDocument(db, {
+          document = await purchaseHistoryStore(db).createPurchaseHistoryDocument({
             name: body.name || 'Imported History',
             description: body.description || 'Imported from CSV',
           });
         }
-        const existingRows = listPurchaseHistoryRows(db, document.document_id).map((row) => row.data);
+        const existingRows = (await purchaseHistoryStore(db).listPurchaseHistoryRows(document.document_id)).map((row) => row.data);
         const importedRows = parseTradingHistoryCsv(body.csvText || '', fields);
         const rows = [...existingRows];
         const sanitizedRows = importedRows.map((row) => {
@@ -5694,9 +5716,9 @@ function createServer(options) {
           rows.push(sanitized);
           return sanitized;
         });
-        const result = upsertPurchaseHistoryRows(db, document.document_id, sanitizedRows);
+        const result = await purchaseHistoryStore(db).upsertPurchaseHistoryRows(document.document_id, sanitizedRows);
         writeJson(response, 201, {
-          ...purchaseHistoryPayload(db, access, document.document_id),
+          ...(await purchaseHistoryPayload(db, access, document.document_id)),
           import: {
             insertedRows: result.inserted,
             updatedRows: result.updated,
@@ -5716,12 +5738,12 @@ function createServer(options) {
       }
       try {
         const body = await readRequestJson(request);
-        const result = mergePurchaseHistoryDocuments(db, {
+        const result = await purchaseHistoryStore(db).mergePurchaseHistoryDocuments({
           sourceDocumentId: body.sourceDocumentId,
           targetDocumentId: body.targetDocumentId,
         });
         writeJson(response, 200, {
-          ...purchaseHistoryPayload(db, access, body.targetDocumentId),
+          ...(await purchaseHistoryPayload(db, access, body.targetDocumentId)),
           merge: result,
         });
       } catch (error) {
@@ -5742,7 +5764,7 @@ function createServer(options) {
           result.fetch = await submitResolveTasks([result.listing.listing_id], { force: true, batch: 'Linked listing' });
         }
         writeJson(response, 201, {
-          ...purchaseHistoryPayload(db, access, body.documentId || body.document_id || ''),
+          ...(await purchaseHistoryPayload(db, access, body.documentId || body.document_id || '')),
           listingLink: result,
           backlog: {
             rows: await listBacklogCandidatesAsync(db, {
@@ -5762,7 +5784,7 @@ function createServer(options) {
     if (requestUrl.pathname === '/api/purchase-history/events' && request.method === 'GET') {
       try {
         writeJson(response, 200, {
-          events: listPurchaseHistoryEvents(db, {
+          events: await purchaseHistoryStore(db).listPurchaseHistoryEvents({
             documentId: requestUrl.searchParams.get('documentId') || '',
             recordId: requestUrl.searchParams.get('recordId') || '',
           }),
@@ -5813,7 +5835,7 @@ function createServer(options) {
 
     if (requestUrl.pathname === '/api/purchase-history' && request.method === 'GET') {
       try {
-        writeJson(response, 200, purchaseHistoryPayload(db, access, requestUrl.searchParams.get('documentId') || ''));
+        writeJson(response, 200, await purchaseHistoryPayload(db, access, requestUrl.searchParams.get('documentId') || ''));
       } catch (error) {
         writeJson(response, error.statusCode || 500, { error: error.message });
       }
@@ -5828,12 +5850,12 @@ function createServer(options) {
       try {
         const body = await readRequestJson(request);
         const fields = readTradingHistoryFields();
-        const document = selectedPurchaseHistoryDocument(db, body.documentId || '', fields);
+        const document = await selectedPurchaseHistoryDocument(db, body.documentId || '', fields);
         if (!document) {
           writeJson(response, 404, { error: 'No purchase history document available' });
           return;
         }
-        const existingRows = listPurchaseHistoryRows(db, document.document_id).map((row) => row.data);
+        const existingRows = (await purchaseHistoryStore(db).listPurchaseHistoryRows(document.document_id)).map((row) => row.data);
         const incomingRows = Array.isArray(body.rows) ? body.rows : [body.row || body];
         const rows = [...existingRows];
         const sanitizedRows = incomingRows.map((incomingRow) => {
@@ -5841,9 +5863,9 @@ function createServer(options) {
           rows.push(sanitized);
           return sanitized;
         });
-        const result = upsertPurchaseHistoryRows(db, document.document_id, sanitizedRows);
+        const result = await purchaseHistoryStore(db).upsertPurchaseHistoryRows(document.document_id, sanitizedRows);
         writeJson(response, 201, {
-          ...purchaseHistoryPayload(db, access, document.document_id),
+          ...(await purchaseHistoryPayload(db, access, document.document_id)),
           write: {
             insertedRows: result.inserted,
             updatedRows: result.updated,
