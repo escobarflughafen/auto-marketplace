@@ -6,6 +6,7 @@ import {
   resolveTaskText,
   resolveTaskTone,
 } from './listing-components.js?v=resolve-status-20261207';
+import { t } from './i18n.js';
 
 const STORAGE_KEY = 'marketplaceResolveTasks';
 const DONE_LINGER_MS = 8000;
@@ -59,7 +60,7 @@ export function trackResolveTask(taskId, { listingId, title = '', ref = '', onDo
     title: title || previous.title || '',
     taskId,
     ref: ref || '',
-    text: `${ref ? `${ref} ` : ''}Waiting for a worker…`,
+    text: `${ref ? `${ref} ` : ''}${t('resolve.task.waiting')}`,
     tone: 'processing',
     busy: true,
     startedAt: Date.now(),
@@ -93,7 +94,7 @@ function poll(taskId, listingId, onDone, failures) {
     } catch (_error) {
       if (failures + 1 >= 5) {   // a short host restart is fine; a task that is gone is not
         timers.delete(taskId);
-        update(listingId, { ...entry, text: 'Lost track of this task; check the Tasks tab.', tone: 'error', busy: false, doneAt: Date.now() });
+        update(listingId, { ...entry, text: t('resolve.task.lost'), tone: 'error', busy: false, doneAt: Date.now() });
         return;
       }
       poll(taskId, listingId, onDone, failures + 1);
@@ -171,7 +172,7 @@ function ensureTray() {
   tray.className = 'resolve-tray';
   tray.setAttribute('role', 'status');
   tray.setAttribute('aria-live', 'polite');
-  tray.setAttribute('aria-label', 'Resolve progress');
+  tray.setAttribute('aria-label', t('resolve.tray.label'));
   tray.hidden = true;
   tray.addEventListener('click', (event) => {
     const close = event.target.closest('[data-resolve-dismiss]');
@@ -190,15 +191,17 @@ function render() {
   element.hidden = list.length === 0;
   if (!list.length) { element.innerHTML = ''; return; }
   const running = list.filter((entry) => entry.busy).length;
-  element.innerHTML = `<div class="resolve-tray-head">${running ? `Resolving ${running}` : 'Resolve'}${list.length > running ? ` · ${list.length - running} finished` : ''}</div>`
+  const head = running ? t('resolve.tray.running', { count: running }) : t('resolve.tray.title');
+  const finished = list.length > running ? ` · ${t('resolve.tray.finished', { count: list.length - running })}` : '';
+  element.innerHTML = `<div class="resolve-tray-head">${escapeHtml(head + finished)}</div>`
     + list.slice(0, 6).map((entry) => (
       `<div class="resolve-tray-item" data-tone="${escapeHtml(entry.tone)}">`
-      + `<button type="button" class="resolve-tray-open" data-resolve-open="${escapeHtml(entry.listingId)}" title="Open listing ${escapeHtml(entry.listingId)}">`
-      + `<span class="resolve-tray-title">${escapeHtml(entry.title || `Listing ${entry.listingId}`)}</span>`
+      + `<button type="button" class="resolve-tray-open" data-resolve-open="${escapeHtml(entry.listingId)}" title="${escapeHtml(t('resolve.tray.openListing', { id: entry.listingId }))}">`
+      + `<span class="resolve-tray-title">${escapeHtml(entry.title || t('resolve.tray.listing', { id: entry.listingId }))}</span>`
       + `<span class="resolve-tray-text">${escapeHtml(entry.text)}</span>`
       + '</button>'
-      + (entry.busy ? '' : `<button type="button" class="resolve-tray-dismiss" data-resolve-dismiss="${escapeHtml(entry.listingId)}" aria-label="Dismiss">×</button>`)
+      + (entry.busy ? '' : `<button type="button" class="resolve-tray-dismiss" data-resolve-dismiss="${escapeHtml(entry.listingId)}" aria-label="${escapeHtml(t('resolve.tray.dismiss'))}">×</button>`)
       + '</div>'
     )).join('')
-    + (list.length > 6 ? `<div class="resolve-tray-more">and ${list.length - 6} more</div>` : '');
+    + (list.length > 6 ? `<div class="resolve-tray-more">${escapeHtml(t('resolve.tray.more', { count: list.length - 6 }))}</div>` : '');
 }

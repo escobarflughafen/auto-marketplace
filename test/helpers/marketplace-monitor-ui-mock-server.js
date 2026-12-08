@@ -1,6 +1,7 @@
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const { loadUiStrings, renderUiPage } = require('../../scripts/marketplace-ui-strings');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const FRONTEND_DIR = path.join(REPO_ROOT, 'frontend', 'marketplace-monitor');
@@ -29,6 +30,11 @@ function sendFile(response, root, relativePath) {
     return;
   }
   response.writeHead(200, { 'content-type': contentTypeFor(resolved) });
+  if (path.extname(resolved).toLowerCase() === '.html') {
+    // Pages carry {{t:key}} placeholders; fill them in as the real server does.
+    response.end(renderUiPage(fs.readFileSync(resolved, 'utf8'), { strings: loadUiStrings('en', { dir: path.join(FRONTEND_DIR, 'strings') }) }));
+    return;
+  }
   fs.createReadStream(resolved).pipe(response);
 }
 

@@ -1,6 +1,7 @@
 const { summarizeListingPriceCounts, normalizeCountRows, sqlite: SQLITE_PRICE, postgres: POSTGRES_PRICE } = require('./marketplace-price-review');
 const { createLocalWorkers, createLocalWorkersApi } = require('./marketplace-local-workers');
 const { createLiveViewApi } = require('./marketplace-live-view');
+const { renderUiPageForRequest } = require('./marketplace-ui-strings');
 const {
   buildFacebookExploreAdapterArgs,
   parseRandomWalksBetweenSeeds,
@@ -4628,7 +4629,7 @@ function requireReadAccess(response, access) {
   return false;
 }
 
-function serveStaticFrontend(response, relativePath) {
+function serveStaticFrontend(response, relativePath, request = null, requestUrl = null) {
   const requestedPath = path.resolve(FRONTEND_DIR, relativePath);
   const relative = path.relative(FRONTEND_DIR, requestedPath);
   if (relative.startsWith('..') || path.isAbsolute(relative)) {
@@ -4644,7 +4645,17 @@ function serveStaticFrontend(response, relativePath) {
   // Pages are always re-fetched, so a deploy shows up on the next load (the scripts and
   // styles they link carry a ?v= version, so those may stay cached).
   const headers = { ...SECURITY_HEADERS, 'content-type': contentTypeForPath(requestedPath) };
-  if (/\.html$/i.test(requestedPath)) headers['cache-control'] = 'no-cache';
+  if (/\.html$/i.test(requestedPath)) {
+    // Pages get their words filled in from strings/<lang>.json (marketplace-ui-strings.js).
+    headers['cache-control'] = 'no-cache';
+    headers.vary = 'accept-language, cookie';
+    const page = renderUiPageForRequest(fs.readFileSync(requestedPath, 'utf8'), request, requestUrl, {
+      dir: path.join(FRONTEND_DIR, 'strings'),
+    });
+    response.writeHead(200, headers);
+    response.end(page);
+    return;
+  }
   response.writeHead(200, headers);
   fs.createReadStream(requestedPath).pipe(response);
 }
@@ -5317,7 +5328,7 @@ function createServer(options) {
     }
 
     if (requestUrl.pathname === '/' || /^\/listings\/[^/]+$/.test(requestUrl.pathname)) {
-      serveStaticFrontend(response, 'index.html');
+      serveStaticFrontend(response, 'index.html', request, requestUrl);
       return;
     }
 
@@ -5326,7 +5337,7 @@ function createServer(options) {
       if (!isPublicScriptOrStylePath(relativePath) && !requireReadAccess(response, access)) {
         return;
       }
-      serveStaticFrontend(response, relativePath);
+      serveStaticFrontend(response, relativePath, request, requestUrl);
       return;
     }
 

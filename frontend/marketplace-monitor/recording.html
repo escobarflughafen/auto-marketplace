@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <meta name="color-scheme" content="light">
-  <title>Recording · Marketplace Monitor</title>
+  <title>{{t:recording.recordingMarketplace}}</title>
   <script>
     (() => {
       let savedTheme = '';
@@ -48,24 +48,24 @@
   <div class="shell">
     <section class="hero">
       <a class="hero-brand hero-home-button" id="homeLink" href="/" style="text-decoration:none;color:inherit">
-        <span class="route-badge route-badge-market">M</span>
-        <div><h1>Marketplace Monitor</h1></div>
+        <span class="route-badge route-badge-market">{{t:common.m}}</span>
+        <div><h1>{{t:app.name}}</h1></div>
       </a>
     </section>
     <section class="workspace-surface">
       <nav class="tabs workspace-row">
-        <a class="tab" data-route="/listings" href="/#/listings">Listings</a>
-        <a class="tab" data-route="/workers" href="/#/workers">Workers</a>
-        <a class="tab active" id="liveLink" href="/app/live.html">Live browser</a>
+        <a class="tab" data-route="/listings" href="/#/listings">{{t:common.listings}}</a>
+        <a class="tab" data-route="/workers" href="/#/workers">{{t:common.workers}}</a>
+        <a class="tab active" id="liveLink" href="/app/live.html">{{t:recording.liveBrowser}}</a>
       </nav>
-      <div class="rec-head workspace-row"><h2 id="title">Recording</h2><span class="status" id="state"></span></div>
+      <div class="rec-head workspace-row"><h2 id="title">{{t:common.recording}}</h2><span class="status" id="state"></span></div>
       <div class="rec-facts workspace-row" id="facts"></div>
-      <div class="workspace-row"><div class="rec-head"><strong>Pages visited</strong></div><div class="rec-pages" id="pages"></div></div>
+      <div class="workspace-row"><div class="rec-head"><strong>{{t:recording.pagesVisited}}</strong></div><div class="rec-pages" id="pages"></div></div>
       <div class="workspace-row">
         <div class="rec-filter" id="filter"></div>
-        <table class="rec-events"><thead><tr><th>Time</th><th>Event</th><th>Details</th></tr></thead><tbody id="events"></tbody></table>
+        <table class="rec-events"><thead><tr><th>{{t:common.time}}</th><th>{{t:recording.event}}</th><th>{{t:common.details}}</th></tr></thead><tbody id="events"></tbody></table>
       </div>
-      <p class="tips workspace-row">Files: <a id="eventsFile" href="#">events.jsonl</a> (one JSON event per line) · <a id="summaryFile" href="#">summary.json</a>. Saved HTML has its scripts removed and opens without running anything. “whole page” is the full-length screenshot; API responses are the data the page loaded, with the signed-in account's own fields removed.</p>
+      <p class="tips workspace-row">{{t:recording.files}} <a id="eventsFile" href="#">{{t:recording.eventsJsonl}}</a> {{t:recording.oneJsonEventPerLine}} <a id="summaryFile" href="#">{{t:recording.summaryJson}}</a>{{t:recording.savedHtmlHasItsScriptsRemoved}}</p>
     </section>
   </div>
   <script src="/app/recording.js?v=recording-20261204"></script>

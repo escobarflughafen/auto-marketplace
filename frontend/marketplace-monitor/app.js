@@ -1289,7 +1289,7 @@ function historyPrintDocumentHtml(rows) {
       + '@media print{.print-page{padding:0;}.no-print{display:none!important;}}'
     + '</style></head><body>'
     + '<div class="print-page">'
-      + '<div class="app-rail"><div class="brand-block"></div><div class="rail-title">Marketplace Monitor</div></div>'
+      + '<div class="app-rail"><div class="brand-block"></div><div class="rail-title">Marketplace</div></div>'
       + '<div class="print-header">'
         + '<div>'
           + '<h1>Trade History</h1>'
