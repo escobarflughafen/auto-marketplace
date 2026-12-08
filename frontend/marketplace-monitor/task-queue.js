@@ -36,6 +36,21 @@ const HOUR = 3_600_000;
 const SVG = 'http://www.w3.org/2000/svg';
 
 function strategyOf(task) { return task?.strategy || 'goofish_search'; }
+function isCollectionTask(run) {
+  return Boolean(run?.task && (run.task.workerType === 'collector' || run.task.taskType === 'collect_search_results'));
+}
+function formatResolveCollectedMessage(payload) {
+  if (!payload) return 'Resolve tasks queued.';
+  if (!payload.listingCount) {
+    return payload.message || 'All collected listings are already resolved.';
+  }
+  const noun = payload.listingCount === 1 ? 'task' : 'tasks';
+  const group = payload.groupId ? ` (${payload.groupId})` : '';
+  const skipped = Array.isArray(payload.skipped) && payload.skipped.length
+    ? ` · ${payload.skipped.length} skipped`
+    : '';
+  return `Queued ${payload.listingCount} resolve ${noun}${group}${skipped}.`;
+}
 function taskSite(task) { return strategyOf(task).split('_')[0]; }
 function taskKind(task) { return strategyOf(task).split('_')[1]; }
 function marketplaceOf(task) { return SITE_LABELS[taskSite(task)] || taskSite(task); }
@@ -373,12 +388,13 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
         button.disabled = true;
         status.textContent = '';
         try {
-          await fetchJson(action.url, {
+          const responsePayload = await fetchJson(action.url, {
             method: action.method || 'POST',
             headers: { 'content-type': 'application/json' },
             body: action.method === 'DELETE' ? undefined : JSON.stringify(action.body || {}),
           });
-          if (action.done) status.textContent = action.done;
+          if (typeof action.done === 'function') status.textContent = action.done(responsePayload);
+          else if (action.done) status.textContent = action.done;
           if (inFlight) await inFlight;
           await refresh();
         } catch (error) {
@@ -569,6 +585,14 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       result: taskResultLabel(run),
       actions: [
         ...(run.browserProfileId ? [{ profileId: run.browserProfileId }] : []),
+        ...(canWrite && isCollectionTask(run) && run.status === 'succeeded' && (run.result?.count == null || run.result.count > 0)
+          ? [{
+            label: 'Resolve all',
+            url: '/api/tasks/' + encodeURIComponent(run.task.taskId) + '/resolve-collected',
+            body: { scope: 'unresolved' },
+            done: (payload) => formatResolveCollectedMessage(payload),
+          }]
+          : []),
         ...(ACTIVE_STATES.has(run.status) && canWrite
           ? [{ label: 'Cancel task', url: '/api/tasks/' + encodeURIComponent(run.task.taskId) + '/cancel' }]
           : []),
@@ -1261,7 +1285,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     }
     const { task: run, attempts = [], events = [] } = details;
     const head = el('div', 'task-details-head');
-    head.append(el('h3', '', `${run.ref || ''} ${shorten(run.label || queryLabel(run.task), 100)}`.trim()), closeButton());
+    const headActions = el('div', 'task-details-head-actions');
     const statusBanner = el('div', 'view-progress-banner');
     statusBanner.setAttribute('role', 'status');
     const bannerTone = run.status === 'succeeded' ? 'done'
@@ -1272,6 +1296,38 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     statusBanner.textContent = resultText && resultText !== '—'
       ? `${TASK_STATES[run.status] || run.status} · ${resultText}`
       : (TASK_STATES[run.status] || run.status);
+    const hasCollectedListings = events.some((entry) => entry?.listing_id);
+    if (canWrite && isCollectionTask(run) && (run.status === 'succeeded' || hasCollectedListings)) {
+      const resolveAllBtn = el('button', 'secondary', 'Resolve all');
+      resolveAllBtn.type = 'button';
+      resolveAllBtn.addEventListener('click', async () => {
+        resolveAllBtn.disabled = true;
+        statusBanner.dataset.tone = 'processing';
+        statusBanner.textContent = 'Queueing resolve tasks…';
+        try {
+          const payload = await fetchJson(`/api/tasks/${encodeURIComponent(taskId)}/resolve-collected`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ scope: 'unresolved' }),
+          });
+          const message = formatResolveCollectedMessage(payload);
+          statusBanner.dataset.tone = 'done';
+          statusBanner.textContent = message;
+          status.textContent = message;
+          if (inFlight) await inFlight;
+          await refresh();
+        } catch (error) {
+          statusBanner.dataset.tone = 'error';
+          statusBanner.textContent = error.message;
+          status.textContent = error.message;
+        } finally {
+          resolveAllBtn.disabled = false;
+        }
+      });
+      headActions.append(resolveAllBtn);
+    }
+    headActions.append(closeButton());
+    head.append(el('h3', '', `${run.ref || ''} ${shorten(run.label || queryLabel(run.task), 100)}`.trim()), headActions);
     const meta = el('dl', 'task-details-meta');
     const facts = [
       ['Kind', kindLabel(run.task)],

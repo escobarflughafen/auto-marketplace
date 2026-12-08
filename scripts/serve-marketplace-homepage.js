@@ -6147,6 +6147,61 @@ function createServer(options) {
       return;
     }
 
+    const taskResolveCollectedMatch = requestUrl.pathname.match(/^\/api\/tasks\/([^/]+)\/resolve-collected$/);
+    if (taskResolveCollectedMatch && request.method === 'POST') {
+      if (!access.canWrite) { writeAuthError(response, access); return; }
+      const taskId = decodeURIComponent(taskResolveCollectedMatch[1]);
+      try {
+        const body = await readRequestJson(request);
+        const store = await getTaskStore();
+        const task = await store.get(taskId);
+        if (!task) {
+          writeJson(response, 404, { error: 'Task not found.' });
+          return;
+        }
+        const isCollectionTask = task.task?.workerType === 'collector'
+          || task.task?.taskType === 'collect_search_results';
+        if (!isCollectionTask) {
+          writeJson(response, 400, { error: 'Only collection tasks can queue resolve tasks for collected listings.' });
+          return;
+        }
+        const events = db.pool
+          ? await db.stores.workerEvents.listRunEvents(taskId, { limit: 1000 })
+          : listRunEvents(db, taskId, { limit: 1000 });
+        const collectedIds = normalizeListingIds(events.map((entry) => entry?.listing_id).filter(Boolean));
+        if (!collectedIds.length) {
+          writeJson(response, 400, { error: 'No collected listings were recorded for this task.' });
+          return;
+        }
+        const scope = String(body?.scope || 'unresolved').trim().toLowerCase();
+        const capLimit = Math.min(Math.max(1, Number(body?.limit) || RESOLVE_BATCH_MAX), RESOLVE_BATCH_MAX);
+        const force = body?.force === true || scope === 'force';
+        const targetIds = (scope === 'unresolved'
+          ? await getBacklogListingIdsByIdsAsync(db, collectedIds)
+          : collectedIds).slice(0, capLimit);
+        if (!targetIds.length) {
+          writeJson(response, 200, {
+            groupId: '',
+            groupLabel: '',
+            tasks: [],
+            skipped: [],
+            listingCount: 0,
+            totalCollected: collectedIds.length,
+            message: `All ${collectedIds.length} collected listings are already resolved.`,
+          });
+          return;
+        }
+        const refPart = task.ref || taskId.slice(0, 8);
+        const rawLabel = task.label || task.task?.payload?.query || task.task?.strategy || 'collect';
+        const groupLabel = String(body?.groupLabel || `From ${refPart} · ${rawLabel}`).slice(0, 120);
+        const result = await submitResolveTasks(targetIds, { force, batch: groupLabel, groupLabel });
+        writeJson(response, 202, { ...result, totalCollected: collectedIds.length });
+      } catch (error) {
+        writeJson(response, error.statusCode || 500, { error: error.message });
+      }
+      return;
+    }
+
     if (requestUrl.pathname === '/api/listings/media' && request.method === 'GET') {
       const listingId = String(requestUrl.searchParams.get('listingId') || '').trim();
       if (!listingId) {

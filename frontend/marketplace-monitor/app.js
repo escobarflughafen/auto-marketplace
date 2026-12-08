@@ -1,5 +1,5 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=no-poll-flash-20261206';
+import { bindTaskQueue } from './task-queue.js?v=task-history-resolve-20261207';
 import { bindLocalWorkers } from './local-workers.js?v=no-poll-flash-20261206';
 import { createListingsViewer } from './listings-viewer.js?v=arrow-nav-20261208';
 import { bindArrowNavigation, fetchListingDescription, isTopDialog, stepListItem, stepTableRow } from './modal-nav.js?v=arrow-nav-20261208';
@@ -7656,7 +7656,7 @@ function renderHeroMonitorPopover(payload) {
     + '<nav class="hero-monitor-nav" aria-label="Quick jump">'
     + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/tasks" data-hero-subtab="schedules">Schedules</button>'
     + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/tasks" data-hero-subtab="timetable">Timetable</button>'
-    + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/tasks" data-hero-subtab="history">Past Tasks</button>'
+    + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/tasks" data-hero-subtab="history">Task History</button>'
     + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/workers">Workers</button>'
     + '<button type="button" class="hero-monitor-nav-link" data-hero-nav="/live">Browsers</button>'
     + '</nav>'

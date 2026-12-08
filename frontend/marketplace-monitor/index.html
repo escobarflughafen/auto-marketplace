@@ -31,7 +31,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=arrow-nav-20261208">
+  <link rel="stylesheet" href="/app/styles.css?v=task-history-arrow-nav-20261208">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -483,7 +483,7 @@
       <nav class="subtabs tasks-subtabs" role="tablist" aria-label="{{t:index.tasksViews}}">
         <button type="button" class="subtab active" role="tab" aria-selected="true" data-timeline-tab="schedules">{{t:index.schedules}}</button>
         <button type="button" class="subtab" role="tab" aria-selected="false" data-timeline-tab="timetable">{{t:index.timetable}}</button>
-        <button type="button" class="subtab" role="tab" aria-selected="false" data-timeline-tab="history">{{t:index.pastTasks}}</button>
+        <button type="button" class="subtab" role="tab" aria-selected="false" data-timeline-tab="history">{{t:index.taskHistory}}</button>
       </nav>
       <div class="ops-grid">
         <section class="card task-queue-card" id="taskQueue" aria-label="{{t:index.marketplaceTasks}}">
@@ -538,7 +538,7 @@
           </div>
 
           <div data-timeline-panel="history" hidden>
-          <h3>{{t:index.pastTasks}}</h3>
+          <h3>{{t:index.taskHistory}}</h3>
           <p class="process-meta">{{t:index.everyTaskNewestFirstSearchBy}}</p>
           <form class="task-run-filters" data-task-run-filters role="search">
             <label class="settings-field task-run-search">{{t:index.search}}<input type="search" name="q" maxlength="200" placeholder="{{t:index.eGPentaxGs1a2b3cTimeout}}" autocomplete="off"></label>
@@ -947,6 +947,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=arrow-nav-20261208"></script>
+  <script type="module" src="/app/app.js?v=task-history-arrow-nav-20261208"></script>
 </body>
 </html>

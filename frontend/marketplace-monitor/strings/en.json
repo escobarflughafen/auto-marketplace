@@ -43,7 +43,7 @@
     "backToListings": "← Back to listings",
     "copyUrl": "Copy URL",
     "close": "Close",
-    "itemDetailWorkerView": "Item Detail · Worker View",
+    "itemDetailWorkerView": "Item Detail",
     "listingSnapshot": "Listing snapshot",
     "visualEvidence": "Visual Evidence",
     "structuredDetails": "Structured Details",
@@ -136,7 +136,6 @@
     "tasksViews": "Tasks views",
     "schedules": "Schedules",
     "timetable": "Timetable",
-    "pastTasks": "Past Tasks",
     "marketplaceTasks": "Marketplace tasks",
     "newTask": "New task",
     "kind": "Kind",
@@ -262,7 +261,8 @@
     "resultStatistics": "Result statistics",
     "resultStatisticsGraph": "Result statistics graph",
     "listingsWhereTitleContainsPentax67": "listings | where title contains \"pentax 67\" and price >= 2000\n| sort by last_seen_at desc",
-    "onePerLineFacebookOrGoofish": "One per line: Facebook or Goofish listing pages (resolved), plain search pages (searched), or the Marketplace feed (collected)"
+    "onePerLineFacebookOrGoofish": "One per line: Facebook or Goofish listing pages (resolved), plain search pages (searched), or the Marketplace feed (collected)",
+    "taskHistory": "Task History"
   },
   "common": {
     "m": "M",
