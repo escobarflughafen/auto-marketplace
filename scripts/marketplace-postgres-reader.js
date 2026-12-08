@@ -1,4 +1,4 @@
-const { summarizeListingPriceCounts, normalizeCountRows } = require('./marketplace-price-review');
+const { splitCombinedStatsRows, summarizeListingPriceCounts, normalizeCountRows } = require('./marketplace-price-review');
 const {
   buildListingsQuery,
   buildCountQuery,
@@ -79,11 +79,13 @@ function createMarketplacePostgresReader(options = {}) {
     },
     async readListingsResultStats(options = {}) {
       const queries = buildListingsStatsQueries(options);
-      const [prices, statusRows, sourceRows] = await Promise.all([
-        queryRows(queries.priceCounts),
-        queryRows(queries.statusCounts),
-        queryRows(queries.sourceCounts),
-      ]);
+      const { prices, statusRows, sourceRows } = queries.combined
+        ? splitCombinedStatsRows(await queryRows(queries.combined))
+        : await Promise.all([
+          queryRows(queries.priceCounts),
+          queryRows(queries.statusCounts),
+          queryRows(queries.sourceCounts),
+        ]).then(([priceRows, statuses, sources]) => ({ prices: priceRows, statusRows: statuses, sourceRows: sources }));
       return {
         ...summarizeListingPriceCounts(prices),
         statusCounts: normalizeCountRows(statusRows),

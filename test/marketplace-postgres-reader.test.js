@@ -60,19 +60,21 @@ test('createMarketplacePostgresReader executes listing and count queries through
   assert.equal(pool.ended, true);
 });
 
-test('createMarketplacePostgresReader reads result stats per currency', async () => {
+test('createMarketplacePostgresReader reads result stats per currency in one pass', async () => {
+  // GROUPING(amount, currency, status_label, source_label): 3 = price rows, 13 = status, 14 = source
+  const price = (currency, amount, count) => ({ grouping_set: 3, currency, amount, status_label: null, source_label: null, count });
   const pool = createFakePool((sql) => {
-    if (/GROUP BY amount, currency/.test(sql)) {
+    if (/GROUPING SETS/.test(sql)) {
       return [
-        { currency: 'CAD', amount: '100', count: '1' },
-        { currency: 'CAD', amount: '500', count: '1' },
-        { currency: 'CAD', amount: '700', count: '1' },
-        { currency: 'CNY', amount: '900.5', count: '2' },
-        { currency: 'UNK', amount: null, count: '1' },
+        price('CAD', '100', '1'),
+        price('CAD', '500', '1'),
+        price('CAD', '700', '1'),
+        price('CNY', '900.5', '2'),
+        price('UNK', null, '1'),
+        { grouping_set: 13, currency: null, amount: null, status_label: 'done', source_label: null, count: '3' },
+        { grouping_set: 14, currency: null, amount: null, status_label: null, source_label: 'search', count: '4' },
       ];
     }
-    if (/detail_status/.test(sql)) return [{ label: 'done', count: '3' }];
-    if (/source/.test(sql)) return [{ label: 'search', count: '4' }];
     return [];
   });
   const reader = createMarketplacePostgresReader({ pool });
@@ -91,6 +93,6 @@ test('createMarketplacePostgresReader reads result stats per currency', async ()
   assert.deepEqual(cny.priceHistogram, [{ min: 900.5, max: 900.5, count: 2 }]);
   assert.deepEqual(stats.statusCounts, [['done', 3]]);
   assert.deepEqual(stats.sourceCounts, [['search', 4]]);
-  assert.equal(pool.calls.length, 3);
-  assert.match(pool.calls[0].sql, /GROUP BY amount, currency/);
+  assert.equal(pool.calls.length, 1, 'the filter runs once for all three counts');
+  assert.match(pool.calls[0].sql, /GROUPING SETS \(\(amount, currency\), \(status_label\), \(source_label\)\)/);
 });
