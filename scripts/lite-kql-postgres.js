@@ -75,6 +75,115 @@ function textConditionForField(field, operator, value, placeholders) {
   };
 }
 
+// Speed only: the SQL below must keep each query's meaning exactly. Two Postgres facts it
+// relies on: on a UTF-8 database `a ILIKE b` is computed as `lower(a) LIKE lower(b)`, and
+// `x LIKE ANY (ARRAY[p, q])` is `x LIKE p OR x LIKE q`, nulls included.
+
+const MERGEABLE_TEXT_OPERATORS = new Set(['contains', 'startswith', 'endswith']);
+
+function flattenNodes(node, type) {
+  if (node?.type !== type) return [node];
+  return [...flattenNodes(node.left, type), ...flattenNodes(node.right, type)];
+}
+
+function mergeableTextCondition(node) {
+  return node?.type === 'condition' && !node.invalid && node.fieldMeta?.type === 'text'
+    && !node.fieldMeta.eventRun && MERGEABLE_TEXT_OPERATORS.has(node.operator)
+    && Boolean((node.fieldMeta.columns || [sqlExpressionForField(node.fieldMeta)]).filter(Boolean).length);
+}
+
+function likePattern(operator, value) {
+  const escaped = escapeLikeValue(value);
+  if (operator === 'startswith') return `${escaped}%`;
+  if (operator === 'endswith') return `%${escaped}`;
+  return `%${escaped}%`;
+}
+
+// `title contains "a" or title contains "b" or …` lower-cases each title column once per row
+// and tries every pattern on it, instead of one ILIKE (and one lower-casing) per pattern.
+function compileMergedOr(node, placeholders) {
+  const children = flattenNodes(node, 'or');
+  const groups = new Map();
+  for (const child of children) {
+    if (!mergeableTextCondition(child)) continue;
+    const key = child.fieldMeta.name;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(child);
+  }
+  const merged = [...groups.values()].filter((group) => group.length > 1);
+  if (!merged.length) return null;
+  const mergedNodes = new Set(merged.flat());
+  const parts = [];
+  for (const group of merged) {
+    const field = group[0].fieldMeta;
+    const columns = (field.columns || [sqlExpressionForField(field)]).filter(Boolean);
+    const params = group.map((child) => likePattern(child.operator, valueForField(field, child.values[0])));
+    const patterns = params.map(() => `lower(${placeholders.next()}::text)`).join(', ');
+    // the same placeholders serve every column of the field
+    parts.push({
+      sql: columns.map((column) => `lower(${column}) LIKE ANY (ARRAY[${patterns}])`).join(' OR '),
+      params,
+    });
+  }
+  for (const child of children) {
+    if (mergedNodes.has(child)) continue;
+    const compiled = compileCondition(child, placeholders);
+    if (compiled) parts.push(compiled);
+  }
+  return {
+    sql: parts.map((part) => `(${part.sql})`).join(' OR '),
+    params: parts.flatMap((part) => part.params),
+  };
+}
+
+// A condition that keeps only rows matching some text: these narrow a query the most.
+function narrowsRows(node) {
+  if (!node) return false;
+  if (node.type === 'term') return true;
+  if (node.type === 'or') return narrowsRows(node.left) && narrowsRows(node.right);
+  if (node.type === 'and') return narrowsRows(node.left) || narrowsRows(node.right);
+  return node.type === 'condition' && !node.invalid && node.fieldMeta?.type === 'text' && !node.fieldMeta.eventRun
+    && ['contains', 'startswith', 'endswith', '==', 'in'].includes(node.operator);
+}
+
+// Postgres runs the cheapest-looking conditions first, so in `title contains "x" and title
+// !contains "y" and …` it tests every exclusion on every row before the one condition that
+// would leave a handful. A CASE is always evaluated in order: the narrowing conditions run
+// first and the rest only on the rows they keep. In a WHERE only TRUE rows pass, and
+// `n AND CASE WHEN n THEN r ELSE false END` is TRUE exactly when `n AND r` is.
+// Only text tests are worth holding back: status, price, date and run conditions are cheap or
+// indexed, so they stay plain ANDs the planner can use as it likes.
+function mentionsText(node) {
+  if (!node) return false;
+  if (node.type === 'term') return true;
+  if (node.type === 'not') return mentionsText(node.child);
+  if (node.type === 'and' || node.type === 'or') return mentionsText(node.left) || mentionsText(node.right);
+  return node.type === 'condition' && node.fieldMeta?.type === 'text' && !node.fieldMeta.eventRun;
+}
+
+function compileWhereExpression(expression, placeholders) {
+  const conjuncts = flattenNodes(expression, 'and').filter(Boolean);
+  const narrowing = conjuncts.filter(narrowsRows);
+  const heldBack = conjuncts.filter((node) => !narrowsRows(node) && mentionsText(node));
+  if (!narrowing.length || !heldBack.length) return compileCondition(expression, placeholders);
+  const plain = conjuncts.filter((node) => !narrowsRows(node) && !mentionsText(node));
+  const compileAll = (nodes) => {
+    const parts = nodes.map((node) => compileCondition(node, placeholders)).filter(Boolean);
+    if (!parts.length) return null;
+    return { sql: parts.map((part) => `(${part.sql})`).join(' AND '), params: parts.flatMap((part) => part.params) };
+  };
+  const plainPart = compileAll(plain);
+  const first = compileAll(narrowing);
+  const again = compileAll(narrowing);
+  const rest = compileAll(heldBack);
+  if (!first || !rest) return compileCondition(expression, placeholders);
+  const parts = [plainPart, first].filter(Boolean);
+  return {
+    sql: `${parts.map((part) => part.sql).join(' AND ')} AND CASE WHEN ${again.sql} THEN ${rest.sql} ELSE false END`,
+    params: [...parts.flatMap((part) => part.params), ...again.params, ...rest.params],
+  };
+}
+
 function compileCondition(node, placeholders) {
   if (!node) return null;
   if (node.type === 'term') {
@@ -104,6 +213,10 @@ function compileCondition(node, placeholders) {
   if (node.type === 'not') {
     const child = compileCondition(node.child, placeholders);
     return child ? { sql: `NOT (${child.sql})`, params: child.params } : null;
+  }
+  if (node.type === 'or') {
+    const merged = compileMergedOr(node, placeholders);
+    if (merged) return merged;
   }
   if (node.type === 'and' || node.type === 'or') {
     const left = compileCondition(node.left, placeholders);
@@ -174,7 +287,7 @@ function compileCondition(node, placeholders) {
 function whereFromPlan(plan, excludeListingIds = [], placeholders = createPlaceholderState()) {
   const clauses = [];
   const params = [];
-  const condition = compileCondition(plan.expression, placeholders);
+  const condition = compileWhereExpression(plan.expression, placeholders);
   if (condition) {
     clauses.push(condition.sql);
     params.push(...condition.params);

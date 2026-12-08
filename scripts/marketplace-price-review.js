@@ -106,6 +106,39 @@ function listingStatsQueries(parsedQuery, where, price) {
     },
     statusCounts: countBy('detail_status'),
     sourceCounts: countBy('source'),
+    // PostgreSQL only: the three counts above from one pass over the matching rows, so a
+    // slow filter runs once rather than three times. splitCombinedStatsRows turns its
+    // rows back into the three results above, in the same order.
+    ...(price === postgres ? {
+      combined: {
+        sql: [
+          'WITH matched AS (',
+          'SELECT ' + price.amount + ' AS amount, ' + price.currency + ' AS currency,',
+          "COALESCE(NULLIF(detail_status, ''), 'unknown') AS status_label,",
+          "COALESCE(NULLIF(source, ''), 'unknown') AS source_label",
+          'FROM homepage_listings ' + where.sql,
+          ') SELECT amount, currency, status_label, source_label,',
+          'GROUPING(amount, currency, status_label, source_label) AS grouping_set, COUNT(*) AS count',
+          'FROM matched GROUP BY GROUPING SETS ((amount, currency), (status_label), (source_label))',
+          'ORDER BY grouping_set, currency, amount, count DESC, status_label, source_label',
+        ].join('\n'),
+        params: where.params,
+      },
+    } : {}),
+  };
+}
+
+// GROUPING(amount, currency, status_label, source_label) sets a bit for each column a row
+// is not grouped by: 3 = by price, 13 = by status, 14 = by source.
+const STATS_GROUPING_SETS = { price: 3, status: 13, source: 14 };
+const STATS_COUNT_LIMIT = 12;
+
+function splitCombinedStatsRows(rows = []) {
+  const of = (set) => rows.filter((row) => Number(row.grouping_set) === set);
+  return {
+    prices: of(STATS_GROUPING_SETS.price).map(({ amount, currency, count }) => ({ amount, currency, count })),
+    statusRows: of(STATS_GROUPING_SETS.status).slice(0, STATS_COUNT_LIMIT).map((row) => ({ label: row.status_label, count: row.count })),
+    sourceRows: of(STATS_GROUPING_SETS.source).slice(0, STATS_COUNT_LIMIT).map((row) => ({ label: row.source_label, count: row.count })),
   };
 }
 
@@ -168,4 +201,4 @@ function normalizeCountRows(rows) {
   return rows.map((row) => [row.label, Number(row.count)]);
 }
 
-module.exports = { sqlite, postgres, listingStatsQueries, summarizeListingPriceCounts, normalizeCountRows, CANADIAN_REGIONS, US_REGIONS };
+module.exports = { sqlite, postgres, listingStatsQueries, splitCombinedStatsRows, summarizeListingPriceCounts, normalizeCountRows, CANADIAN_REGIONS, US_REGIONS };

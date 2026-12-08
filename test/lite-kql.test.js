@@ -148,3 +148,26 @@ test('repeated and overlapping number filters fold into one range per field', ()
   assert.match(pg.sql, /BETWEEN \$\d+ AND \$\d+/);
   assert.equal(pg.sql.split('BETWEEN').length, 2);
 });
+
+test('PostgreSQL tests text exclusions only on rows the text matches keep, and lower-cases titles once', () => {
+  const query = 'listings | where (title contains "pentax 67" or title contains "宾得67") and title !contains "lens" and status == "done"';
+  const { sql, params } = buildPostgresLiteCountQuery({ query });
+  // the cheap status test stays a plain AND; the exclusion waits inside an ordered CASE
+  assert.match(sql, /\(detail_status = \$1\) AND .* AND CASE WHEN .* THEN .*NOT ILIKE.* ELSE false END/s);
+  // one lower() per title column for both patterns, the same placeholders for both columns
+  assert.match(sql, /lower\(card_title\) LIKE ANY \(ARRAY\[lower\(\$2::text\), lower\(\$3::text\)\]\) OR lower\(detail_title\) LIKE ANY \(ARRAY\[lower\(\$2::text\), lower\(\$3::text\)\]\)/);
+  assert.deepEqual(params, ['done', '%pentax 67%', '%宾得67%', '%pentax 67%', '%宾得67%', '%lens%', '%lens%']);
+  assert.equal((sql.match(/\$\d+/g) || []).reduce((max, p) => Math.max(max, Number(p.slice(1))), 0), params.length);
+
+  // without text exclusions nothing changes
+  const simple = buildPostgresLiteCountQuery({ query: 'listings | where title contains "pentax" and status == "done"' });
+  assert.doesNotMatch(simple.sql, /CASE WHEN|LIKE ANY/);
+  assert.deepEqual(simple.params, ['done', '%pentax%', '%pentax%']);
+});
+
+test('PostgreSQL stats come from one pass over the matching rows', () => {
+  const stats = buildPostgresLiteListingsStatsQueries({ query: 'listings | where title contains "pentax"' });
+  assert.match(stats.combined.sql, /GROUPING SETS \(\(amount, currency\), \(status_label\), \(source_label\)\)/);
+  assert.equal((stats.combined.sql.match(/FROM homepage_listings/g) || []).length, 1);
+  assert.deepEqual(stats.combined.params, stats.priceCounts.params);
+});
