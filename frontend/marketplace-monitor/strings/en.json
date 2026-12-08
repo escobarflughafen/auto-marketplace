@@ -263,7 +263,13 @@
     "resultStatisticsGraph": "Result statistics graph",
     "listingsWhereTitleContainsPentax67": "listings | where title contains \"pentax 67\" and price >= 2000\n| sort by last_seen_at desc",
     "onePerLineFacebookOrGoofish": "One per line: Facebook or Goofish listing pages (resolved), plain search pages (searched), or the Marketplace feed (collected)",
-    "taskHistory": "Task History"
+    "taskHistory": "Task History",
+    "workersTitle": "Workers",
+    "workersIntro": "Every worker in one list, whoever started it. Workers started here can be ended, started again and read from here; one that runs on its own (a worker container, another machine) is installed and removed on its host, and can be drained, resumed or stopped from here.",
+    "listingActions": "Listing actions",
+    "listingActionsShort": "Actions",
+    "columns": "Columns",
+    "chooseColumns": "Choose, order and size the listing columns"
   },
   "common": {
     "m": "M",
@@ -504,44 +510,25 @@
     }
   },
   "localWorkers": {
-    "title": "Local workers",
-    "intro": "Task workers on this machine. By default a worker dynamically uses any free profile from the shared Browsers pool (no profile selection needed); you can optionally pin a specific profile.",
+    "addHere": "Add a worker on this server",
+    "intro": "It runs on this server and uses any free browser profile (the shared pool) unless you pin one. Profiles another worker has open are left alone.",
     "name": "Name",
     "namePlaceholder": "automatic (local-worker-01)",
     "goofishProfile": "Goofish profile",
     "facebookProfile": "Facebook profile",
     "start": "Start worker",
     "close": "Close",
-    "ending": "Ending…",
-    "end": "End worker",
-    "endConfirm": "End {id}? It finishes or hands back its current task, then closes its browsers.",
     "isEnding": "{id} is ending.",
-    "startAgain": "Start again",
     "started": "{id} started.",
-    "remove": "Remove",
     "removed": "{id} removed from the list.",
-    "output": "Output",
-    "column": {
-      "worker": "Worker",
-      "state": "State",
-      "started": "Started",
-      "upFor": "Up for",
-      "actions": "Actions"
-    },
-    "sharedPool": "Shared pool (auto)",
     "autoPool": "Auto (shared pool)",
     "needsAdmin": "Sign in with the admin link to start or end workers.",
     "needsToken": "Starting workers here needs a worker token: run the dashboard with MARKETPLACE_REMOTE_WORKER_TOKEN set.",
-    "state": {
-      "ending": "Ending",
-      "running": "Running",
-      "ended": "Ended"
-    },
-    "empty": "No local workers yet.",
     "outputOf": "Output of {id} (latest lines)",
     "nothingYet": "(nothing yet)",
     "loadFailed": "Could not load local workers. {error}",
-    "startedNew": "{id} started. It appears in Remote Worker Health once it registers.",
-    "theWorker": "The worker"
+    "theWorker": "The worker",
+    "startedNew": "{id} started. It shows as starting until it registers.",
+    "elsewhere": "A worker on another machine runs remote-worker-runtime.js there with this dashboard's address and a worker token; it shows in the list once it registers."
   }
 }

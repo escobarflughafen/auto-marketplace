@@ -24,6 +24,15 @@ import {
 import { foldTimeline, timelineLineHtml } from './listing-timeline.js?v=audit-links-20261208';
 import { auditRouteHash } from './audit-route.js?v=audit-links-20261208';
 import { priceHistogram, typicalPriceRange } from './price-histogram.mjs?v=price-bins-20261208';
+import {
+  applyColumnPrefs,
+  clearColumnPrefs,
+  isLockedColumn,
+  loadColumnPrefs,
+  moveColumn,
+  saveColumnPrefs,
+  setColumnShown,
+} from './listing-columns.js?v=columns-20261208';
 
 const SORT_BY_FIELD = {
   listing_id: 'id',
@@ -38,6 +47,8 @@ const SORT_BY_FIELD = {
   detail_attempts: 'attempts',
   last_seen_at: 'recent',
   detail_completed_at: 'completed',
+  first_seen_at: 'first_seen',
+  detail_location: 'location',
 };
 
 const BACKLOG_STATUSES = new Set(['pending', 'error', 'processing']);
@@ -195,6 +206,13 @@ const COLUMNS = [
   { title: 'Seen', field: 'last_seen_at', width: 132, formatter: dateFormatter, responsive: 3, cellClick: detailCellClick },
   { title: 'Completed', field: 'detail_completed_at', width: 132, formatter: dateFormatter, responsive: 8, cellClick: detailCellClick },
   { title: 'Listing ID', field: 'listing_id', width: 142, responsive: 9, formatter: (cell) => `<code>${escapeHtml(cell.getValue())}</code>`, cellClick: detailCellClick },
+  // more fields every listing row carries, off until someone turns them on (Columns)
+  { title: 'First seen', field: 'first_seen_at', width: 132, formatter: dateFormatter, defaultHidden: true, cellClick: detailCellClick },
+  { title: 'Location', field: 'detail_location', width: 120, formatter: textFormatter, defaultHidden: true, cellClick: detailCellClick },
+  { title: 'Listed', field: 'detail_listed_ago', width: 110, formatter: textFormatter, headerSort: false, defaultHidden: true, cellClick: detailCellClick },
+  { title: 'Currency', field: 'price_currency', width: 80, headerSort: false, defaultHidden: true, cellClick: detailCellClick },
+  { title: 'Price as listed', field: 'detail_price', width: 120, formatter: textFormatter, headerSort: false, defaultHidden: true, cellClick: detailCellClick },
+  { title: 'Last error', field: 'detail_last_error', width: 180, formatter: textFormatter, headerSort: false, defaultHidden: true, cellClick: detailCellClick },
 ];
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (char) => ({
@@ -733,6 +751,7 @@ export function createListingsViewer(config = {}) {
     selectedSnapshotListingId: '',
     selectedIds: [],
     selectMode: false,
+    columnPrefs: loadColumnPrefs(COLUMNS),
     bulkSelectedIds: new Set(),
     resolveGroups: [],
     resolveGroupsCanWrite: false,
@@ -785,11 +804,16 @@ export function createListingsViewer(config = {}) {
     bulkOptionsSummary: document.getElementById('bulkOptionsSummary'),
     bulkScheduleToggleButton: document.getElementById('bulkScheduleToggleButton'),
     bulkSchedulePopover: document.getElementById('bulkSchedulePopover'),
+    columnsToggleButton: document.getElementById('columnsToggleButton'),
+    columnsPopover: document.getElementById('columnsPopover'),
     bulkScheduleQueryPreview: document.getElementById('bulkScheduleQueryPreview'),
     bulkScheduleLabelInput: document.getElementById('bulkScheduleLabelInput'),
     bulkScheduleIntervalSelect: document.getElementById('bulkScheduleIntervalSelect'),
     bulkScheduleCancelButton: document.getElementById('bulkScheduleCancelButton'),
     resultsBulkBar: document.getElementById('resultsBulkBar'),
+    resultsBulkHandle: document.getElementById('resultsBulkHandle'),
+    resultsBulkHandleCount: document.getElementById('resultsBulkHandleCount'),
+    resultsBulkClose: document.getElementById('resultsBulkClose'),
     resultsBulkStatus: document.getElementById('resultsBulkStatus'),
     resolveGroupsList: document.getElementById('resolveGroupsList'),
     refreshResolveGroupsButton: document.getElementById('refreshResolveGroupsButton'),
@@ -1181,6 +1205,7 @@ export function createListingsViewer(config = {}) {
   async function requestListings(_url, _config, params) {
     const size = Math.max(1, Number.parseInt(params?.size, 10) || state.limit);
     const payload = await fetchJson(buildListingsUrl(params));
+    state.rowsLoaded = true;
     state.total = payload.total;
     state.rows = await enrichRowsWithResolverStatus(payload.rows || []);
     renderMeta(payload);
@@ -1233,7 +1258,8 @@ export function createListingsViewer(config = {}) {
       sortMode: 'remote',
       selectableRows: false,
       columnHeaderSortMulti: false,
-      movableColumns: false,
+      // drag a header to reorder, drag its edge to resize: both are remembered (Columns)
+      movableColumns: true,
       resizableColumnFit: true,
       rowFormatter: (row) => {
         const listingId = row.getData()?.listing_id || '';
@@ -1254,7 +1280,16 @@ export function createListingsViewer(config = {}) {
           renderSnapshotPanel(row.getData() || null);
         };
       },
-      columns: COLUMNS,
+      columns: applyColumnPrefs(COLUMNS, state.columnPrefs),
+    });
+    state.table.on('columnMoved', () => {
+      const order = state.table.getColumns().map((column) => column.getField()).filter((field) => field && field !== '_bulk_select');
+      updateColumnPrefs({ ...state.columnPrefs, order }, { apply: false });
+    });
+    state.table.on('columnResized', (column) => {
+      const field = column.getField();
+      if (!field || field === '_bulk_select') return;
+      updateColumnPrefs({ ...state.columnPrefs, widths: { ...state.columnPrefs.widths, [field]: Math.round(column.getWidth()) } }, { apply: false });
     });
     state.table.on('rowClick', (event, row) => {
       if (isInteractiveTableTarget(event.target)) return;
@@ -1368,6 +1403,11 @@ export function createListingsViewer(config = {}) {
     if (els.selectedListingsCount) {
       els.selectedListingsCount.textContent = `${selectedCount} selected`;
     }
+    // the drawer tab (phones) says how many are selected while selecting
+    if (els.resultsBulkHandleCount) {
+      els.resultsBulkHandleCount.hidden = !(state.selectMode && selectedCount > 0);
+      els.resultsBulkHandleCount.textContent = String(selectedCount);
+    }
     if (els.resultsResolveSelectedButton) {
       els.resultsResolveSelectedButton.disabled = state.resolving || selectedCount === 0;
       els.resultsResolveSelectedButton.textContent = selectedCount > 0 ? `Resolve (${selectedCount})` : 'Resolve selected';
@@ -1383,7 +1423,45 @@ export function createListingsViewer(config = {}) {
     }
   }
 
+  // Columns: which show, their order and widths, kept in this browser (listing-columns.js).
+  function updateColumnPrefs(next, { apply = true } = {}) {
+    state.columnPrefs = next;
+    saveColumnPrefs(next);
+    if (apply) applyColumnsToTable();
+    renderColumnsPanel();
+  }
+
+  function applyColumnsToTable() {
+    if (!state.table) return;
+    state.table.setColumns(applyColumnPrefs(COLUMNS, state.columnPrefs));
+    if (state.selectMode) state.table.addColumn(buildBulkSelectColumn(), true, 'title').catch(() => {});
+  }
+
+  function renderColumnsPanel() {
+    const panel = els.columnsPopover;
+    if (!panel || panel.hidden) return;
+    const titleOf = new Map(COLUMNS.map((column) => [column.field, column.title]));
+    const { order, hidden } = state.columnPrefs;
+    const shown = order.filter((field) => !hidden.has(field)).length;
+    panel.innerHTML = '<div class="results-popover-title">Columns</div>'
+      + `<div class="process-meta">${shown} of ${order.length} shown · drag a header to move it, its edge to resize</div>`
+      + '<ol class="column-prefs-list">'
+      + order.map((field, index) => {
+        const locked = isLockedColumn(field);
+        const name = escapeHtml(titleOf.get(field) || field);
+        return `<li class="column-prefs-item${hidden.has(field) ? ' is-hidden' : ''}" data-field="${escapeHtml(field)}">`
+          + `<label><input type="checkbox" data-column-show${hidden.has(field) ? '' : ' checked'}${locked ? ' disabled' : ''}> ${name}</label>`
+          + `<button type="button" class="secondary column-prefs-move" data-column-move="-1" aria-label="Move ${name} up"${locked || index <= 1 ? ' disabled' : ''}>↑</button>`
+          + `<button type="button" class="secondary column-prefs-move" data-column-move="1" aria-label="Move ${name} down"${locked || index === order.length - 1 ? ' disabled' : ''}>↓</button>`
+          + '</li>';
+      }).join('')
+      + '</ol>'
+      + '<div class="results-popover-actions"><button type="button" class="secondary" data-column-reset>Reset to default</button></div>';
+  }
+
   function closeBulkPopovers() {
+    if (els.columnsPopover) els.columnsPopover.hidden = true;
+    if (els.columnsToggleButton) els.columnsToggleButton.setAttribute('aria-expanded', 'false');
     if (els.bulkOptionsPopover) els.bulkOptionsPopover.hidden = true;
     if (els.bulkOptionsToggleButton) els.bulkOptionsToggleButton.setAttribute('aria-expanded', 'false');
     if (els.bulkSchedulePopover) els.bulkSchedulePopover.hidden = true;
@@ -1420,16 +1498,29 @@ export function createListingsViewer(config = {}) {
     }
   }
 
+  // Phones: the bulk actions sit in a drawer at the side of the screen, opened from a tab.
+  const bulkDrawerQuery = window.matchMedia?.('(max-width: 720px)');
+  const isBulkDrawer = () => Boolean(bulkDrawerQuery?.matches);
+  function setBulkDrawer(open) {
+    const next = Boolean(open) && isBulkDrawer();
+    els.resultsBulkBar?.classList.toggle('is-open', next);
+    els.resultsBulkHandle?.setAttribute('aria-expanded', String(next));
+    if (!next) closeBulkPopovers();
+  }
+
   function setResultsBulkStatus(message = '', groupId = '', tasksHash = '') {
     if (!els.resultsBulkStatus) return;
     if (!message) {
       els.resultsBulkStatus.hidden = true;
       els.resultsBulkStatus.innerHTML = '';
       els.resultsBulkBar?.classList.remove('has-status');
+      els.resultsBulkHandle?.classList.remove('has-status');
       return;
     }
     els.resultsBulkStatus.hidden = false;
     els.resultsBulkBar?.classList.add('has-status');
+    // a closed drawer shows a dot on its tab: there is news inside
+    els.resultsBulkHandle?.classList.add('has-status');
     const actionHtml = groupId
       ? ` <button type="button" class="secondary results-bulk-btn" data-open-resolve-groups>View group ${escapeHtml(groupId)} →</button>`
       : tasksHash
@@ -2641,7 +2732,7 @@ export function createListingsViewer(config = {}) {
     if (backlogTableBuilt) await Promise.resolve(backlogTable.setPage(backlogTable.getPage() || 1)).catch(() => {});
     els.backlogMeta.textContent = message;
     if (state.hideQueuedResolve) {
-      await loadRows();
+      await reloadCurrentPage();
     }
   }
 
@@ -2848,7 +2939,7 @@ export function createListingsViewer(config = {}) {
 
     renderResolveControls(`Detail worker ${proc.id}: ${proc.status}.`);
     await loadResolveQueue();
-    await loadRows();
+    await reloadCurrentPage();
   }
 
   function resolvePollDelayMs() {
@@ -2888,7 +2979,7 @@ export function createListingsViewer(config = {}) {
   function refreshAfterResolve() {
     clearTimeout(resolveRefreshTimer);
     resolveRefreshTimer = setTimeout(async () => {
-      await state.table?.replaceData?.();
+      await reloadCurrentPage();
       const openId = state.selectedSnapshotListingId;
       const fresh = openId && state.rows.find((item) => item.listing_id === openId);
       if (fresh) renderSnapshotPanel(fresh);
@@ -2983,7 +3074,7 @@ export function createListingsViewer(config = {}) {
     renderResolveControls(resolveTasksMessage(result));
     if (state.hideQueuedResolve) {
       state.table?.deselectRow?.();
-      await loadRows();
+      await reloadCurrentPage();
     }
   }
 
@@ -3001,7 +3092,7 @@ export function createListingsViewer(config = {}) {
     renderResolveControls(result.clearedCount > 0
       ? `${result.clearedCount} queue row(s) cleared.`
       : 'Resolve queue is clear.');
-    await loadRows();
+    await reloadCurrentPage();
   }
 
   async function resolveQueued() {
@@ -3026,7 +3117,7 @@ export function createListingsViewer(config = {}) {
       await loadActiveResolveIds();
       void reloadResolveTasks({ first: true });
       renderResolveControls(resolveTasksMessage(result));
-      await loadRows();
+      await reloadCurrentPage();
     } catch (error) {
       renderResolveControls(`Queued detail worker start issue: ${error.message}`);
       alert(error.message || 'Queued detail worker could not be started.');
@@ -3135,6 +3226,28 @@ export function createListingsViewer(config = {}) {
     renderResolveControls();
   }
 
+  // Reload the rows in place: the same page and scroll position. For refreshes nobody asked
+  // for (a resolve finished, the queue changed, new listings arrived), which must not send
+  // someone reading page 4 back to page 1. A page that no longer exists (rows went away)
+  // falls back to the last one. A new query or page size still starts at page 1 (loadRows).
+  async function reloadCurrentPage() {
+    if (!state.table) return;
+    const holder = document.querySelector('#listingsTable .tabulator-tableholder');
+    const scrollTop = holder?.scrollTop || 0;
+    const scrollLeft = holder?.scrollLeft || 0;
+    const winX = window.scrollX;
+    const winY = window.scrollY;
+    const page = Number(state.table.getPage?.()) || 1;
+    try {
+      await state.table.setPage(page);
+    } catch (_error) {
+      await Promise.resolve(state.table.setPage(Number(state.table.getPageMax?.()) || 1)).catch(() => {});
+    }
+    if (holder) { holder.scrollTop = scrollTop; holder.scrollLeft = scrollLeft; }
+    if (window.scrollX !== winX || window.scrollY !== winY) window.scrollTo(winX, winY);
+    renderResolveControls();
+  }
+
   function isAllListingsResultView() {
     return state.activeListingView === 'queryResultsView'
       && !String(state.q || '').trim()
@@ -3149,7 +3262,7 @@ export function createListingsViewer(config = {}) {
     if (state.total === nextTotal) {
       return false;
     }
-    await loadRows();
+    await reloadCurrentPage();
     return true;
   }
 
@@ -3394,7 +3507,20 @@ export function createListingsViewer(config = {}) {
     });
     els.resolveSelectedButton.addEventListener('click', resolveSelected);
     els.resolveCurrentButton.addEventListener('click', resolveCurrentView);
-    els.toggleSelectModeButton?.addEventListener('click', () => setSelectMode(!state.selectMode));
+    els.toggleSelectModeButton?.addEventListener('click', () => {
+      setSelectMode(!state.selectMode);
+      // on a phone, get the drawer out of the way so rows can be ticked
+      if (state.selectMode) setBulkDrawer(false);
+    });
+    els.resultsBulkHandle?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      setBulkDrawer(!els.resultsBulkBar?.classList.contains('is-open'));
+    });
+    els.resultsBulkClose?.addEventListener('click', () => setBulkDrawer(false));
+    bulkDrawerQuery?.addEventListener?.('change', () => setBulkDrawer(false));
+    document.addEventListener('click', (event) => {
+      if (els.resultsBulkBar?.classList.contains('is-open') && !event.target.closest('#resultsBulkBar, #resultsBulkHandle')) setBulkDrawer(false);
+    });
     els.selectPageListingsButton?.addEventListener('click', selectCurrentPageListings);
     els.clearSelectedListingsButton?.addEventListener('click', () => {
       state.bulkSelectedIds.clear();
@@ -3427,13 +3553,41 @@ export function createListingsViewer(config = {}) {
         els.bulkScheduleToggleButton.setAttribute('aria-expanded', 'true');
       }
     });
+    els.columnsToggleButton?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const opening = Boolean(els.columnsPopover?.hidden);
+      closeBulkPopovers();
+      if (opening && els.columnsPopover) {
+        els.columnsPopover.hidden = false;
+        els.columnsToggleButton.setAttribute('aria-expanded', 'true');
+        renderColumnsPanel();
+      }
+    });
+    els.columnsPopover?.addEventListener('change', (event) => {
+      const box = event.target.closest('[data-column-show]');
+      const field = box?.closest('[data-field]')?.dataset.field;
+      if (field) updateColumnPrefs(setColumnShown(state.columnPrefs, field, box.checked));
+    });
+    els.columnsPopover?.addEventListener('click', (event) => {
+      const move = event.target.closest('[data-column-move]');
+      if (move) {
+        const field = move.closest('[data-field]')?.dataset.field;
+        if (field) updateColumnPrefs(moveColumn(state.columnPrefs, field, Number(move.dataset.columnMove)));
+        els.columnsPopover.querySelector(`[data-field="${CSS.escape(field)}"] [data-column-move="${move.dataset.columnMove}"]`)?.focus();
+        return;
+      }
+      if (event.target.closest('[data-column-reset]')) {
+        clearColumnPrefs();
+        updateColumnPrefs(loadColumnPrefs(COLUMNS));
+      }
+    });
     els.bulkScheduleCancelButton?.addEventListener('click', closeBulkPopovers);
     els.bulkSchedulePopover?.addEventListener('submit', (event) => { void saveResolveQuerySchedule(event); });
     document.addEventListener('click', (event) => {
-      if (!event.target.closest('#bulkOptionsWrap, #bulkScheduleWrap')) closeBulkPopovers();
+      if (!event.target.closest('#bulkOptionsWrap, #bulkScheduleWrap, #columnsWrap')) closeBulkPopovers();
     });
     document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') closeBulkPopovers();
+      if (event.key === 'Escape') { closeBulkPopovers(); setBulkDrawer(false); }
     });
     els.resultsResolveSelectedButton?.addEventListener('click', () => { void resolveBulkSelectedFromResults(); });
     els.resultsResolveFilteredButton?.addEventListener('click', () => { void resolveFilteredFromResults(); });
@@ -3702,6 +3856,8 @@ export function createListingsViewer(config = {}) {
     loadResolveQueue,
     loadBacklogQueue,
     loadRows,
+    reloadCurrentPage,
+    hasLoadedRows: () => Boolean(state.table && state.rowsLoaded),
     resize: resizeListingsTable,
     applyQuery,
     saveCurrentQuery,

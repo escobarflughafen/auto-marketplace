@@ -131,7 +131,7 @@ const { INACTIVE_STATUSES, classifyListingUrl, detailMediaItems, sharedListingCo
 const { planUrlIntake } = require('./marketplace-url-intake');
 const { createMarketplaceHomepageListingsPostgresStore } = require('./marketplace-homepage-listings-postgres-store');
 const { createMarketplaceListingMediaPostgresStore } = require('./marketplace-listing-media-postgres-store');
-const { previousLocalBrowserProfileId, profileReference } = require('./marketplace-task-profile');
+const { browserProfileId, previousLocalBrowserProfileId, profileReference } = require('./marketplace-task-profile');
 const { openMarketplaceTaskStore } = require('./marketplace-task-store');
 const { createMarketplaceTaskApi, normalizeTimeRule } = require('./marketplace-task-api');
 const { createWorkersUiApi } = require('./routes/workers-ui-api');
@@ -5438,7 +5438,41 @@ function createServer(options) {
     log: (line) => process.stdout.write(`[${new Date().toISOString()}] ${line}\n`),
   });
   localWorkersRef = localWorkers;
-  const localWorkersApi = createLocalWorkersApi(localWorkers, { readJson: readRequestJson, writeJson, writeAuthError });
+  // the profiles other registered workers have browsers open on, so a worker started here
+  // never opens a profile that a worker container sharing this profiles folder already uses
+  async function profilesHeldByOtherWorkers(ownIds) {
+    const store = await getTaskStore().catch(() => null);
+    const [activeHosts, remoteWorkers] = await Promise.all([
+      store ? store.listHosts({ activeOnly: true }).catch(() => []) : [],
+      listRemoteWorkersForUiAsync(db, { limit: 200 }).catch(() => []),
+    ]);
+    const workerOf = new Map(remoteWorkers.filter((worker) => !worker.endedAt && worker.livenessState !== 'offline')
+      .map((worker) => [worker.sessionId, worker.workerId]));
+    const held = new Map();
+    const profileNames = localProfileNames();
+    for (const host of activeHosts) {
+      const workerId = workerOf.get(host.sessionId);
+      // a profile outside this server's profiles folder (another machine) cannot clash here
+      const name = profileNames.get(host.profileId);
+      if (!workerId || ownIds.has(workerId) || !name) continue;
+      held.set(name, workerId);
+    }
+    return held;
+  }
+  const localWorkersApi = createLocalWorkersApi(localWorkers, {
+    readJson: readRequestJson, writeJson, writeAuthError, heldProfiles: profilesHeldByOtherWorkers,
+  });
+
+  // Workers report a browser profile by a hash of its machine and path. For the profiles in
+  // this server's profiles folder (which workers on this host share), the hash is known: it
+  // names them again, for the Workers page and for keeping two workers off one profile.
+  function localProfileNames() {
+    const names = new Map();
+    for (const name of localWorkersRef?.profiles?.() || []) {
+      names.set(browserProfileId(path.join(process.cwd(), 'profiles', name)), name);
+    }
+    return names;
+  }
 
   async function attachTaskHosts(workers) {
     if (!Array.isArray(workers) || !workers.length) return workers;
@@ -5451,9 +5485,11 @@ function createServer(options) {
     ]);
     if (!hosts.length && !activeTasks.size && !policies.size) return workers;
     const bySession = new Map();
+    const profileNames = localProfileNames();
     for (const host of hosts) {
       if (!bySession.has(host.sessionId)) bySession.set(host.sessionId, []);
-      bySession.get(host.sessionId).push(host);
+      const profileName = profileNames.get(host.profileId);
+      bySession.get(host.sessionId).push(profileName ? { ...host, profileName } : host);
     }
     return workers.map((worker) => {
       const workerHosts = bySession.get(worker.sessionId);

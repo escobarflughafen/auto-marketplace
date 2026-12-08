@@ -99,6 +99,8 @@ function createLocalWorkers({
         stopping: running && stopTimers.has(id),
         startedAt: state.startedAt,
         stoppedAt: state.stoppedAt || null,
+        // gone without being ended from here: it crashed, or the container restarted under it
+        exited: !running && !state.stoppedAt,
         goofishProfile: state.goofishProfile || '',
         facebookProfile: state.facebookProfile || '',
         poolMode: Boolean(state.poolMode || (!state.goofishProfile && !state.facebookProfile)),
@@ -116,12 +118,13 @@ function createLocalWorkers({
     return `local-worker-${Date.now().toString(36)}`;
   }
 
-  function checkProfile(name, running) {
+  function checkProfile(name, running, heldElsewhere) {
     if (!name) return '';
     if (!SAFE_NAME.test(String(name))) throw httpError(400, 'Profile names use letters, digits, . _ - (up to 64).');
     const dirPath = path.join(profilesDir, String(name));
     const other = running.find((worker) => worker.goofishProfile === name || worker.facebookProfile === name);
     if (other) throw httpError(409, `Local worker ${other.id} already uses the profile ${name}.`);
+    if (heldElsewhere.has(name)) throw httpError(409, `Worker ${heldElsewhere.get(name)} already uses the profile ${name}.`);
     const runningPool = running.find((worker) => worker.poolMode);
     if (runningPool) throw httpError(409, `Local worker ${runningPool.id} is running in shared pool mode. End it before starting a worker pinned to ${name}.`);
     const holder = profileInUse(dirPath);
@@ -129,7 +132,9 @@ function createLocalWorkers({
     return dirPath;
   }
 
-  function start({ workerId = '', goofishProfile = '', facebookProfile = '' } = {}) {
+  // heldElsewhere: profile name -> worker id, for browsers other registered workers have open
+  // on these same profiles (a worker container sharing this profiles folder, say)
+  function start({ workerId = '', goofishProfile = '', facebookProfile = '' } = {}, { heldElsewhere = new Map() } = {}) {
     const token = String(workerToken() || '').trim();
     if (!token) throw httpError(409, 'Local workers need a worker token. Start the dashboard with MARKETPLACE_REMOTE_WORKER_TOKEN set.');
     const id = String(workerId || '').trim() || nextId();
@@ -142,11 +147,12 @@ function createLocalWorkers({
       const runningPool = running.find((worker) => worker.poolMode);
       if (runningPool) throw httpError(409, `Local worker ${runningPool.id} is already running in shared pool mode. Only one pool worker can run at a time.`);
     }
-    const goofishDir = checkProfile(goofishProfile, running);
-    const facebookDir = checkProfile(facebookProfile, running);
+    const goofishDir = checkProfile(goofishProfile, running, heldElsewhere);
+    const facebookDir = checkProfile(facebookProfile, running, heldElsewhere);
     const excludedProfiles = poolMode
       ? [...new Set([
         ...running.flatMap((worker) => [worker.goofishProfile, worker.facebookProfile]).filter(Boolean),
+        ...[...heldElsewhere.keys()].filter((name) => SAFE_NAME.test(name)),
         ...profiles().filter((name) => Boolean(profileInUse(path.join(profilesDir, name)))),
       ])].sort()
       : [];
@@ -255,7 +261,9 @@ function createLocalWorkers({
 }
 
 // The HTTP side: /api/local-workers (GET list, POST start), /:id/stop, /:id/remove, /:id/log.
-function createLocalWorkersApi(workers, { readJson, writeJson, writeAuthError }) {
+// heldProfiles(ownIds): async, profile name -> worker id for the browsers of registered workers
+// other than the ones started here (ownIds).
+function createLocalWorkersApi(workers, { readJson, writeJson, writeAuthError, heldProfiles = async () => new Map() }) {
   return async function handle(request, response, url, access) {
     const match = url.pathname.match(/^\/api\/local-workers(?:\/([^/]+)\/(stop|remove|log))?$/);
     if (!match) return false;
@@ -270,7 +278,8 @@ function createLocalWorkersApi(workers, { readJson, writeJson, writeAuthError })
         writeJson(response, 200, { enabled: workers.enabled(), canWrite: access.canWrite, profiles: workers.profiles(), workers: workers.list() });
       } else if (!action && request.method === 'POST') {
         const body = await readJson(request, { maxBytes: 16 * 1024 });
-        writeJson(response, 201, { worker: workers.start(body || {}) });
+        const heldElsewhere = await heldProfiles(new Set(workers.list().map((worker) => worker.id)));
+        writeJson(response, 201, { worker: workers.start(body || {}, { heldElsewhere }) });
       } else if (action === 'stop' && request.method === 'POST') {
         writeJson(response, 202, { worker: workers.stop(id) });
       } else if (action === 'remove' && request.method === 'POST') {

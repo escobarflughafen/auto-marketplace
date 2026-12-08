@@ -160,3 +160,30 @@ test('a local worker can start with no profile selected in dynamic shared profil
   workers.stop('pool-worker-01');
   await waitFor(() => !workers.list().find((w) => w.id === 'pool-worker-01')?.running);
 });
+
+test('a profile another registered worker has open is not used, pinned or pooled', async (t) => {
+  const { out, workers } = fixture(t);
+  const heldElsewhere = new Map([['goofish-a', 'generic-staging-remote-worker-01']]);
+  assert.throws(() => workers.start({ workerId: 'pinned-01', goofishProfile: 'goofish-a' }, { heldElsewhere }),
+    { statusCode: 409, message: /generic-staging-remote-worker-01 already uses the profile goofish-a/ });
+  workers.start({ workerId: 'pool-01' }, { heldElsewhere });
+  const recorded = await waitFor(() => fs.existsSync(out) && JSON.parse(fs.readFileSync(out, 'utf8')));
+  assert.equal(recorded.excludeProfiles, 'goofish-a');
+  workers.stop('pool-01');
+  await waitFor(() => !workers.list()[0].running);
+});
+
+test('a worker that went away without being ended reads as exited, one ended here does not', async (t) => {
+  const { workers } = fixture(t);
+  const started = workers.start({ workerId: 'crashy', facebookProfile: 'facebook-a' });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  process.kill(-started.pid, 'SIGKILL');
+  await waitFor(() => !workers.list()[0].running);
+  assert.equal(workers.list()[0].exited, true);
+  assert.equal(workers.list()[0].stoppedAt, null);
+
+  workers.start({ workerId: 'crashy', facebookProfile: 'facebook-a' });
+  workers.stop('crashy');
+  await waitFor(() => !workers.list()[0].running);
+  assert.equal(workers.list()[0].exited, false);
+});

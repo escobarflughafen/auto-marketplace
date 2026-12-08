@@ -1427,6 +1427,7 @@ class RemoteWorkerRuntime {
         this.clearTaskCompletion(attempt);
         return result.attempt;
       }
+      if (completion.late) return await this.publishLateCompletion(completion);
       if (output.error == null && !completion.syncing) {
         await this.taskLease(attempt, 'sync');
         completion.syncing = true;
@@ -1443,6 +1444,33 @@ class RemoteWorkerRuntime {
       return result.attempt;
     } catch (error) {
       if (error.body?.error?.code === 'stale_task_lease') {
+        if (output.defer) {
+          this.clearTaskCompletion(attempt);
+          return { status: 'lease_lost', task: attempt.task };
+        }
+        // the lease ran out while the host could not be reached: hand the result in late
+        completion.late = true;
+        this.saveTaskCompletion(completion);
+        return this.publishLateCompletion(completion);
+      }
+      throw error;
+    }
+  }
+
+  // A result whose lease ran out before the host had it (the host was down or unreachable
+  // for longer than the lease) is handed in late instead of dropped: the host records its
+  // listings, and finishes the task if no other attempt has taken it since. It stays on disk
+  // until the host answers, so a host that is still down gets it on a later try.
+  async publishLateCompletion(completion) {
+    const { attempt, output } = completion;
+    try {
+      const reply = await this.taskLease(attempt, 'late', output);
+      this.clearTaskCompletion(attempt);
+      process.stdout.write(`remote_worker_late_result task=${attempt.task?.taskId || ''} lease=${attempt.leaseId} outcome=${reply.late || ''}\n`);
+      return reply.attempt || { status: 'late_recorded', task: attempt.task };
+    } catch (error) {
+      // the host does not know this lease, or will never take this payload: nothing to retry
+      if (error.body?.error?.code === 'unknown_task_lease' || [400, 413].includes(error.status)) {
         this.clearTaskCompletion(attempt);
         return { status: 'lease_lost', task: attempt.task };
       }
@@ -1589,8 +1617,9 @@ class RemoteWorkerRuntime {
             retryable: !['LISTING_UNAVAILABLE', 'DETAIL_INACCESSIBLE'].includes(error.code),
           };
       }
-      if (leaseLost) return { status: 'lease_lost', task };
-      const completion = { attempt, output };
+      // a lease lost while the task ran (the host was unreachable when it was due for renewal)
+      // does not lose the work: the result is handed in late
+      const completion = { attempt, output, ...(leaseLost && { late: true }) };
       this.saveTaskCompletion(completion);
       return await this.publishTaskCompletion(completion);
     } finally {

@@ -31,7 +31,7 @@ const FREQUENCIES = [
   ['3600', 'Hourly'], ['21600', 'Every 6 hours'], ['86400', 'Daily'], ['604800', 'Weekly'],
   ['custom', 'Custom interval…'],
 ];
-const OUTCOME_COLORS = { succeeded: 'var(--good)', failed: 'var(--bad)', expired: 'var(--warm)', deferred: 'var(--muted)', cancelled: 'var(--muted)' };
+const OUTCOME_COLORS = { succeeded: 'var(--good)', late_recorded: 'var(--good)', failed: 'var(--bad)', expired: 'var(--warm)', deferred: 'var(--muted)', cancelled: 'var(--muted)' };
 const HOUR = 3_600_000;
 const SVG = 'http://www.w3.org/2000/svg';
 

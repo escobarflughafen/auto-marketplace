@@ -219,7 +219,7 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
   const handler = async (request, response, url, access) => {
     const pathname = url.pathname;
     const workerHealthRoute = pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/task-queue\/health$/);
-    const workerRoute = workerHealthRoute ? null : pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/task-queue(?:\/([^/]+)\/(start|renew|sync|finish|defer))?$/);
+    const workerRoute = workerHealthRoute ? null : pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/task-queue(?:\/([^/]+)\/(start|renew|sync|finish|late|defer))?$/);
     const scheduleToggle = pathname.match(/^\/api\/task-schedules\/([^/]+)$/);
     const scheduleRun = pathname.match(/^\/api\/task-schedules\/([^/]+)\/run$/);
     const taskCancel = pathname.match(/^\/api\/tasks\/([^/]+)\/cancel$/);
@@ -306,8 +306,20 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
           if (typeof lease.leaseId !== 'string' || !lease.leaseId) throw badRequest('A lease ID is required.');
           const observations = body.observations ?? [];
           // an explore cycle hands in every distinct listing of all its searches at once
-          if (action === 'finish' && (!Array.isArray(observations) || observations.length > MAX_CYCLE_OBSERVATIONS)) {
+          if (['finish', 'late'].includes(action) && (!Array.isArray(observations) || observations.length > MAX_CYCLE_OBSERVATIONS)) {
             throw badRequest(`Expected at most ${MAX_CYCLE_OBSERVATIONS} listing observations.`);
+          }
+          // a result handed in after its lease ran out (the host was unreachable): kept, see finishLate
+          if (action === 'late') {
+            const late = await store.finishLate(lease, {
+              result: body.result ?? null,
+              error: body.error == null ? null : String(body.error).slice(0, 2048),
+              observations,
+              detail: body.detail ?? null,
+              worker,
+            });
+            writeJson(response, 200, { attempt: late.task, late: late.late });
+            return true;
           }
           const result = action === 'finish'
             ? await store.finish(lease, {
