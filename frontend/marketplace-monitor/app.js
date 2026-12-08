@@ -1,7 +1,8 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
 import { bindTaskQueue } from './task-queue.js?v=no-poll-flash-20261206';
 import { bindLocalWorkers } from './local-workers.js?v=no-poll-flash-20261206';
-import { createListingsViewer } from './listings-viewer.js?v=kql-ago-20261207';
+import { createListingsViewer } from './listings-viewer.js?v=arrow-nav-20261208';
+import { bindArrowNavigation, fetchListingDescription, isTopDialog, stepListItem, stepTableRow } from './modal-nav.js?v=arrow-nav-20261208';
 import {
   listingDisplayTitle,
   listingHasFetchedDetail,
@@ -2045,7 +2046,8 @@ function openHistoryEditModal(recordId) {
   if (els.historyLinkFetchNow) els.historyLinkFetchNow.checked = false;
   renderHistoryListingLinks(row);
   if (els.historyEditStatus) els.historyEditStatus.textContent = '';
-  els.historyEditDialog.showModal();
+  store.historyEditDirty = false;
+  if (!els.historyEditDialog.open) els.historyEditDialog.showModal();
 }
 
 async function addHistoryListingLink() {
@@ -2548,6 +2550,7 @@ function openRecommendationDetail(item) {
   els.recommendationDetailList.innerHTML = details.map(([label, value]) => (
     `<dt>${html(label)}</dt><dd>${html(value)}</dd>`
   )).join('');
+  void loadRecommendationDescription(item);
   els.recommendationDetailLinks.innerHTML = [
     item.listing_id ? `<button type="button" class="secondary recommendation-detail-resolve-button" data-listing-id="${html(item.listing_id)}">${html(listingResolveActionLabel(item))}</button>` : '',
     '<button type="button" class="secondary recommendation-detail-save-button">Save</button>',
@@ -2564,6 +2567,56 @@ function openRecommendationDetail(item) {
     els.recommendationDetailDialog.showModal();
   }
   renderRecommendationSnapshotText(item);
+}
+
+// The seller's description from the resolved page, first in the detail list.
+async function loadRecommendationDescription(item) {
+  const listingId = String(item?.listing_id || '');
+  if (!listingId || String(item.detail_status || '').toLowerCase() !== 'done') return;
+  let text = '';
+  try {
+    text = await fetchListingDescription(fetchJson, listingId, item.detail_completed_at || '');
+  } catch (_) {
+    return;
+  }
+  if (!text.trim() || store.recommendationDetailListingId !== listingId || !els.recommendationDetailDialog?.open) return;
+  els.recommendationDetailList.querySelector('.detail-description')?.remove();
+  els.recommendationDetailList.querySelector('.detail-description-value')?.remove();
+  els.recommendationDetailList.insertAdjacentHTML('afterbegin', `<dt class="detail-description">Description</dt><dd class="detail-description-value">${html(text.trim())}</dd>`);
+}
+
+// Left/Right in the detail dialogs: previous/next row of the table (or match list)
+// the dialog was opened from.
+function bindDetailArrowNavigation() {
+  bindArrowNavigation({
+    isOpen: () => isTopDialog(els.recommendationDetailDialog),
+    step: async (delta) => {
+      const key = store.recommendationDetailItemKey;
+      const isCurrent = (candidate) => recommendationMatchKey(candidate) === key;
+      const next = isMatchMode()
+        ? stepListItem(store.matchModeItems, isCurrent, delta)
+        : await stepTableRow(store.recommendationsTable, isCurrent, delta);
+      if (next && store.recommendationDetailItemKey === key) openRecommendationDetail(next);
+    },
+  });
+  bindArrowNavigation({
+    isOpen: () => isTopDialog(els.auditDetailDialog),
+    step: async (delta) => {
+      const current = store.auditDetailEvent;
+      const next = await stepTableRow(store.eventRegistryTable, (data) => data === current || (current?.event_id && data?.event_id === current.event_id), delta);
+      if (next && store.auditDetailEvent === current) openAuditDetail(next);
+    },
+  });
+  bindArrowNavigation({
+    // unsaved edits stay put: the keys only move while the form is untouched
+    isOpen: () => isTopDialog(els.historyEditDialog) && !store.historyEditDirty,
+    step: async (delta) => {
+      const recordId = store.editingPurchaseHistoryRecordId;
+      const next = await stepTableRow(store.historyTable, (data) => data?.record_id === recordId, delta);
+      if (next?.record_id && store.editingPurchaseHistoryRecordId === recordId) openHistoryEditModal(next.record_id);
+    },
+  });
+  els.historyEditForm?.addEventListener('input', () => { store.historyEditDirty = true; });
 }
 
 function openRecommendationAction(item, status) {
@@ -2979,6 +3032,7 @@ function eventRegistryColumns() {
 
 function openAuditDetail(event) {
   if (!event || !els.auditDetailDialog) return;
+  store.auditDetailEvent = event;
   els.auditDetailMeta.textContent = `${event.source || ''} / ${event.event_type || ''} / ${formatDate(event.event_at)}`;
   els.auditSyslogOutput.value = event._syslog || auditSyslogLine(event);
   const rows = [
@@ -2994,7 +3048,7 @@ function openAuditDetail(event) {
     `<tr><th>${html(label)}</th><td>${html(value)}</td></tr>`
   )).join('');
   els.auditPayloadOutput.value = JSON.stringify(event.data || {}, null, 2);
-  els.auditDetailDialog.showModal();
+  if (!els.auditDetailDialog.open) els.auditDetailDialog.showModal();
 }
 
 function renderEventRegistry() {
@@ -7094,6 +7148,7 @@ function applyRouteFromLocation(options = {}) {
 }
 
 function bindEvents() {
+  bindDetailArrowNavigation();
   setTheme(localStorage.getItem('marketplace-monitor-theme') || document.documentElement.dataset.theme);
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || !store.selectedProcessId) return;

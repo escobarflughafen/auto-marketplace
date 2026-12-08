@@ -15,6 +15,12 @@ import {
   trackResolveTask,
   trackResolveTasks,
 } from './resolve-status.js?v=resolve-tray-20261207';
+import {
+  anyDialogOpen,
+  bindArrowNavigation,
+  fetchListingDescription,
+  stepTableRow,
+} from './modal-nav.js?v=arrow-nav-20261208';
 
 const SORT_BY_FIELD = {
   listing_id: 'id',
@@ -2026,6 +2032,7 @@ export function createListingsViewer(config = {}) {
       )).join('')
       + `</dl></section>`
     )).join('');
+    void loadSnapshotDescription(row);
 
     els.snapshotLinks.innerHTML = [
       row.listing_id ? `<button type="button" class="snapshot-resolve-button" data-listing-id="${escapeHtml(row.listing_id)}">${escapeHtml(listingResolveActionLabel(row))}</button>` : '',
@@ -2036,6 +2043,37 @@ export function createListingsViewer(config = {}) {
       drill.cheaperNearby ? drillLink('Cheaper nearby', drill.cheaperNearby) : '',
     ].filter(Boolean).join('');
     applyPaneResolveStatus(row.listing_id);
+  }
+
+  // The seller's description from the resolved page, shown first under the photos.
+  let descriptionRender = 0;
+  async function loadSnapshotDescription(row) {
+    const listingId = row?.listing_id || '';
+    const render = ++descriptionRender;
+    if (!listingId || !isResolvedPovRow(row)) return;
+    let text = '';
+    try {
+      text = await fetchListingDescription(fetchJson, listingId, row.detail_completed_at || '');
+    } catch (_) {
+      return;
+    }
+    if (render !== descriptionRender || state.selectedSnapshotListingId !== listingId || !text.trim()) return;
+    els.snapshotDetails.querySelector('.snapshot-description-section')?.remove();
+    els.snapshotDetails.insertAdjacentHTML('afterbegin', '<section class="snapshot-detail-section snapshot-description-section">'
+      + '<h3 class="snapshot-section-heading">Description</h3>'
+      + `<p class="snapshot-description-text">${escapeHtml(text.trim())}</p></section>`);
+  }
+
+  // Left/Right: previous/next listing of the table, in its current order and pages.
+  function bindSnapshotArrowNavigation() {
+    bindArrowNavigation({
+      isOpen: () => Boolean(state.selectedSnapshotListingId) && !els.snapshotPanel.hidden && !anyDialogOpen(),
+      step: async (delta) => {
+        const currentId = state.selectedSnapshotListingId;
+        const next = await stepTableRow(state.table, (data) => data?.listing_id === currentId, delta);
+        if (next && state.selectedSnapshotListingId === currentId) renderSnapshotPanel(next);
+      },
+    });
   }
 
   async function openListingById(listingId, options = {}) {
@@ -3148,6 +3186,7 @@ export function createListingsViewer(config = {}) {
   }
 
   function bindEvents() {
+    bindSnapshotArrowNavigation();
     for (const tab of document.querySelectorAll('.listing-subtabs .subtab')) {
       tab.addEventListener('click', async () => {
         await setListingView(tab.dataset.listingView, { notify: true });

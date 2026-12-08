@@ -39,6 +39,7 @@ const COVERED_POSTGRES_EXPORTS = new Set([
   'upsertHomepageListingWithStatus',
   'upsertHomepageListing',
   'getHomepageListing',
+  'getHomepageListingDescription',
   'getHomepageListingCounts',
   'listBacklogCandidates',
   'countBacklogCandidates',
