@@ -198,7 +198,7 @@ restart_workers() {
 verify_remote() {
   echo "==> Verifying remote service"
   ssh "$REMOTE_HOST" "curl -fsS 'http://127.0.0.1:$PORT/healthz' >/dev/null"
-  ssh "$REMOTE_HOST" "curl -fsS 'http://127.0.0.1:$PORT/' | grep -q '<title>Marketplace Monitor</title>'"
+  ssh "$REMOTE_HOST" "curl -fsS 'http://127.0.0.1:$PORT/' | grep -q '<title>Marketplace</title>'"
   echo "Remote health check passed."
 }
 

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <meta name="color-scheme" content="light">
-  <title>Browsers · Marketplace Monitor</title>
+  <title>{{t:live.browsersMarketplace}}</title>
   <script>
     // same theme bootstrap as the dashboard (index.html), so both pages always match
     (() => {
@@ -215,177 +215,175 @@
 <body>
   <div class="shell">
     <section class="hero">
-      <a class="hero-brand hero-home-button" id="homeLink" href="/" aria-label="Back to the dashboard" style="text-decoration:none;color:inherit">
-        <span class="route-badge route-badge-market">M</span>
+      <a class="hero-brand hero-home-button" id="homeLink" href="/" aria-label="{{t:live.backToTheDashboard}}" style="text-decoration:none;color:inherit">
+        <span class="route-badge route-badge-market">{{t:common.m}}</span>
         <div>
-          <h1>Marketplace Monitor</h1>
+          <h1>{{t:app.name}}</h1>
         </div>
       </a>
     </section>
 
     <section class="access-warning" id="tokenWarning" hidden>
       <div>
-        <strong>Monitor token.</strong>
-        Use the admin or read-only URL printed by the server, or add <code>?token=...</code> to this page.
+        <strong>{{t:common.accessToken}}</strong>
+        {{t:common.useTheAdminOrReadOnly}} <code>{{t:common.token}}</code> {{t:common.toThisPage}}
       </div>
     </section>
 
     <section class="workspace-surface">
       <nav class="tabs workspace-row" id="tabs">
-        <a class="tab" data-route="/listings" href="/#/listings">Listings</a>
-        <a class="tab" data-route="/history" href="/#/history">Trade &amp; Match</a>
-        <a class="tab" data-route="/review" href="/#/review">Review</a>
-        <a class="tab" data-route="/tasks" href="/#/tasks">Tasks</a>
-        <a class="tab" data-route="/workers" href="/#/workers">Workers</a>
-        <a class="tab active" href="/app/live.html" aria-current="page">Browsers</a>
-        <a class="tab" data-route="/settings" href="/#/settings">Settings</a>
+        <a class="tab" data-route="/listings" href="/#/listings">{{t:common.listings}}</a>
+        <a class="tab" data-route="/history" href="/#/history">{{t:common.tradeMatch}}</a>
+        <a class="tab" data-route="/review" href="/#/review">{{t:common.review}}</a>
+        <a class="tab" data-route="/tasks" href="/#/tasks">{{t:common.tasks}}</a>
+        <a class="tab" data-route="/workers" href="/#/workers">{{t:common.workers}}</a>
+        <a class="tab active" href="/app/live.html" aria-current="page">{{t:common.browsers}}</a>
+        <a class="tab" data-route="/settings" href="/#/settings">{{t:common.settings}}</a>
       </nav>
 
       <div class="live-app" id="liveApp">
-        <aside class="live-side live-left" id="leftPanel" aria-label="Browsers and collecting">
+        <aside class="live-side live-left" id="leftPanel" aria-label="{{t:live.browsersAndCollecting}}">
           <section class="live-card">
             <div class="live-card-head">
-              <h2>Browsers <span class="live-count" id="browserCount"></span></h2>
-              <button type="button" class="secondary" id="openToggleBtn" hidden>＋ Open</button>
+              <h2>{{t:common.browsers}} <span class="live-count" id="browserCount"></span></h2>
+              <button type="button" class="secondary" id="openToggleBtn" hidden>{{t:live.open}}</button>
             </div>
             <div class="live-row" id="profileFilterBar" hidden>
-              <span class="live-hint" id="profileFilterText">Filtered to task profile</span>
-              <button type="button" class="secondary" id="clearProfileFilter" style="flex:0 0 auto;padding:3px 7px;font-size:11.5px">Show all</button>
+              <span class="live-hint" id="profileFilterText">{{t:live.filteredToTaskProfile}}</span>
+              <button type="button" class="secondary" id="clearProfileFilter" style="flex:0 0 auto;padding:3px 7px;font-size:11.5px">{{t:live.showAll}}</button>
             </div>
-            <ul class="live-instances" id="browserList" aria-label="Running browser instances"><li class="live-instance-empty">Looking for running browsers…</li></ul>
-            <label class="live-field" for="browserSel">Running <select id="browserSel"></select></label>
-            <label class="live-field" for="pageSel">Page <select id="pageSel"></select></label>
+            <ul class="live-instances" id="browserList" aria-label="{{t:live.runningBrowserInstances}}"><li class="live-instance-empty">{{t:live.lookingForRunningBrowsers}}</li></ul>
+            <label class="live-field" for="browserSel">{{t:common.running}} <select id="browserSel"></select></label>
+            <label class="live-field" for="pageSel">{{t:common.page}} <select id="pageSel"></select></label>
             <div class="live-control-row">
-              <button type="button" class="danger live-strong" id="controlBtn" aria-pressed="false" title="Send your clicks, scrolling and typing to this browser">● Take control</button>
-              <button type="button" class="secondary" id="closeBrowserBtn" hidden title="Close this browser and give the profile back to the workers">Close browser</button>
+              <button type="button" class="danger live-strong" id="controlBtn" aria-pressed="false" title="{{t:live.sendYourClicksScrollingAndTyping}}">{{t:live.takeControl}}</button>
+              <button type="button" class="secondary" id="closeBrowserBtn" hidden title="{{t:live.closeThisBrowserAndGiveThe}}">{{t:live.closeBrowser}}</button>
             </div>
             <form class="live-card live-open" id="openForm" hidden>
-              <label class="live-field" for="openProfile">Profile <select id="openProfile"></select></label>
-              <label class="live-field" for="openNewProfile">Or new profile <input type="text" id="openNewProfile" placeholder="leave blank to use selected" spellcheck="false" maxlength="120"></label>
-              <label class="live-field" for="openUrl">Start at <input type="text" id="openUrl" value="https://www.facebook.com/marketplace/" spellcheck="false"></label>
-              <div class="live-row"><button type="submit" class="live-primary live-strong" id="openBtn">Open browser</button><button type="button" class="secondary" id="openCancel" style="flex:0 0 auto">Cancel</button></div>
-              <span class="live-hint" id="openHint">Uses the workers' profile, so a login you do here is kept for them. It closes by itself after 10 minutes unused.</span>
+              <label class="live-field" for="openProfile">{{t:live.profile}} <select id="openProfile"></select></label>
+              <label class="live-field" for="openNewProfile">{{t:live.orNewProfile}} <input type="text" id="openNewProfile" placeholder="{{t:live.leaveBlankToUseSelected}}" spellcheck="false" maxlength="120"></label>
+              <label class="live-field" for="openUrl">{{t:live.startAt}} <input type="text" id="openUrl" value="https://www.facebook.com/marketplace/" spellcheck="false"></label>
+              <div class="live-row"><button type="submit" class="live-primary live-strong" id="openBtn">{{t:live.openBrowser}}</button><button type="button" class="secondary" id="openCancel" style="flex:0 0 auto">{{t:common.cancel}}</button></div>
+              <span class="live-hint" id="openHint">{{t:live.usesTheWorkersProfileSoA}}</span>
             </form>
           </section>
 
           <section class="live-card" id="profilesCard">
             <div class="live-card-head">
-              <h2>Profiles <span class="live-count" id="profileCount"></span></h2>
-              <button type="button" class="secondary" id="profileNewBtn" hidden>＋ New</button>
+              <h2>{{t:live.profiles}} <span class="live-count" id="profileCount"></span></h2>
+              <button type="button" class="secondary" id="profileNewBtn" hidden>{{t:live.new}}</button>
             </div>
             <form class="live-profile-editor" id="profileEditorForm" hidden>
-              <strong id="profileEditorTitle" style="font-size:12px">New profile</strong>
-              <label class="live-field" for="profileEditName">Name
-                <input type="text" id="profileEditName" placeholder="e.g. goofish-account-2" spellcheck="false" maxlength="120" required>
+              <strong id="profileEditorTitle" style="font-size:12px">{{t:live.newProfile}}</strong>
+              <label class="live-field" for="profileEditName">{{t:live.name}}
+                <input type="text" id="profileEditName" placeholder="{{t:live.eGGoofishAccount2}}" spellcheck="false" maxlength="120" required>
               </label>
-              <label class="live-field" for="profileEditSite">Site
+              <label class="live-field" for="profileEditSite">{{t:common.site}}
                 <select id="profileEditSite">
-                  <option value="goofish">Goofish</option>
-                  <option value="facebook">Facebook</option>
-                  <option value="any">Any site</option>
+                  <option value="goofish">{{t:common.goofish}}</option>
+                  <option value="facebook">{{t:common.facebook}}</option>
+                  <option value="any">{{t:live.anySite}}</option>
                 </select>
               </label>
-              <label class="live-field" for="profileEditLabel">Label (optional)
-                <input type="text" id="profileEditLabel" placeholder="e.g. Main Goofish" maxlength="80">
+              <label class="live-field" for="profileEditLabel">{{t:live.labelOptional}}
+                <input type="text" id="profileEditLabel" placeholder="{{t:live.eGMainGoofish}}" maxlength="80">
               </label>
-              <label class="live-field" for="profileEditNotes">Notes (optional)
-                <input type="text" id="profileEditNotes" placeholder="account or usage notes" maxlength="240">
+              <label class="live-field" for="profileEditNotes">{{t:live.notesOptional}}
+                <input type="text" id="profileEditNotes" placeholder="{{t:live.accountOrUsageNotes}}" maxlength="240">
               </label>
               <div class="live-row">
-                <button type="submit" class="live-primary live-strong" id="profileEditSaveBtn">Save</button>
-                <button type="button" class="secondary" id="profileEditCancelBtn" style="flex:0 0 auto">Cancel</button>
+                <button type="submit" class="live-primary live-strong" id="profileEditSaveBtn">{{t:common.save}}</button>
+                <button type="button" class="secondary" id="profileEditCancelBtn" style="flex:0 0 auto">{{t:common.cancel}}</button>
               </div>
               <span class="live-hint" id="profileEditHint" role="status"></span>
             </form>
-            <ul class="live-profiles" id="profileList" aria-label="Browser profiles"><li class="live-instance-empty">Loading profiles…</li></ul>
+            <ul class="live-profiles" id="profileList" aria-label="{{t:live.browserProfiles}}"><li class="live-instance-empty">{{t:live.loadingProfiles}}</li></ul>
           </section>
 
           <section class="live-card" id="collectBar">
-            <h2>Collect</h2>
-            <span class="status" id="pageKind">page: –</span>
-            <div class="live-row"><button type="button" class="live-primary live-strong" id="collectBtn" title="Save the listings on this page (or this listing's details) like a worker would">Collect this page</button></div>
-            <label class="live-check" for="autoCollect"><input type="checkbox" id="autoCollect"> Auto-collect every listing page I open</label>
+            <h2>{{t:live.collect}}</h2>
+            <span class="status" id="pageKind">{{t:live.page}}</span>
+            <div class="live-row"><button type="button" class="live-primary live-strong" id="collectBtn" title="{{t:live.saveTheListingsOnThisPage}}">{{t:live.collectThisPage}}</button></div>
+            <label class="live-check" for="autoCollect"><input type="checkbox" id="autoCollect"> {{t:live.autoCollectEveryListingPageI}}</label>
             <span class="live-hint" id="tapHint"></span>
             <ol class="live-collected" id="collected" aria-live="polite"></ol>
           </section>
 
           <section class="live-card">
-            <h2>Status</h2>
+            <h2>{{t:common.status}}</h2>
             <div class="results-meta live-meta" id="status" aria-live="polite"></div>
           </section>
 
           <section class="live-card">
             <p class="tips live-hint" style="margin:0">
-              The picture streams only while this page is open, and only when the page in the browser changes, so watching an idle browser costs almost nothing.
-              Start a worker from <a href="/#/workers" data-route="/workers" target="_blank" rel="noopener">Workers ↗</a> to see it here. Read-only tokens can watch; taking control needs the admin token and pauses the worker until you release it.
+              {{t:live.thePictureStreamsOnlyWhileThis}} <a href="/#/workers" data-route="/workers" target="_blank" rel="noopener">{{t:live.workers}}</a> {{t:live.toSeeItHereReadOnly}}
             </p>
           </section>
         </aside>
 
-        <div class="live-grip" id="leftGrip" role="separator" aria-orientation="vertical" aria-controls="leftPanel" title="Drag to resize · double-click to collapse or open the left pane"></div>
+        <div class="live-grip" id="leftGrip" role="separator" aria-orientation="vertical" aria-controls="leftPanel" title="{{t:live.dragToResizeDoubleClickTo}}"></div>
 
         <main class="live-center">
           <div class="access-warning live-warning" id="controlWarn" hidden>
             <div>
-              <strong>You are controlling this browser.</strong>
-              Its worker waits until you release. Scrolling over the picture scrolls the browser; keys go to it while the picture has focus.
-              Esc twice quickly or <em>Release</em> hands control back.
+              <strong>{{t:live.youAreControllingThisBrowser}}</strong>
+              {{t:live.itsWorkerWaitsUntilYouRelease}} <em>{{t:live.release}}</em> {{t:live.handsControlBack}}
             </div>
           </div>
           <div class="live-navbar">
-            <button type="button" class="secondary live-toggle" id="leftToggle" aria-pressed="true" aria-controls="leftPanel" title="Show or hide the controls on the left">◧</button>
-            <button type="button" class="secondary" id="navBack" aria-label="Back" title="Back">◀</button>
-            <button type="button" class="secondary" id="navFwd" aria-label="Forward" title="Forward">▶</button>
-            <button type="button" class="secondary" id="navReload" aria-label="Reload" title="Reload">⟳</button>
-            <input type="text" id="urlBox" aria-label="Address" spellcheck="false" autocomplete="off">
-            <button type="button" class="live-primary" id="navGo">Open</button>
-            <button type="button" class="secondary" id="bookmarksToggle" aria-expanded="false" aria-controls="bookmarkBar" title="Show or hide Bookmarks bar">☆ Bookmarks</button>
-            <button type="button" class="secondary live-toggle" id="rightToggle" aria-pressed="true" aria-controls="rightPanel" title="Show or hide the panel on the right">◨</button>
+            <button type="button" class="secondary live-toggle" id="leftToggle" aria-pressed="true" aria-controls="leftPanel" title="{{t:live.showOrHideTheControlsOn}}">◧</button>
+            <button type="button" class="secondary" id="navBack" aria-label="{{t:live.back}}" title="{{t:live.back}}">◀</button>
+            <button type="button" class="secondary" id="navFwd" aria-label="{{t:live.forward}}" title="{{t:live.forward}}">▶</button>
+            <button type="button" class="secondary" id="navReload" aria-label="{{t:live.reload}}" title="{{t:live.reload}}">⟳</button>
+            <input type="text" id="urlBox" aria-label="{{t:live.address}}" spellcheck="false" autocomplete="off">
+            <button type="button" class="live-primary" id="navGo">{{t:live.open2}}</button>
+            <button type="button" class="secondary" id="bookmarksToggle" aria-expanded="false" aria-controls="bookmarkBar" title="{{t:live.showOrHideBookmarksBar}}">{{t:live.bookmarks}}</button>
+            <button type="button" class="secondary live-toggle" id="rightToggle" aria-pressed="true" aria-controls="rightPanel" title="{{t:live.showOrHideThePanelOn}}">◨</button>
           </div>
-          <section class="live-bookmark-bar" id="bookmarkBar" aria-label="Bookmarks" hidden>
+          <section class="live-bookmark-bar" id="bookmarkBar" aria-label="{{t:live.bookmarks2}}" hidden>
             <div class="live-bookmark-bar-head">
-              <h2>Bookmarks</h2>
+              <h2>{{t:live.bookmarks2}}</h2>
               <div class="live-bookmark-bar-actions">
-                <button type="button" class="secondary" id="bookmarkAdd" title="Save the page on screen as a bookmark for everyone using this dashboard">☆ Bookmark this page</button>
-                <button type="button" class="secondary" id="bookmarksClose" aria-label="Close bookmarks bar">×</button>
+                <button type="button" class="secondary" id="bookmarkAdd" title="{{t:live.saveThePageOnScreenAs}}">{{t:live.bookmarkThisPage}}</button>
+                <button type="button" class="secondary" id="bookmarksClose" aria-label="{{t:live.closeBookmarksBar}}">×</button>
               </div>
             </div>
             <ul class="live-bookmarks" id="bookmarkList"><li class="live-hint">–</li></ul>
             <span class="live-hint" id="bookmarkHint" hidden></span>
           </section>
-          <div class="live-stage" id="stage" tabindex="0" aria-label="Live picture of the browser">
+          <div class="live-stage" id="stage" tabindex="0" aria-label="{{t:live.livePictureOfTheBrowser}}">
             <img id="screen" alt="">
-            <div class="live-msg" id="msg">Looking for running browsers…</div>
+            <div class="live-msg" id="msg">{{t:live.lookingForRunningBrowsers}}</div>
           </div>
         </main>
 
-        <div class="live-grip" id="rightGrip" role="separator" aria-orientation="vertical" aria-controls="rightPanel" title="Drag to resize · double-click to collapse or open the right pane"></div>
+        <div class="live-grip" id="rightGrip" role="separator" aria-orientation="vertical" aria-controls="rightPanel" title="{{t:live.dragToResizeDoubleClickTo2}}"></div>
 
-        <aside class="live-side live-right" id="rightPanel" aria-label="Collected listings, events, recording and sign-in">
+        <aside class="live-side live-right" id="rightPanel" aria-label="{{t:live.collectedListingsEventsRecordingAndSign}}">
           <div class="live-subtabs" role="tablist">
-            <button type="button" role="tab" class="live-subtab active" id="collectedTab" data-subtab="collectedPanel" aria-selected="true">Collected <span class="live-count" id="collectedCount"></span></button>
-            <button type="button" role="tab" class="live-subtab" id="eventsTab" data-subtab="eventsPanel" aria-selected="false">Events <span class="live-count" id="eventsCount"></span></button>
-            <button type="button" role="tab" class="live-subtab" id="recordingsTab" data-subtab="recordingsPanel" aria-selected="false">Recording <span class="live-count" id="recDot"></span></button>
-            <button type="button" role="tab" class="live-subtab" id="signinTab" data-subtab="signinPanel" aria-selected="false">Sign-in</button>
+            <button type="button" role="tab" class="live-subtab active" id="collectedTab" data-subtab="collectedPanel" aria-selected="true">{{t:live.collected}} <span class="live-count" id="collectedCount"></span></button>
+            <button type="button" role="tab" class="live-subtab" id="eventsTab" data-subtab="eventsPanel" aria-selected="false">{{t:live.events}} <span class="live-count" id="eventsCount"></span></button>
+            <button type="button" role="tab" class="live-subtab" id="recordingsTab" data-subtab="recordingsPanel" aria-selected="false">{{t:common.recording}} <span class="live-count" id="recDot"></span></button>
+            <button type="button" role="tab" class="live-subtab" id="signinTab" data-subtab="signinPanel" aria-selected="false">{{t:live.signIn}}</button>
           </div>
 
           <div class="live-card" id="sessionBar" style="flex:0 0 auto">
-            <label class="live-field" for="runSel">Session <select id="runSel"></select></label>
+            <label class="live-field" for="runSel">{{t:live.session}} <select id="runSel"></select></label>
             <div class="live-row">
-              <a class="live-link" id="runFilterLink" href="/" target="_blank" rel="noopener">Open in Listings ↗</a>
+              <a class="live-link" id="runFilterLink" href="/" target="_blank" rel="noopener">{{t:live.openInListings}}</a>
               <span style="flex:1 1 auto"></span>
-              <button type="button" class="secondary" id="newRunBtn" style="flex:0 0 auto" title="Start a new session: what you collect next is listed on its own">New session</button>
+              <button type="button" class="secondary" id="newRunBtn" style="flex:0 0 auto" title="{{t:live.startANewSessionWhatYou}}">{{t:live.newSession}}</button>
             </div>
-            <span class="live-hint" id="collectedHint">Everything collected at this browser in this session. A title opens it in the browser; details ↗ in the dashboard; site ↗ on its site.</span>
+            <span class="live-hint" id="collectedHint">{{t:live.everythingCollectedAtThisBrowserIn}}</span>
           </div>
           <span class="live-hint live-session-hint" id="sessionHint" role="status" hidden></span>
 
           <div class="live-subpanel" id="collectedPanel" role="tabpanel" aria-labelledby="collectedTab">
             <div class="live-card" style="padding-top:6px;padding-bottom:6px">
-              <label class="live-field" for="collectedShow">Show <select id="collectedShow">
-                <option value="">everything</option>
-                <option value="detail">listings opened (details)</option>
-                <option value="observed">cards seen on pages</option>
+              <label class="live-field" for="collectedShow">{{t:live.show}} <select id="collectedShow">
+                <option value="">{{t:live.everything}}</option>
+                <option value="detail">{{t:live.listingsOpenedDetails}}</option>
+                <option value="observed">{{t:live.cardsSeenOnPages}}</option>
               </select></label>
             </div>
             <ul class="live-list" id="collectedList"><li class="empty">–</li></ul>
@@ -397,39 +395,39 @@
 
           <div class="live-subpanel live-recordings" id="recordingsPanel" role="tabpanel" aria-labelledby="recordingsTab" hidden>
             <section class="live-card live-rec" id="recBar">
-              <span class="status" id="recChip">not recording</span>
-              <input type="text" id="recLabel" placeholder="What are you recording? (e.g. log in, search pentax)" aria-label="Recording label" maxlength="120">
+              <span class="status" id="recChip">{{t:live.notRecording}}</span>
+              <input type="text" id="recLabel" placeholder="{{t:live.whatAreYouRecordingEG}}" aria-label="{{t:live.recordingLabel}}" maxlength="120">
               <div class="live-row">
-                <button type="button" class="live-rec-btn live-strong" id="recBtn" title="Keep every page, click and key as a reference for building workers">● Start recording</button>
-                <button type="button" class="secondary" id="recSnapBtn" hidden title="Save this page into the recording now">Snapshot now</button>
+                <button type="button" class="live-rec-btn live-strong" id="recBtn" title="{{t:live.keepEveryPageClickAndKey}}">{{t:live.startRecording}}</button>
+                <button type="button" class="secondary" id="recSnapBtn" hidden title="{{t:live.saveThisPageIntoTheRecording}}">{{t:live.snapshotNow}}</button>
               </div>
               <div class="live-rec-id-bar" id="recFinishedBar" hidden>
-                <span>Saved ID:</span>
+                <span>{{t:live.savedId}}</span>
                 <code id="recFinishedId"></code>
-                <button type="button" class="secondary" id="recCopyIdBtn">Copy ID</button>
-                <a id="recFinishedLink" href="#" target="_blank" rel="noopener">View ↗</a>
+                <button type="button" class="secondary" id="recCopyIdBtn">{{t:live.copyId}}</button>
+                <a id="recFinishedLink" href="#" target="_blank" rel="noopener">{{t:live.view}}</a>
               </div>
-              <span class="live-hint" id="recHint">Each recording keeps every page visited (picture, HTML, text) and every click and key with the element it hit. Never what you type into password, email/phone or code fields.</span>
+              <span class="live-hint" id="recHint">{{t:live.eachRecordingKeepsEveryPageVisited}}</span>
             </section>
-            <table class="live-rec-table"><thead><tr><th>Started</th><th>Label / ID</th><th>Pages</th><th></th></tr></thead><tbody id="recList"><tr><td colspan="4">–</td></tr></tbody></table>
+            <table class="live-rec-table"><thead><tr><th>{{t:live.started}}</th><th>{{t:live.labelId}}</th><th>{{t:live.pages}}</th><th></th></tr></thead><tbody id="recList"><tr><td colspan="4">–</td></tr></tbody></table>
           </div>
 
           <div class="live-subpanel" id="signinPanel" role="tabpanel" aria-labelledby="signinTab" hidden>
             <section class="live-card">
-              <span class="live-hint">Checks this browser profile's live sign-in cookies and saves or restores full cookie &amp; storage snapshots on the server.</span>
+              <span class="live-hint">{{t:live.checksThisBrowserProfileSLive}}</span>
               <div class="live-auth-row">
-                <span class="status" id="authChip" title="Whether this browser profile has an active Facebook login cookie">Facebook: –</span>
-                <span class="status" id="goofishAuthChip" title="Whether this browser profile has an active Goofish/Taobao login cookie">Goofish: –</span>
+                <span class="status" id="authChip" title="{{t:live.whetherThisBrowserProfileHasAn}}">{{t:live.facebook}}</span>
+                <span class="status" id="goofishAuthChip" title="{{t:live.whetherThisBrowserProfileHasAn2}}">{{t:live.goofish}}</span>
               </div>
-              <span class="live-hint" id="authDetail">Select a running browser to inspect its cookies.</span>
-              <label class="live-field" for="sessionName">Save this profile's cookies as <input type="text" id="sessionName" placeholder="session name" maxlength="64"></label>
-              <div class="live-row"><button type="button" class="secondary" id="sessionSave" title="Keep this browser's cookies and site storage so it can be restored later">Save snapshot</button></div>
-              <label class="live-field" for="sessionSel">Saved snapshots <select id="sessionSel"></select></label>
+              <span class="live-hint" id="authDetail">{{t:live.selectARunningBrowserToInspect}}</span>
+              <label class="live-field" for="sessionName">{{t:live.saveThisProfileSCookiesAs}} <input type="text" id="sessionName" placeholder="{{t:live.sessionName}}" maxlength="64"></label>
+              <div class="live-row"><button type="button" class="secondary" id="sessionSave" title="{{t:live.keepThisBrowserSCookiesAnd}}">{{t:live.saveSnapshot}}</button></div>
+              <label class="live-field" for="sessionSel">{{t:live.savedSnapshots}} <select id="sessionSel"></select></label>
               <div class="live-row">
-                <button type="button" class="secondary" id="sessionRestore" title="Load the chosen saved cookies into this running browser">Restore</button>
-                <button type="button" class="secondary" id="sessionDelete" title="Delete the chosen saved snapshot">Delete</button>
+                <button type="button" class="secondary" id="sessionRestore" title="{{t:live.loadTheChosenSavedCookiesInto}}">{{t:live.restore}}</button>
+                <button type="button" class="secondary" id="sessionDelete" title="{{t:live.deleteTheChosenSavedSnapshot}}">{{t:live.delete}}</button>
               </div>
-              <span class="live-hint" id="sessionHint">Saved snapshots work like a password and stay on the server under secrets/sessions/.</span>
+              <span class="live-hint" id="sessionHint">{{t:live.savedSnapshotsWorkLikeAPassword}}</span>
             </section>
           </div>
         </aside>

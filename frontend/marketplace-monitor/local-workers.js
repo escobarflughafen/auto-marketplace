@@ -2,6 +2,10 @@
 // ones running, end them, and read their recent output. A started worker registers with the
 // dashboard like any other, so it also appears in Remote Worker Health below and takes tasks.
 
+import { t } from './i18n.js';
+
+const h = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -27,18 +31,18 @@ function timeLabel(value) {
 
 export function bindLocalWorkers({ root, fetchJson, Tabulator, onChange = () => {} }) {
   root.className = 'card local-workers-card';
-  root.innerHTML = '<div class="process-header"><div><div class="label">Local workers</div>'
-    + '<div class="process-meta">Task workers on this machine. By default a worker dynamically uses any free profile from the shared Browsers pool (no profile selection needed); you can optionally pin a specific profile.</div></div></div>'
+  root.innerHTML = `<div class="process-header"><div><div class="label">${h(t('localWorkers.title'))}</div>`
+    + `<div class="process-meta">${h(t('localWorkers.intro'))}</div></div></div>`
     + '<form class="local-worker-form" data-local-form>'
-    + '<label class="settings-field">Name<input type="text" name="workerId" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\\-]{0,63}" placeholder="automatic (local-worker-01)" autocomplete="off"></label>'
-    + '<label class="settings-field">Goofish profile<select name="goofishProfile"></select></label>'
-    + '<label class="settings-field">Facebook profile<select name="facebookProfile"></select></label>'
-    + '<button type="submit">Start worker</button>'
+    + `<label class="settings-field">${h(t('localWorkers.name'))}<input type="text" name="workerId" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\\-]{0,63}" placeholder="${h(t('localWorkers.namePlaceholder'))}" autocomplete="off"></label>`
+    + `<label class="settings-field">${h(t('localWorkers.goofishProfile'))}<select name="goofishProfile"></select></label>`
+    + `<label class="settings-field">${h(t('localWorkers.facebookProfile'))}<select name="facebookProfile"></select></label>`
+    + `<button type="submit">${h(t('localWorkers.start'))}</button>`
     + '</form>'
     + '<p class="process-meta" data-local-status role="status"></p>'
-    + '<div class="utility-table" data-local-table aria-label="Local workers"></div>'
+    + `<div class="utility-table" data-local-table aria-label="${h(t('localWorkers.title'))}"></div>`
     + '<div data-local-log hidden><div class="process-header"><strong data-local-log-title></strong>'
-    + '<button type="button" class="secondary" data-local-log-close>Close</button></div><pre class="local-worker-log" data-local-log-text></pre></div>';
+    + `<button type="button" class="secondary" data-local-log-close>${h(t('localWorkers.close'))}</button></div><pre class="local-worker-log" data-local-log-text></pre></div>`;
   const form = root.querySelector('[data-local-form]');
   const status = root.querySelector('[data-local-status]');
   const tableElement = root.querySelector('[data-local-table]');
@@ -74,34 +78,34 @@ export function bindLocalWorkers({ root, fetchJson, Tabulator, onChange = () => 
     const worker = cell.getRow().getData();
     const box = el('div', 'task-actions');
     if (canWrite && worker.running) {
-      const end = el('button', 'secondary danger', worker.stopping ? 'Ending…' : 'End worker');
+      const end = el('button', 'secondary danger', worker.stopping ? t('localWorkers.ending') : t('localWorkers.end'));
       end.type = 'button';
       end.disabled = worker.stopping;
       end.addEventListener('click', (event) => {
         event.stopPropagation();
-        if (!window.confirm(`End ${worker.id}? It finishes or hands back its current task, then closes its browsers.`)) return;
+        if (!window.confirm(t('localWorkers.endConfirm', { id: worker.id }))) return;
         end.disabled = true;
-        void act(`/api/local-workers/${encodeURIComponent(worker.id)}/stop`, {}, `${worker.id} is ending.`);
+        void act(`/api/local-workers/${encodeURIComponent(worker.id)}/stop`, {}, t('localWorkers.isEnding', { id: worker.id }));
       });
       box.append(end);
     }
     if (canWrite && !worker.running) {
-      const again = el('button', 'secondary', 'Start again');
+      const again = el('button', 'secondary', t('localWorkers.startAgain'));
       again.type = 'button';
       again.addEventListener('click', (event) => {
         event.stopPropagation();
-        void act('/api/local-workers', { workerId: worker.id, goofishProfile: worker.goofishProfile, facebookProfile: worker.facebookProfile }, `${worker.id} started.`);
+        void act('/api/local-workers', { workerId: worker.id, goofishProfile: worker.goofishProfile, facebookProfile: worker.facebookProfile }, t('localWorkers.started', { id: worker.id }));
       });
-      const remove = el('button', 'secondary', 'Remove');
+      const remove = el('button', 'secondary', t('localWorkers.remove'));
       remove.type = 'button';
       remove.addEventListener('click', (event) => {
         event.stopPropagation();
-        void act(`/api/local-workers/${encodeURIComponent(worker.id)}/remove`, {}, `${worker.id} removed from the list.`);
+        void act(`/api/local-workers/${encodeURIComponent(worker.id)}/remove`, {}, t('localWorkers.removed', { id: worker.id }));
       });
       box.append(again, remove);
     }
     if (canWrite) {
-      const output = el('button', 'secondary', 'Output');
+      const output = el('button', 'secondary', t('localWorkers.output'));
       output.type = 'button';
       output.addEventListener('click', (event) => { event.stopPropagation(); void showLog(worker.id); });
       box.append(output);
@@ -110,13 +114,13 @@ export function bindLocalWorkers({ root, fetchJson, Tabulator, onChange = () => 
   }
 
   const columns = [
-    { title: 'Worker', field: 'id', minWidth: 140, widthGrow: 2 },
-    { title: 'State', field: 'state', minWidth: 100 },
-    { title: 'Goofish profile', field: 'goofishProfile', minWidth: 140, formatter: (cell) => cell.getValue() || (cell.getRow().getData().poolMode ? 'Shared pool (auto)' : '—') },
-    { title: 'Facebook profile', field: 'facebookProfile', minWidth: 140, formatter: (cell) => cell.getValue() || (cell.getRow().getData().poolMode ? 'Shared pool (auto)' : '—') },
-    { title: 'Started', field: 'started', minWidth: 130 },
-    { title: 'Up for', field: 'uptime', minWidth: 80, headerSort: false },
-    { title: 'Actions', field: 'actions', minWidth: 220, widthGrow: 2, headerSort: false, formatter: actions },
+    { title: t('localWorkers.column.worker'), field: 'id', minWidth: 140, widthGrow: 2 },
+    { title: t('localWorkers.column.state'), field: 'state', minWidth: 100 },
+    { title: t('localWorkers.goofishProfile'), field: 'goofishProfile', minWidth: 140, formatter: (cell) => cell.getValue() || (cell.getRow().getData().poolMode ? t('localWorkers.sharedPool') : '—') },
+    { title: t('localWorkers.facebookProfile'), field: 'facebookProfile', minWidth: 140, formatter: (cell) => cell.getValue() || (cell.getRow().getData().poolMode ? t('localWorkers.sharedPool') : '—') },
+    { title: t('localWorkers.column.started'), field: 'started', minWidth: 130 },
+    { title: t('localWorkers.column.upFor'), field: 'uptime', minWidth: 80, headerSort: false },
+    { title: t('localWorkers.column.actions'), field: 'actions', minWidth: 220, widthGrow: 2, headerSort: false, formatter: actions },
   ];
 
   function render(payload) {
@@ -129,24 +133,24 @@ export function bindLocalWorkers({ root, fetchJson, Tabulator, onChange = () => 
       for (const name of ['goofishProfile', 'facebookProfile']) {
         const select = form.elements.namedItem(name);
         const kept = select.value;
-        select.replaceChildren(new Option('Auto (shared pool)', ''));
+        select.replaceChildren(new Option(t('localWorkers.autoPool'), ''));
         for (const profile of profiles) select.append(new Option(profile, profile));
         select.value = profiles.includes(kept) ? kept : '';
       }
     }
     form.hidden = !canWrite;
     for (const control of form.elements) control.disabled = !enabled || busy;
-    if (!canWrite) status.textContent = 'Sign in with the admin link to start or end workers.';
-    else if (!enabled) status.textContent = 'Starting workers here needs a worker token: run the dashboard with MARKETPLACE_REMOTE_WORKER_TOKEN set.';
+    if (!canWrite) status.textContent = t('localWorkers.needsAdmin');
+    else if (!enabled) status.textContent = t('localWorkers.needsToken');
     rows = (payload.workers || []).map((worker) => ({
       ...worker,
-      state: worker.stopping ? 'Ending' : worker.running ? 'Running' : 'Ended',
+      state: worker.stopping ? t('localWorkers.state.ending') : worker.running ? t('localWorkers.state.running') : t('localWorkers.state.ended'),
       started: timeLabel(worker.startedAt),
       uptime: worker.running ? since(worker.startedAt) : '—',
     }));
     const sig = JSON.stringify([canWrite, rows.map(({ uptime, ...rest }) => rest)]);
     if (!table) {
-      table = new Tabulator(tableElement, { layout: 'fitColumns', placeholder: 'No local workers yet.', columns, index: 'id', data: rows, dataLoader: false });
+      table = new Tabulator(tableElement, { layout: 'fitColumns', placeholder: t('localWorkers.empty'), columns, index: 'id', data: rows, dataLoader: false });
       table.on('tableBuilt', () => { built = true; tableElement.setAttribute('role', 'table'); });
       lastSig = sig;
     } else if (built && sig !== lastSig) {
@@ -159,12 +163,12 @@ export function bindLocalWorkers({ root, fetchJson, Tabulator, onChange = () => 
 
   async function showLog(id) {
     logFor = id;
-    logTitle.textContent = `Output of ${id} (latest lines)`;
+    logTitle.textContent = t('localWorkers.outputOf', { id });
     logBox.hidden = false;
     try {
       const { log } = await fetchJson(`/api/local-workers/${encodeURIComponent(id)}/log`);
       if (logFor !== id) return;
-      logText.textContent = log || '(nothing yet)';
+      logText.textContent = log || t('localWorkers.nothingYet');
       logText.scrollTop = logText.scrollHeight;
     } catch (error) {
       logText.textContent = error.message;
@@ -177,7 +181,7 @@ export function bindLocalWorkers({ root, fetchJson, Tabulator, onChange = () => 
       render(await fetchJson('/api/local-workers'));
       if (logFor && !logBox.hidden) void showLog(logFor);
     } catch (error) {
-      status.textContent = `Could not load local workers. ${error.message}`;
+      status.textContent = t('localWorkers.loadFailed', { error: error.message });
     }
   }
 
@@ -192,7 +196,7 @@ export function bindLocalWorkers({ root, fetchJson, Tabulator, onChange = () => 
     busy = true;
     for (const control of form.elements) control.disabled = true;
     try {
-      const started = await act('/api/local-workers', body, `${body.workerId || 'The worker'} started. It appears in Remote Worker Health once it registers.`);
+      const started = await act('/api/local-workers', body, t('localWorkers.startedNew', { id: body.workerId || t('localWorkers.theWorker') }));
       if (started) form.elements.namedItem('workerId').value = '';
     } finally {
       busy = false;

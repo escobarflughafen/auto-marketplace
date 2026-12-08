@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 const BACKLOG_STATUSES = new Set(['pending', 'error', 'processing', '']);
 const FETCHED_STATUSES = new Set(['done', 'sold', 'pending_sale']);
 
@@ -9,7 +11,7 @@ export function listingSiteLink(href, escapeHtml) {
     return '';
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
-  return `<a class="button-link" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer" title="Open the listing on its site in a new tab">site ↗</a>`;
+  return `<a class="button-link" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(t('listing.openOnSiteTitle'))}">${escapeHtml(t('listing.openOnSite'))}</a>`;
 }
 
 function isPriceLike(value) {
@@ -64,7 +66,7 @@ export function listingHasFetchedDetail(row = {}) {
 }
 
 export function listingResolveActionLabel(row = {}) {
-  return listingHasFetchedDetail(row) ? 'Update' : 'Resolve';
+  return listingHasFetchedDetail(row) ? t('listing.update') : t('listing.resolve');
 }
 
 export function listingResolveMode(row = {}) {
@@ -78,13 +80,13 @@ export function listingResolverStatusText(row = {}) {
   const workflowRunId = String(row.resolver_workflow_run_id || row.workflow_run_id || '').trim();
   if (!queueStatus && !workflowStatus && !workflowRunId) return '';
   if (workflowStatus && workflowRunId) {
-    return `Resolver ${workflowStatus} / ${workflowRunId}`;
+    return t('listing.resolverStatusRun', { status: workflowStatus, run: workflowRunId });
   }
   if (queueStatus && workflowRunId) {
-    return `Resolver ${queueStatus} / ${workflowRunId}`;
+    return t('listing.resolverStatusRun', { status: queueStatus, run: workflowRunId });
   }
-  if (queueStatus) return `Resolver ${queueStatus}`;
-  return workflowRunId ? `Resolver assigned / ${workflowRunId}` : '';
+  if (queueStatus) return t('listing.resolverStatus', { status: queueStatus });
+  return workflowRunId ? t('listing.resolverAssigned', { run: workflowRunId }) : '';
 }
 
 export function mergeResolverStatuses(items = [], statuses = []) {
@@ -100,15 +102,19 @@ export const RESOLVE_TASK_DONE = ['succeeded', 'failed', 'cancelled'];
 
 export function resolveTaskText(task = {}, elapsedMs = 0) {
   const ref = task.ref ? `${task.ref} ` : '';
-  if (task.status === 'succeeded') return `${ref}Resolved.`;
-  if (task.status === 'failed') return `${ref}Failed${task.lastError ? `: ${task.lastError}` : '.'}`;
-  if (task.status === 'cancelled') return `${ref}Cancelled.`;
+  if (task.status === 'succeeded') return ref + t('resolve.task.resolved');
+  if (task.status === 'failed') return ref + (task.lastError ? t('resolve.task.failedWith', { error: task.lastError }) : t('resolve.task.failed'));
+  if (task.status === 'cancelled') return ref + t('resolve.task.cancelled');
   if (task.status === 'queued') {
-    const retry = task.attempt > 0 ? ` (try ${task.attempt + 1} of ${task.maxAttempts}${task.lastError ? `; last: ${task.lastError}` : ''})` : '';
-    const slow = elapsedMs > 15_000 && !task.attempt ? ' No worker has taken it yet; check the Workers tab.' : '';
-    return `${ref}Waiting for a worker…${retry}${slow}`;
+    const retry = task.attempt > 0
+      ? ` ${task.lastError
+        ? t('resolve.task.retryWithError', { attempt: task.attempt + 1, max: task.maxAttempts, error: task.lastError })
+        : t('resolve.task.retry', { attempt: task.attempt + 1, max: task.maxAttempts })}`
+      : '';
+    const slow = elapsedMs > 15_000 && !task.attempt ? ` ${t('resolve.task.noWorkerYet')}` : '';
+    return `${ref}${t('resolve.task.waiting')}${retry}${slow}`;
   }
-  return `${ref}A worker is opening the listing…`;
+  return ref + t('resolve.task.opening');
 }
 
 export function resolveTaskTone(task = {}) {

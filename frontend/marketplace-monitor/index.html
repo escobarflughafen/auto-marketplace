@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <title>Marketplace Monitor</title>
+  <title>{{t:app.name}}</title>
   <script>
     (() => {
       const savedTheme = localStorage.getItem('marketplace-monitor-theme');
@@ -38,23 +38,23 @@
   <div class="shell">
     <section class="hero">
       <div class="hero-inner">
-        <button type="button" class="hero-brand hero-home-button" id="homeRouteButton" aria-label="Go to listings">
-          <span class="route-badge route-badge-market">M</span>
+        <button type="button" class="hero-brand hero-home-button" id="homeRouteButton" aria-label="{{t:index.goToListings}}">
+          <span class="route-badge route-badge-market">{{t:common.m}}</span>
           <div>
-            <h1>Marketplace Monitor</h1>
+            <h1>{{t:app.name}}</h1>
           </div>
         </button>
         <div class="hero-monitor-wrap" id="heroMonitorWrap">
-          <button type="button" class="hero-work-status" id="heroWorkStatus" hidden aria-live="polite" aria-expanded="false" aria-controls="heroMonitorPopover" title="Toggle live running monitor"></button>
-          <div class="hero-monitor-popover" id="heroMonitorPopover" hidden role="region" aria-label="Running status monitor"></div>
+          <button type="button" class="hero-work-status" id="heroWorkStatus" hidden aria-live="polite" aria-expanded="false" aria-controls="heroMonitorPopover" title="{{t:index.toggleLiveRunningMonitor}}"></button>
+          <div class="hero-monitor-popover" id="heroMonitorPopover" hidden role="region" aria-label="{{t:index.runningStatusMonitor}}"></div>
         </div>
       </div>
     </section>
 
     <section class="access-warning" id="tokenWarning" hidden>
       <div>
-        <strong>Monitor token.</strong>
-        Use the admin or read-only URL printed by the server, or add <code>?token=...</code> to this page.
+        <strong>{{t:common.accessToken}}</strong>
+        {{t:common.useTheAdminOrReadOnly}} <code>{{t:common.token}}</code> {{t:common.toThisPage}}
       </div>
     </section>
 
@@ -64,21 +64,21 @@
           <div class="query-input-shell">
             <div class="query-editor query-mode-pane active" data-query-pane="editor">
               <pre class="query-highlight" id="queryHighlight" aria-hidden="true"></pre>
-              <textarea id="queryEditor" rows="3" spellcheck="false" autocomplete="off" placeholder='listings | where title contains "pentax 67" and price >= 2000&#10;| sort by last_seen_at desc'></textarea>
+              <textarea id="queryEditor" rows="3" spellcheck="false" autocomplete="off" placeholder='{{t:index.listingsWhereTitleContainsPentax67}}'></textarea>
             </div>
             <div class="query-autocomplete" id="queryAutocomplete" hidden></div>
           </div>
         </form>
         <div class="tips query-diagnostics" id="queryDiagnostics">
           <div class="query-toolbar">
-            <div class="query-tool-group" role="group" aria-label="Query actions">
-              <button type="button" class="query-tool-button" id="clearButton">Clear</button>
-              <button type="button" class="query-tool-button" id="saveQueryButton">Save</button>
-              <button type="button" class="query-tool-button" id="copyQueryButton">Copy</button>
-              <button type="button" class="query-tool-button" id="formatQueryButton">Format</button>
+            <div class="query-tool-group" role="group" aria-label="{{t:index.queryActions}}">
+              <button type="button" class="query-tool-button" id="clearButton">{{t:index.clear}}</button>
+              <button type="button" class="query-tool-button" id="saveQueryButton">{{t:common.save}}</button>
+              <button type="button" class="query-tool-button" id="copyQueryButton">{{t:index.copy}}</button>
+              <button type="button" class="query-tool-button" id="formatQueryButton">{{t:index.format}}</button>
             </div>
             <label class="query-row-control" for="listingLimitSelect">
-              Rows
+              {{t:index.rows}}
               <select id="listingLimitSelect">
                 <option value="25" selected>25</option>
                 <option value="50">50</option>
@@ -86,58 +86,58 @@
                 <option value="200">200</option>
               </select>
             </label>
-            <button type="button" class="query-tool-button query-refresh-button" id="refreshListingsButton">Refresh</button>
+            <button type="button" class="query-tool-button query-refresh-button" id="refreshListingsButton">{{t:index.refresh}}</button>
             <span class="query-assist-message" id="queryAssistMessage" aria-live="polite"></span>
           </div>
-          <button type="submit" class="secondary query-action-button" form="queryForm">Search</button>
+          <button type="submit" class="secondary query-action-button" form="queryForm">{{t:index.search}}</button>
         </div>
       </div>
 
       <section class="summary workspace-row" id="summary"></section>
 
       <nav class="tabs workspace-row">
-        <button type="button" class="tab active" data-panel="listingsPanel">Listings</button>
-        <button type="button" class="tab" data-panel="historyPanel">Trade & Match</button>
-        <button type="button" class="tab" data-panel="reviewPanel">Review</button>
-        <button type="button" class="tab" data-panel="opsPanel">Tasks</button>
-        <button type="button" class="tab" data-panel="workersPanel">Workers</button>
-        <button type="button" class="tab" data-panel="livePanel" title="View and manage running browser instances">Browsers</button>
-        <button type="button" class="tab" data-panel="settingsPanel">Settings</button>
+        <button type="button" class="tab active" data-panel="listingsPanel">{{t:common.listings}}</button>
+        <button type="button" class="tab" data-panel="historyPanel">{{t:common.tradeMatch}}</button>
+        <button type="button" class="tab" data-panel="reviewPanel">{{t:common.review}}</button>
+        <button type="button" class="tab" data-panel="opsPanel">{{t:common.tasks}}</button>
+        <button type="button" class="tab" data-panel="workersPanel">{{t:common.workers}}</button>
+        <button type="button" class="tab" data-panel="livePanel" title="{{t:index.viewAndManageRunningBrowserInstances}}">{{t:common.browsers}}</button>
+        <button type="button" class="tab" data-panel="settingsPanel">{{t:common.settings}}</button>
       </nav>
 
       <section class="panel active" id="listingsPanel">
       <nav class="subtabs listing-subtabs">
-        <button type="button" class="subtab active" data-listing-view="queryResultsView">Listings</button>
-        <button type="button" class="subtab" data-listing-view="resolveQueueView">Add Links &amp; Groups</button>
+        <button type="button" class="subtab active" data-listing-view="queryResultsView">{{t:common.listings}}</button>
+        <button type="button" class="subtab" data-listing-view="resolveQueueView">{{t:index.addLinksGroups}}</button>
       </nav>
       <section class="listing-view active" id="queryResultsView">
       <div class="listings-main" id="listingsMain">
         <div class="listings-table-pane">
           <div class="results-meta" id="resultsMeta"></div>
-          <div class="results-bulk-bar" id="resultsBulkBar" role="toolbar" aria-label="Bulk resolve actions">
+          <div class="results-bulk-bar" id="resultsBulkBar" role="toolbar" aria-label="{{t:index.bulkResolveActions}}">
             <div class="results-bulk-left">
-              <button type="button" class="secondary results-bulk-btn" id="toggleSelectModeButton">Select</button>
+              <button type="button" class="secondary results-bulk-btn" id="toggleSelectModeButton">{{t:index.select}}</button>
               <div class="results-selection-controls" id="resultsSelectionControls" hidden>
-                <button type="button" class="secondary results-bulk-btn" id="selectPageListingsButton">Page</button>
-                <button type="button" class="secondary results-bulk-btn" id="clearSelectedListingsButton">Clear</button>
-                <span class="process-meta results-selected-count" id="selectedListingsCount">0 selected</span>
-                <button type="button" class="results-bulk-btn" id="resultsResolveSelectedButton" disabled>Resolve selected</button>
+                <button type="button" class="secondary results-bulk-btn" id="selectPageListingsButton">{{t:common.page}}</button>
+                <button type="button" class="secondary results-bulk-btn" id="clearSelectedListingsButton">{{t:index.clear}}</button>
+                <span class="process-meta results-selected-count" id="selectedListingsCount">{{t:index.n0Selected}}</span>
+                <button type="button" class="results-bulk-btn" id="resultsResolveSelectedButton" disabled>{{t:index.resolveSelected}}</button>
               </div>
             </div>
             <div class="results-bulk-right">
               <div class="results-popover-wrap" id="bulkOptionsWrap">
-                <button type="button" class="secondary results-bulk-btn results-options-btn" id="bulkOptionsToggleButton" aria-expanded="false" aria-controls="bulkOptionsPopover" title="Resolve scope and cap">
-                  <span class="results-options-text" id="bulkOptionsSummary">Unresolved · 50</span><span aria-hidden="true"> ▾</span>
+                <button type="button" class="secondary results-bulk-btn results-options-btn" id="bulkOptionsToggleButton" aria-expanded="false" aria-controls="bulkOptionsPopover" title="{{t:index.resolveScopeAndCap}}">
+                  <span class="results-options-text" id="bulkOptionsSummary">{{t:index.unresolved50}}</span><span aria-hidden="true"> ▾</span>
                 </button>
-                <div class="results-popover" id="bulkOptionsPopover" hidden role="region" aria-label="Resolve options">
-                  <label class="results-popover-field">Scope
+                <div class="results-popover" id="bulkOptionsPopover" hidden role="region" aria-label="{{t:index.resolveOptions}}">
+                  <label class="results-popover-field">{{t:index.scope}}
                     <select id="bulkResolveScope">
-                      <option value="unresolved" selected>Unresolved</option>
-                      <option value="all">All (skip 24h)</option>
-                      <option value="force">Force all</option>
+                      <option value="unresolved" selected>{{t:index.unresolved}}</option>
+                      <option value="all">{{t:index.allSkip24h}}</option>
+                      <option value="force">{{t:index.forceAll}}</option>
                     </select>
                   </label>
-                  <label class="results-popover-field">Max per run
+                  <label class="results-popover-field">{{t:index.maxPerRun}}
                     <select id="bulkResolveLimit">
                       <option value="25">25</option>
                       <option value="50" selected>50</option>
@@ -147,27 +147,27 @@
                   </label>
                 </div>
               </div>
-              <button type="button" class="secondary results-bulk-btn" id="resultsResolveFilteredButton" disabled>Resolve filtered</button>
+              <button type="button" class="secondary results-bulk-btn" id="resultsResolveFilteredButton" disabled>{{t:index.resolveFiltered}}</button>
               <div class="results-popover-wrap" id="bulkScheduleWrap">
-                <button type="button" class="secondary results-bulk-btn" id="bulkScheduleToggleButton" aria-expanded="false" aria-controls="bulkSchedulePopover" title="Schedule recurring resolve for this filter">Schedule</button>
+                <button type="button" class="secondary results-bulk-btn" id="bulkScheduleToggleButton" aria-expanded="false" aria-controls="bulkSchedulePopover" title="{{t:index.scheduleRecurringResolveForThisFilter}}">{{t:index.schedule}}</button>
                 <form class="results-popover results-schedule-popover" id="bulkSchedulePopover" hidden>
-                  <div class="results-popover-title">Schedule Resolve Query</div>
+                  <div class="results-popover-title">{{t:index.scheduleResolveQuery}}</div>
                   <div class="process-meta" id="bulkScheduleQueryPreview"></div>
-                  <label class="results-popover-field">Label
-                    <input type="text" id="bulkScheduleLabelInput" maxlength="100" placeholder="e.g. Pentax 67 unresolved">
+                  <label class="results-popover-field">{{t:index.label}}
+                    <input type="text" id="bulkScheduleLabelInput" maxlength="100" placeholder="{{t:index.eGPentax67Unresolved}}">
                   </label>
-                  <label class="results-popover-field">Interval
+                  <label class="results-popover-field">{{t:index.interval}}
                     <select id="bulkScheduleIntervalSelect">
-                      <option value="900">Every 15 minutes</option>
-                      <option value="1800" selected>Every 30 minutes</option>
-                      <option value="3600">Hourly</option>
-                      <option value="21600">Every 6 hours</option>
-                      <option value="86400">Daily</option>
+                      <option value="900">{{t:index.every15Minutes}}</option>
+                      <option value="1800" selected>{{t:index.every30Minutes}}</option>
+                      <option value="3600">{{t:index.hourly}}</option>
+                      <option value="21600">{{t:index.every6Hours}}</option>
+                      <option value="86400">{{t:index.daily}}</option>
                     </select>
                   </label>
                   <div class="results-popover-actions">
-                    <button type="submit" id="bulkScheduleSaveButton">Save schedule</button>
-                    <button type="button" class="secondary" id="bulkScheduleCancelButton">Cancel</button>
+                    <button type="submit" id="bulkScheduleSaveButton">{{t:index.saveSchedule}}</button>
+                    <button type="button" class="secondary" id="bulkScheduleCancelButton">{{t:common.cancel}}</button>
                   </div>
                 </form>
               </div>
@@ -179,16 +179,16 @@
         <aside class="card snapshot-panel" id="snapshotPanel" hidden role="dialog" aria-labelledby="snapshotTitle">
           <div class="modal-sticky-head snapshot-sticky-head">
             <div class="snapshot-topbar">
-              <button type="button" class="secondary snapshot-back-button" id="backToListingsButton">← Back to listings</button>
+              <button type="button" class="secondary snapshot-back-button" id="backToListingsButton">{{t:index.backToListings}}</button>
               <div class="snapshot-topbar-actions">
-                <button type="button" class="secondary" id="copySnapshotUrlButton">Copy URL</button>
-                <button type="button" class="secondary" id="closeSnapshotButton">Close</button>
+                <button type="button" class="secondary" id="copySnapshotUrlButton">{{t:index.copyUrl}}</button>
+                <button type="button" class="secondary" id="closeSnapshotButton">{{t:index.close}}</button>
               </div>
             </div>
             <div class="snapshot-header">
               <div>
-                <div class="label">Item Detail · Worker View</div>
-                <h2 id="snapshotTitle">Listing snapshot</h2>
+                <div class="label">{{t:index.itemDetailWorkerView}}</div>
+                <h2 id="snapshotTitle">{{t:index.listingSnapshot}}</h2>
                 <div class="process-meta" id="snapshotMeta"></div>
               </div>
             </div>
@@ -198,11 +198,11 @@
           <div class="snapshot-kpis" id="snapshotKpis"></div>
           <div class="snapshot-grid">
             <div class="snapshot-media-col">
-              <div class="label snapshot-col-label">Visual Evidence</div>
+              <div class="label snapshot-col-label">{{t:index.visualEvidence}}</div>
               <div class="snapshot-image-wrap" id="snapshotImageWrap"></div>
             </div>
             <div class="snapshot-details-col">
-              <div class="label snapshot-col-label">Structured Details</div>
+              <div class="label snapshot-col-label">{{t:index.structuredDetails}}</div>
               <div class="snapshot-details-groups" id="snapshotDetails"></div>
             </div>
           </div>
@@ -211,64 +211,64 @@
       </section>
       <section class="listing-view" id="resolveQueueView">
         <form class="card add-urls-card" id="addUrlsForm">
-          <label class="settings-field add-urls-field">Add URLs
-            <textarea id="addUrlsInput" rows="4" spellcheck="false" autocomplete="off" placeholder="One per line: Facebook or Goofish listing pages (resolved), plain search pages (searched), or the Marketplace feed (collected)"></textarea>
+          <label class="settings-field add-urls-field">{{t:index.addUrls}}
+            <textarea id="addUrlsInput" rows="4" spellcheck="false" autocomplete="off" placeholder="{{t:index.onePerLineFacebookOrGoofish}}"></textarea>
           </label>
           <div class="add-urls-actions">
-            <button type="submit" id="addUrlsButton">Add for the workers</button>
-            <label class="inline-control"><input id="addUrlsForce" type="checkbox"> Resolve again if resolved in the last day</label>
-            <span class="process-meta">Each URL becomes a task (up to 200 at once); follow them on the <a href="#/tasks" id="addUrlsTasksLink">Tasks</a> page.</span>
+            <button type="submit" id="addUrlsButton">{{t:index.addForTheWorkers}}</button>
+            <label class="inline-control"><input id="addUrlsForce" type="checkbox"> {{t:index.resolveAgainIfResolvedInThe}}</label>
+            <span class="process-meta">{{t:index.eachUrlBecomesATaskUp}} <a href="#/tasks" id="addUrlsTasksLink">{{t:common.tasks}}</a> {{t:index.page}}</span>
           </div>
           <div id="addUrlsResult" class="add-urls-result" role="status"></div>
         </form>
         <div class="resolve-toolbar">
-          <button type="button" class="secondary" id="queueSelectedButton" disabled hidden>Add Selected</button>
-          <button type="button" class="secondary" id="resolveQueuedButton" disabled hidden>Resolve queued</button>
-          <button type="button" class="secondary" id="clearResolveQueueButton" disabled hidden>Clear</button>
+          <button type="button" class="secondary" id="queueSelectedButton" disabled hidden>{{t:index.addSelected}}</button>
+          <button type="button" class="secondary" id="resolveQueuedButton" disabled hidden>{{t:index.resolveQueued}}</button>
+          <button type="button" class="secondary" id="clearResolveQueueButton" disabled hidden>{{t:index.clear}}</button>
           <label class="inline-control resolve-hide-control">
             <input id="hideQueuedResolveCheckbox" type="checkbox" checked>
-            Hide listings being resolved
+            {{t:index.hideListingsBeingResolved}}
           </label>
-          <button type="button" class="secondary" id="resolveSelectedButton" disabled hidden>Resolve selected</button>
-          <button type="button" class="secondary" id="resolveCurrentButton">Resolve view</button>
-          <div class="process-meta" id="listingResolveMeta">Resolve queue is ready.</div>
+          <button type="button" class="secondary" id="resolveSelectedButton" disabled hidden>{{t:index.resolveSelected}}</button>
+          <button type="button" class="secondary" id="resolveCurrentButton">{{t:index.resolveView}}</button>
+          <div class="process-meta" id="listingResolveMeta">{{t:index.resolveQueueIsReady}}</div>
         </div>
         <div class="resolve-queue-panel" id="resolveQueuePanel"></div>
         <section class="card resolve-groups-card" id="resolveGroupsCard">
           <div class="resolve-queue-header">
             <div>
-              <div class="label">Resolve Groups</div>
-              <div class="process-meta">Bulk resolve runs grouped by batch. Track progress, cancel remaining items, or retry failed items as a group.</div>
+              <div class="label">{{t:index.resolveGroups}}</div>
+              <div class="process-meta">{{t:index.bulkResolveRunsGroupedByBatch}}</div>
             </div>
-            <button type="button" class="secondary" id="refreshResolveGroupsButton">Refresh</button>
+            <button type="button" class="secondary" id="refreshResolveGroupsButton">{{t:index.refresh}}</button>
           </div>
           <div class="resolve-groups-list" id="resolveGroupsList"></div>
         </section>
         <section class="card resolve-tasks-card">
           <div class="resolve-queue-header">
-            <div><div class="label">Resolve tasks</div>
-            <div class="process-meta">Every listing sent to the workers to resolve, newest first. Click a listing to open it; the Tasks page shows each task's attempts.</div></div>
+            <div><div class="label">{{t:index.resolveTasks}}</div>
+            <div class="process-meta">{{t:index.everyListingSentToTheWorkers}}</div></div>
           </div>
           <form class="task-run-filters" id="resolveTaskFilters" role="search">
-            <label class="settings-field task-run-search">Search<input type="search" name="q" maxlength="200" placeholder="Listing title, ID, error, worker or FD-…" autocomplete="off"></label>
-            <label class="settings-field">Status<select name="status">
-              <option value="">Any</option>
-              <option value="active">In progress (any)</option>
-              <option value="queued">Queued</option>
-              <option value="running">Running</option>
-              <option value="succeeded">Completed</option>
-              <option value="failed">Failed</option>
-              <option value="cancelled">Cancelled</option>
+            <label class="settings-field task-run-search">{{t:index.search}}<input type="search" name="q" maxlength="200" placeholder="{{t:index.listingTitleIdErrorWorkerOr}}" autocomplete="off"></label>
+            <label class="settings-field">{{t:common.status}}<select name="status">
+              <option value="">{{t:index.any}}</option>
+              <option value="active">{{t:index.inProgressAny}}</option>
+              <option value="queued">{{t:index.queued}}</option>
+              <option value="running">{{t:common.running}}</option>
+              <option value="succeeded">{{t:index.completed}}</option>
+              <option value="failed">{{t:index.failed}}</option>
+              <option value="cancelled">{{t:index.cancelled}}</option>
             </select></label>
-            <label class="settings-field">Site<select name="site">
-              <option value="">Any</option>
-              <option value="facebook">Facebook</option>
-              <option value="goofish">Goofish</option>
+            <label class="settings-field">{{t:common.site}}<select name="site">
+              <option value="">{{t:index.any}}</option>
+              <option value="facebook">{{t:common.facebook}}</option>
+              <option value="goofish">{{t:common.goofish}}</option>
             </select></label>
-            <button type="reset" class="secondary">Clear</button>
+            <button type="reset" class="secondary">{{t:index.clear}}</button>
             <span class="process-meta task-run-count" id="resolveTaskCount" role="status"></span>
           </form>
-          <div class="utility-table" id="resolveTasksTable" aria-label="Resolve tasks"></div>
+          <div class="utility-table" id="resolveTasksTable" aria-label="{{t:index.resolveTasks}}"></div>
         </section>
       </section>
       <section class="listing-view" id="resolveQueueAuditView">
@@ -277,110 +277,110 @@
       <section class="listing-view" id="backlogQueueView">
         <div class="backlog-toolbar">
           <label class="inline-control">
-            Status
+            {{t:common.status}}
             <select id="backlogStatusFilter">
-              <option value="all">Eligible</option>
-              <option value="pending">Pending</option>
-              <option value="error">Review</option>
-              <option value="processing">Stale processing</option>
-              <option value="sold">Sold</option>
-              <option value="pending_sale">Pending sale</option>
-              <option value="inactive">Inactive</option>
+              <option value="all">{{t:index.eligible}}</option>
+              <option value="pending">{{t:index.pending}}</option>
+              <option value="error">{{t:common.review}}</option>
+              <option value="processing">{{t:index.staleProcessing}}</option>
+              <option value="sold">{{t:index.sold}}</option>
+              <option value="pending_sale">{{t:index.pendingSale}}</option>
+              <option value="inactive">{{t:index.inactive}}</option>
             </select>
           </label>
           <label class="inline-control">
-            Source
+            {{t:index.source}}
             <select id="backlogSourceFilter">
-              <option value="">All</option>
-              <option value="homepage">Homepage</option>
-              <option value="search">Search</option>
-              <option value="manual">Manual</option>
-              <option value="goofish">Goofish</option>
-              <option value="ebay">eBay</option>
+              <option value="">{{t:index.all}}</option>
+              <option value="homepage">{{t:index.homepage}}</option>
+              <option value="search">{{t:index.search}}</option>
+              <option value="manual">{{t:index.manual}}</option>
+              <option value="goofish">{{t:common.goofish}}</option>
+              <option value="ebay">{{t:index.ebay}}</option>
             </select>
           </label>
           <label class="inline-control">
-            Keyword
-            <input id="backlogKeywordFilter" type="text" placeholder="keyword">
+            {{t:index.keyword}}
+            <input id="backlogKeywordFilter" type="text" placeholder="{{t:index.keyword2}}">
           </label>
           <label class="inline-control">
-            Order
+            {{t:index.order}}
             <select id="backlogOrder">
-              <option value="priority">Priority</option>
-              <option value="rank">Rank</option>
-              <option value="latest">Latest</option>
-              <option value="earliest">Earliest</option>
+              <option value="priority">{{t:index.priority}}</option>
+              <option value="rank">{{t:index.rank}}</option>
+              <option value="latest">{{t:index.latest}}</option>
+              <option value="earliest">{{t:index.earliest}}</option>
             </select>
           </label>
           <label class="inline-control">
-            Time
+            {{t:common.time}}
             <select id="backlogSeenTimeField">
-              <option value="last_seen">Last seen</option>
-              <option value="first_seen">First seen</option>
+              <option value="last_seen">{{t:index.lastSeen}}</option>
+              <option value="first_seen">{{t:index.firstSeen}}</option>
             </select>
           </label>
-          <button type="button" class="secondary" id="refreshBacklogButton">Refresh</button>
-          <button type="button" class="secondary" id="manualListingAddBacklogButton">Add URLs…</button>
-          <button type="button" class="secondary" id="queueBacklogSelectedButton" disabled>Resolve selected</button>
-          <button type="button" class="secondary" id="queueBacklogVisibleButton" disabled>Resolve this page</button>
+          <button type="button" class="secondary" id="refreshBacklogButton">{{t:index.refresh}}</button>
+          <button type="button" class="secondary" id="manualListingAddBacklogButton">{{t:index.addUrls2}}</button>
+          <button type="button" class="secondary" id="queueBacklogSelectedButton" disabled>{{t:index.resolveSelected}}</button>
+          <button type="button" class="secondary" id="queueBacklogVisibleButton" disabled>{{t:index.resolveThisPage}}</button>
         </div>
         <div class="backlog-advanced">
           <label class="inline-control">
-            Seen after
+            {{t:index.seenAfter}}
             <input id="backlogSeenAfter" type="text" placeholder="2026-05-08">
           </label>
           <label class="inline-control">
-            Seen before
+            {{t:index.seenBefore}}
             <input id="backlogSeenBefore" type="text" placeholder="2026-05-11">
           </label>
           <label class="inline-control">
-            Max attempts
-            <input id="backlogMaxAttempts" type="number" min="1" placeholder="Any">
+            {{t:index.maxAttempts}}
+            <input id="backlogMaxAttempts" type="number" min="1" placeholder="{{t:index.any}}">
           </label>
           <label class="inline-control">
-            Retry delay
+            {{t:index.retryDelay}}
             <input id="backlogRetryDelaySeconds" type="number" min="0" value="300">
           </label>
         </div>
-        <div class="results-meta" id="backlogMeta">Listings not yet resolved. Select rows and resolve them, or resolve the whole page; each becomes a task for the workers.</div>
-        <div class="utility-table" id="backlogTable" aria-label="Backlog"></div>
+        <div class="results-meta" id="backlogMeta">{{t:index.listingsNotYetResolvedSelectRows}}</div>
+        <div class="utility-table" id="backlogTable" aria-label="{{t:index.backlog}}"></div>
       </section>
       </section>
 
       <section class="panel" id="historyPanel">
         <nav class="subtabs history-subtabs">
-          <button type="button" class="subtab active" data-history-view="purchaseHistoryView">Trade History</button>
-          <button type="button" class="subtab" data-history-view="recommendationsView">Recommendations</button>
+          <button type="button" class="subtab active" data-history-view="purchaseHistoryView">{{t:index.tradeHistory}}</button>
+          <button type="button" class="subtab" data-history-view="recommendationsView">{{t:index.recommendations}}</button>
         </nav>
         <section class="history-view active" id="purchaseHistoryView">
         <div class="history-document-bar">
           <label class="inline-control">
-            Document
+            {{t:index.document}}
             <select id="historyDocumentSelect"></select>
           </label>
-          <button type="button" id="historyNewItemButton">New Item</button>
-          <button type="button" class="secondary" id="historyManageButton">Tools</button>
+          <button type="button" id="historyNewItemButton">{{t:index.newItem}}</button>
+          <button type="button" class="secondary" id="historyManageButton">{{t:index.tools}}</button>
         </div>
         <div class="history-layout">
           <section class="history-table-section">
             <div class="history-table-header">
               <div>
-                <div class="worker-control-section-title">Purchase History</div>
-                <div class="process-meta" id="historyMeta">History not loaded.</div>
+                <div class="worker-control-section-title">{{t:index.purchaseHistory}}</div>
+                <div class="process-meta" id="historyMeta">{{t:index.historyNotLoaded}}</div>
               </div>
               <div class="history-header-actions">
                 <label class="inline-control">
-                  Sold range
+                  {{t:index.soldRange}}
                   <select id="historySoldRangeSelect">
-                    <option value="all">All time</option>
-                    <option value="30">30 days</option>
-                    <option value="90">90 days</option>
-                    <option value="365">12 months</option>
-                    <option value="ytd">YTD</option>
+                    <option value="all">{{t:index.allTime}}</option>
+                    <option value="30">{{t:index.n30Days}}</option>
+                    <option value="90">{{t:index.n90Days}}</option>
+                    <option value="365">{{t:index.n12Months}}</option>
+                    <option value="ytd">{{t:index.ytd}}</option>
                   </select>
                 </label>
-                <button type="button" class="secondary history-toggle-stats-button" id="historyToggleStatsButton">Hide stats</button>
-                <button type="button" class="secondary history-print-button" id="historyPrintButton">Print</button>
+                <button type="button" class="secondary history-toggle-stats-button" id="historyToggleStatsButton">{{t:index.hideStats}}</button>
+                <button type="button" class="secondary history-print-button" id="historyPrintButton">{{t:index.print}}</button>
                 <div class="process-meta" id="historyStatus"></div>
               </div>
             </div>
@@ -393,47 +393,47 @@
         <section class="history-table-section">
           <div class="history-table-header">
             <div>
-              <div class="worker-control-section-title">Recommendations</div>
-              <div class="process-meta" id="recommendationsMeta">Recommendations not loaded.</div>
+              <div class="worker-control-section-title">{{t:index.recommendations}}</div>
+              <div class="process-meta" id="recommendationsMeta">{{t:index.recommendationsNotLoaded}}</div>
             </div>
             <div class="history-header-actions">
               <label class="inline-control">
-                Status
+                {{t:common.status}}
                 <select id="recommendationsStatusSelect">
-                  <option value="queued">Queued</option>
-                  <option value="all">All</option>
-                  <option value="saved">Saved</option>
-                  <option value="dismissed">Dismissed</option>
-                  <option value="cleared">Cleared</option>
-                  <option value="ignored">Ignored</option>
+                  <option value="queued">{{t:index.queued}}</option>
+                  <option value="all">{{t:index.all}}</option>
+                  <option value="saved">{{t:index.saved}}</option>
+                  <option value="dismissed">{{t:index.dismissed}}</option>
+                  <option value="cleared">{{t:index.cleared}}</option>
+                  <option value="ignored">{{t:index.ignored}}</option>
                 </select>
               </label>
               <label class="inline-control">
-                View
+                {{t:index.view}}
                 <select id="recommendationsViewModeSelect">
-                  <option value="table">Table</option>
-                  <option value="match">Match Mode</option>
+                  <option value="table">{{t:index.table}}</option>
+                  <option value="match">{{t:index.matchMode}}</option>
                 </select>
               </label>
               <label class="inline-control" id="matchDefaultDismissReasonWrap" hidden>
-                Fast dismiss
+                {{t:index.fastDismiss}}
                 <select id="matchDefaultDismissReasonSelect">
-                  <option value="not_same_model">Not the same model</option>
-                  <option value="price_too_high">Price is too high</option>
-                  <option value="bad_condition">Condition risk</option>
-                  <option value="location_or_seller">Location or seller issue</option>
-                  <option value="already_owned">Already owned / duplicate</option>
+                  <option value="not_same_model">{{t:index.notTheSameModel}}</option>
+                  <option value="price_too_high">{{t:index.priceIsTooHigh}}</option>
+                  <option value="bad_condition">{{t:index.conditionRisk}}</option>
+                  <option value="location_or_seller">{{t:index.locationOrSellerIssue}}</option>
+                  <option value="already_owned">{{t:index.alreadyOwnedDuplicate}}</option>
                 </select>
               </label>
               <label class="inline-control" id="matchResolvedFilterWrap" hidden>
-                Cards
+                {{t:index.cards}}
                 <select id="matchResolvedFilterSelect">
-                  <option value="all">All available</option>
-                  <option value="resolved">Resolved only</option>
+                  <option value="all">{{t:index.allAvailable}}</option>
+                  <option value="resolved">{{t:index.resolvedOnly}}</option>
                 </select>
               </label>
-              <button type="button" class="secondary" id="recommendationsScanButton">Scan</button>
-              <button type="button" class="secondary" id="recommendationsRefreshButton">Refresh</button>
+              <button type="button" class="secondary" id="recommendationsScanButton">{{t:index.scan}}</button>
+              <button type="button" class="secondary" id="recommendationsRefreshButton">{{t:index.refresh}}</button>
             </div>
           </div>
           <div class="recommendation-card-pane" id="recommendationCardPane" hidden></div>
@@ -445,27 +445,27 @@
       <section class="panel" id="reviewPanel">
         <div class="history-document-bar">
           <label class="inline-control">
-            Source
+            {{t:index.source}}
             <select id="eventRegistrySourceSelect">
-              <option value="all">All</option>
-              <option value="inventory">Inventory</option>
-              <option value="listing">Listings</option>
-              <option value="resolve">Resolve Queue</option>
-              <option value="recommendation">Recommendations</option>
-              <option value="workflow">Workers</option>
+              <option value="all">{{t:index.all}}</option>
+              <option value="inventory">{{t:index.inventory}}</option>
+              <option value="listing">{{t:common.listings}}</option>
+              <option value="resolve">{{t:index.resolveQueue}}</option>
+              <option value="recommendation">{{t:index.recommendations}}</option>
+              <option value="workflow">{{t:common.workers}}</option>
             </select>
           </label>
-          <button type="button" class="secondary" id="eventRegistryRefreshButton">Refresh</button>
+          <button type="button" class="secondary" id="eventRegistryRefreshButton">{{t:index.refresh}}</button>
         </div>
         <section class="history-table-section">
           <div class="history-table-header">
             <div>
-              <div class="worker-control-section-title">Audit Logs</div>
-              <div class="process-meta" id="eventRegistryMeta">Audit logs not loaded.</div>
+              <div class="worker-control-section-title">{{t:index.auditLogs}}</div>
+              <div class="process-meta" id="eventRegistryMeta">{{t:index.auditLogsNotLoaded}}</div>
             </div>
             <div class="history-header-actions">
               <label class="inline-control">
-                Rows
+                {{t:index.rows}}
                 <select id="eventRegistryLimitSelect">
                   <option value="50">50</option>
                   <option value="100" selected>100</option>
@@ -480,160 +480,160 @@
       </section>
 
       <section class="panel" id="opsPanel">
-      <nav class="subtabs tasks-subtabs" role="tablist" aria-label="Tasks views">
-        <button type="button" class="subtab active" role="tab" aria-selected="true" data-timeline-tab="schedules">Schedules</button>
-        <button type="button" class="subtab" role="tab" aria-selected="false" data-timeline-tab="timetable">Timetable</button>
-        <button type="button" class="subtab" role="tab" aria-selected="false" data-timeline-tab="history">Past Tasks</button>
+      <nav class="subtabs tasks-subtabs" role="tablist" aria-label="{{t:index.tasksViews}}">
+        <button type="button" class="subtab active" role="tab" aria-selected="true" data-timeline-tab="schedules">{{t:index.schedules}}</button>
+        <button type="button" class="subtab" role="tab" aria-selected="false" data-timeline-tab="timetable">{{t:index.timetable}}</button>
+        <button type="button" class="subtab" role="tab" aria-selected="false" data-timeline-tab="history">{{t:index.pastTasks}}</button>
       </nav>
       <div class="ops-grid">
-        <section class="card task-queue-card" id="taskQueue" aria-label="Marketplace tasks">
+        <section class="card task-queue-card" id="taskQueue" aria-label="{{t:index.marketplaceTasks}}">
           <p class="process-meta" data-task-status role="status"></p>
           <div data-timeline-panel="schedules">
-          <h2 data-task-form-title>New task</h2>
+          <h2 data-task-form-title>{{t:index.newTask}}</h2>
           <form class="task-queue-form">
-            <label class="settings-field">Kind
+            <label class="settings-field">{{t:index.kind}}
               <select name="kind" disabled>
-                <option value="search">Search</option>
-                <option value="homepage">Homepage</option>
-                <option value="explore">Explore</option>
+                <option value="search">{{t:index.search}}</option>
+                <option value="homepage">{{t:index.homepage}}</option>
+                <option value="explore">{{t:index.explore}}</option>
               </select>
             </label>
-            <label class="settings-field">Site
+            <label class="settings-field">{{t:common.site}}
               <select name="marketplace" disabled>
-                <option value="goofish">Goofish</option>
-                <option value="facebook">Facebook</option>
+                <option value="goofish">{{t:common.goofish}}</option>
+                <option value="facebook">{{t:common.facebook}}</option>
               </select>
             </label>
-            <label class="settings-field task-query-field"><span data-task-query-label>Search keywords</span><input type="text" name="query" required maxlength="300" placeholder="e.g. Pentax 67" disabled></label>
-            <label class="settings-field" data-task-facebook-field hidden>Area<input type="text" name="area" maxlength="300" list="facebookAreaOptions" placeholder="Vancouver (default)" title="A city from the list, a Marketplace area like la, or a Marketplace URL copied after choosing the place in the Live browser" disabled><datalist id="facebookAreaOptions"></datalist></label>
-            <label class="settings-field" data-task-facebook-field hidden>Radius (km)<input type="number" name="radiusKm" min="1" max="500" step="1" inputmode="numeric" placeholder="65 (Facebook default)" disabled></label>
-            <label class="settings-field" data-task-explore-field hidden>Random walks / seed<input type="number" name="randomWalksBetweenSeeds" min="0" max="20" step="1" inputmode="numeric" placeholder="1 (default)" disabled></label>
-            <label class="settings-field">Max listings<input type="number" name="maxItems" min="1" step="1" inputmode="numeric" disabled></label>
-            <label class="settings-field"><span id="taskScheduleLabel">Schedule</span>
+            <label class="settings-field task-query-field"><span data-task-query-label>{{t:index.searchKeywords}}</span><input type="text" name="query" required maxlength="300" placeholder="{{t:index.eGPentax67}}" disabled></label>
+            <label class="settings-field" data-task-facebook-field hidden>{{t:index.area}}<input type="text" name="area" maxlength="300" list="facebookAreaOptions" placeholder="{{t:index.vancouverDefault}}" title="{{t:index.aCityFromTheListA}}" disabled><datalist id="facebookAreaOptions"></datalist></label>
+            <label class="settings-field" data-task-facebook-field hidden>{{t:index.radiusKm}}<input type="number" name="radiusKm" min="1" max="500" step="1" inputmode="numeric" placeholder="{{t:index.n65FacebookDefault}}" disabled></label>
+            <label class="settings-field" data-task-explore-field hidden>{{t:index.randomWalksSeed}}<input type="number" name="randomWalksBetweenSeeds" min="0" max="20" step="1" inputmode="numeric" placeholder="{{t:index.n1Default}}" disabled></label>
+            <label class="settings-field">{{t:index.maxListings}}<input type="number" name="maxItems" min="1" step="1" inputmode="numeric" disabled></label>
+            <label class="settings-field"><span id="taskScheduleLabel">{{t:index.schedule}}</span>
               <select name="frequency" aria-labelledby="taskScheduleLabel" disabled></select>
             </label>
-            <label class="settings-field" data-custom-interval hidden>Repeat every
+            <label class="settings-field" data-custom-interval hidden>{{t:index.repeatEvery}}
               <input type="number" name="intervalValue" min="1" step="1" disabled>
             </label>
-            <label class="settings-field" data-custom-unit hidden>Interval unit
+            <label class="settings-field" data-custom-unit hidden>{{t:index.intervalUnit}}
               <select name="intervalUnit" disabled>
-                <option value="60">Minutes</option>
-                <option value="3600">Hours</option>
-                <option value="86400">Days</option>
-                <option value="604800">Weeks</option>
-                <option value="1">Seconds</option>
+                <option value="60">{{t:index.minutes}}</option>
+                <option value="3600">{{t:index.hours}}</option>
+                <option value="86400">{{t:index.days}}</option>
+                <option value="604800">{{t:index.weeks}}</option>
+                <option value="1">{{t:index.seconds}}</option>
               </select>
             </label>
-            <label class="settings-field"><span data-run-at-label>Run at</span>
+            <label class="settings-field"><span data-run-at-label>{{t:index.runAt}}</span>
               <input type="datetime-local" name="runAt" disabled>
             </label>
-            <button type="submit" disabled>Queue task</button>
-            <button type="button" class="secondary" data-task-cancel-edit hidden>Cancel edit</button>
+            <button type="submit" disabled>{{t:index.queueTask}}</button>
+            <button type="button" class="secondary" data-task-cancel-edit hidden>{{t:index.cancelEdit}}</button>
           </form>
-          <p class="process-meta" data-task-readiness>Checking worker availability…</p>
-          <p class="process-meta" data-facebook-readiness>Checking Facebook worker availability…</p>
+          <p class="process-meta" data-task-readiness>{{t:index.checkingWorkerAvailability}}</p>
+          <p class="process-meta" data-facebook-readiness>{{t:index.checkingFacebookWorkerAvailability}}</p>
 
-          <h3>Schedules</h3>
-          <div class="utility-table" data-task-schedules aria-label="Schedules"></div>
+          <h3>{{t:index.schedules}}</h3>
+          <div class="utility-table" data-task-schedules aria-label="{{t:index.schedules}}"></div>
           </div>
 
           <div data-timeline-panel="history" hidden>
-          <h3>Past Tasks</h3>
-          <p class="process-meta">Every task, newest first. Search by words, listing, error, worker or ID (like GS-1A2B3C), narrow by status, site or kind, and sort by a column. Click a task for its attempts and the listings it found. Resolve on a listing also queues a task here.</p>
+          <h3>{{t:index.pastTasks}}</h3>
+          <p class="process-meta">{{t:index.everyTaskNewestFirstSearchBy}}</p>
           <form class="task-run-filters" data-task-run-filters role="search">
-            <label class="settings-field task-run-search">Search<input type="search" name="q" maxlength="200" placeholder="e.g. Pentax, GS-1A2B3C, timeout" autocomplete="off"></label>
-            <label class="settings-field">Status<select name="status">
-              <option value="">Any</option>
-              <option value="active">In progress (any)</option>
-              <option value="queued">Queued</option>
-              <option value="running">Running</option>
-              <option value="succeeded">Completed</option>
-              <option value="failed">Failed</option>
-              <option value="cancelled">Cancelled</option>
+            <label class="settings-field task-run-search">{{t:index.search}}<input type="search" name="q" maxlength="200" placeholder="{{t:index.eGPentaxGs1a2b3cTimeout}}" autocomplete="off"></label>
+            <label class="settings-field">{{t:common.status}}<select name="status">
+              <option value="">{{t:index.any}}</option>
+              <option value="active">{{t:index.inProgressAny}}</option>
+              <option value="queued">{{t:index.queued}}</option>
+              <option value="running">{{t:common.running}}</option>
+              <option value="succeeded">{{t:index.completed}}</option>
+              <option value="failed">{{t:index.failed}}</option>
+              <option value="cancelled">{{t:index.cancelled}}</option>
             </select></label>
-            <label class="settings-field">Site<select name="site">
-              <option value="">Any</option>
-              <option value="goofish">Goofish</option>
-              <option value="facebook">Facebook</option>
+            <label class="settings-field">{{t:common.site}}<select name="site">
+              <option value="">{{t:index.any}}</option>
+              <option value="goofish">{{t:common.goofish}}</option>
+              <option value="facebook">{{t:common.facebook}}</option>
             </select></label>
-            <label class="settings-field">Kind<select name="kind">
-              <option value="">Any</option>
-              <option value="search">Search</option>
-              <option value="homepage">Homepage</option>
-              <option value="explore">Explore</option>
-              <option value="detail">Resolve</option>
+            <label class="settings-field">{{t:index.kind}}<select name="kind">
+              <option value="">{{t:index.any}}</option>
+              <option value="search">{{t:index.search}}</option>
+              <option value="homepage">{{t:index.homepage}}</option>
+              <option value="explore">{{t:index.explore}}</option>
+              <option value="detail">{{t:index.resolve}}</option>
             </select></label>
-            <button type="reset" class="secondary">Clear</button>
+            <button type="reset" class="secondary">{{t:index.clear}}</button>
             <span class="process-meta task-run-count" data-task-run-count role="status"></span>
           </form>
-          <div class="utility-table" data-task-runs aria-label="Tasks"></div>
+          <div class="utility-table" data-task-runs aria-label="{{t:common.tasks}}"></div>
           </div>
 
           <div class="timetable-panel" data-timeline-panel="timetable" hidden>
             <div class="timetable-toolbar" data-timetable-toolbar>
-              <div class="timetable-toolbar-group" role="group" aria-label="Range presets">
-                <span class="timetable-toolbar-label">Range</span>
-                <button type="button" class="secondary timetable-preset" data-tt-preset="2h">2h</button>
-                <button type="button" class="secondary timetable-preset" data-tt-preset="6h">6h</button>
-                <button type="button" class="secondary timetable-preset is-active" data-tt-preset="12h">12h</button>
-                <button type="button" class="secondary timetable-preset" data-tt-preset="24h">24h</button>
-                <button type="button" class="secondary timetable-preset" data-tt-preset="72h">3d</button>
-                <button type="button" class="secondary timetable-preset" data-tt-preset="168h">7d</button>
+              <div class="timetable-toolbar-group" role="group" aria-label="{{t:index.rangePresets}}">
+                <span class="timetable-toolbar-label">{{t:index.range}}</span>
+                <button type="button" class="secondary timetable-preset" data-tt-preset="2h">{{t:index.n2h}}</button>
+                <button type="button" class="secondary timetable-preset" data-tt-preset="6h">{{t:index.n6h}}</button>
+                <button type="button" class="secondary timetable-preset is-active" data-tt-preset="12h">{{t:index.n12h}}</button>
+                <button type="button" class="secondary timetable-preset" data-tt-preset="24h">{{t:index.n24h}}</button>
+                <button type="button" class="secondary timetable-preset" data-tt-preset="72h">{{t:index.n3d}}</button>
+                <button type="button" class="secondary timetable-preset" data-tt-preset="168h">{{t:index.n7d}}</button>
               </div>
-              <div class="timetable-toolbar-group" role="group" aria-label="Shift window">
-                <button type="button" class="secondary" data-tt-shift="prev">‹ Earlier</button>
-                <button type="button" class="secondary" data-tt-shift="now">Now</button>
-                <button type="button" class="secondary" data-tt-shift="next">Later ›</button>
+              <div class="timetable-toolbar-group" role="group" aria-label="{{t:index.shiftWindow}}">
+                <button type="button" class="secondary" data-tt-shift="prev">{{t:index.earlier}}</button>
+                <button type="button" class="secondary" data-tt-shift="now">{{t:index.now}}</button>
+                <button type="button" class="secondary" data-tt-shift="next">{{t:index.later}}</button>
               </div>
               <form class="timetable-range-form" data-tt-range-form>
-                <label class="timetable-field">From <input type="datetime-local" name="from"></label>
-                <label class="timetable-field">To <input type="datetime-local" name="to"></label>
-                <button type="submit" class="secondary">Apply</button>
+                <label class="timetable-field">{{t:index.from}} <input type="datetime-local" name="from"></label>
+                <label class="timetable-field">{{t:index.to}} <input type="datetime-local" name="to"></label>
+                <button type="submit" class="secondary">{{t:index.apply}}</button>
               </form>
               <div class="timetable-toolbar-group timetable-filters">
-                <label class="timetable-field">Site
+                <label class="timetable-field">{{t:common.site}}
                   <select data-tt-site>
-                    <option value="">All sites</option>
-                    <option value="goofish">Goofish</option>
-                    <option value="facebook">Facebook</option>
+                    <option value="">{{t:index.allSites}}</option>
+                    <option value="goofish">{{t:common.goofish}}</option>
+                    <option value="facebook">{{t:common.facebook}}</option>
                   </select>
                 </label>
-                <label class="timetable-field">Outcome
+                <label class="timetable-field">{{t:index.outcome}}
                   <select data-tt-outcome>
-                    <option value="">All</option>
-                    <option value="succeeded">Succeeded</option>
-                    <option value="failed">Failed</option>
-                    <option value="running">Running</option>
+                    <option value="">{{t:index.all}}</option>
+                    <option value="succeeded">{{t:index.succeeded}}</option>
+                    <option value="failed">{{t:index.failed}}</option>
+                    <option value="running">{{t:common.running}}</option>
                   </select>
                 </label>
-                <label class="timetable-check"><input type="checkbox" data-tt-show-runs checked> Runs</label>
-                <label class="timetable-check"><input type="checkbox" data-tt-show-schedules checked> Planned</label>
-                <label class="timetable-check"><input type="checkbox" data-tt-show-paused> Paused</label>
+                <label class="timetable-check"><input type="checkbox" data-tt-show-runs checked> {{t:index.runs}}</label>
+                <label class="timetable-check"><input type="checkbox" data-tt-show-schedules checked> {{t:index.planned}}</label>
+                <label class="timetable-check"><input type="checkbox" data-tt-show-paused> {{t:index.paused}}</label>
               </div>
             </div>
             <div class="timetable-legend" data-tt-legend>
-              <span><i class="tt-swatch tt-swatch-running"></i>Running</span>
-              <span><i class="tt-swatch tt-swatch-succeeded"></i>Succeeded</span>
-              <span><i class="tt-swatch tt-swatch-failed"></i>Failed</span>
-              <span><i class="tt-swatch tt-swatch-planned"></i>Planned</span>
-              <span><i class="tt-swatch tt-swatch-paused"></i>Paused</span>
-              <span><i class="tt-swatch tt-swatch-now"></i>Now</span>
-              <span class="timetable-hint" data-tt-hover-info>Click a run for details, a planned slot to quick-edit, or an empty schedule track to reschedule.</span>
+              <span><i class="tt-swatch tt-swatch-running"></i>{{t:common.running}}</span>
+              <span><i class="tt-swatch tt-swatch-succeeded"></i>{{t:index.succeeded}}</span>
+              <span><i class="tt-swatch tt-swatch-failed"></i>{{t:index.failed}}</span>
+              <span><i class="tt-swatch tt-swatch-planned"></i>{{t:index.planned}}</span>
+              <span><i class="tt-swatch tt-swatch-paused"></i>{{t:index.paused}}</span>
+              <span><i class="tt-swatch tt-swatch-now"></i>{{t:index.now}}</span>
+              <span class="timetable-hint" data-tt-hover-info>{{t:index.clickARunForDetailsA}}</span>
             </div>
             <div class="task-timeline task-timeline-detailed" data-task-timetable></div>
             <div class="timetable-quick-edit" data-tt-editor hidden></div>
             <details class="timetable-agenda-wrap" open>
-              <summary class="timetable-agenda-summary" data-tt-agenda-summary>Timetable entries in range</summary>
+              <summary class="timetable-agenda-summary" data-tt-agenda-summary>{{t:index.timetableEntriesInRange}}</summary>
               <div class="timetable-agenda-table-wrap">
                 <table class="timetable-agenda-table">
                   <thead>
                     <tr>
-                      <th>Time</th>
-                      <th>Site</th>
-                      <th>Lane</th>
-                      <th>Task / Schedule</th>
-                      <th>Status / Interval</th>
-                      <th>Action</th>
+                      <th>{{t:common.time}}</th>
+                      <th>{{t:common.site}}</th>
+                      <th>{{t:index.lane}}</th>
+                      <th>{{t:index.taskSchedule}}</th>
+                      <th>{{t:index.statusInterval}}</th>
+                      <th>{{t:index.action}}</th>
                     </tr>
                   </thead>
                   <tbody data-tt-agenda-body></tbody>
@@ -643,14 +643,14 @@
           </div>
         </section>
         <details class="task-legacy" id="legacyTaskSetup">
-        <summary>Other task options and legacy runs</summary>
+        <summary>{{t:index.otherTaskOptionsAndLegacyRuns}}</summary>
         <div id="workerControl" class="worker-control"></div>
         <select id="workflowSelect" hidden></select>
         <div id="workflowForm" hidden></div>
         <textarea id="workflowArgsPreview" hidden readonly></textarea>
-        <button type="button" id="startWorkflowButton" hidden>Start</button>
-        <button type="button" class="secondary" id="refreshWorkflowsButton" hidden>Refresh</button>
-        <button type="button" class="secondary" id="reconcileWorkflowsButton" hidden>OS Check</button>
+        <button type="button" id="startWorkflowButton" hidden>{{t:index.start}}</button>
+        <button type="button" class="secondary" id="refreshWorkflowsButton" hidden>{{t:index.refresh}}</button>
+        <button type="button" class="secondary" id="reconcileWorkflowsButton" hidden>{{t:index.osCheck}}</button>
         <div id="processList" class="process-list"></div>
         </details>
       </div>
@@ -667,7 +667,7 @@
 
       <!-- the Browsers management & live viewer page, embedded so switching tabs needs no reload; loaded on first open -->
       <section class="panel" id="livePanel">
-        <iframe id="liveFrame" class="live-frame" title="Browsers"></iframe>
+        <iframe id="liveFrame" class="live-frame" title="{{t:common.browsers}}"></iframe>
       </section>
     </section>
   </div>
@@ -675,50 +675,50 @@
   <dialog class="history-edit-dialog" id="historyItemDialog">
     <form id="historyForm" class="history-form history-edit-form" method="dialog">
       <div class="history-edit-title">
-        <div class="worker-control-section-title">New Item</div>
-        <button type="button" class="secondary" id="historyItemCloseButton">Close</button>
+        <div class="worker-control-section-title">{{t:index.newItem}}</div>
+        <button type="button" class="secondary" id="historyItemCloseButton">{{t:index.close}}</button>
       </div>
-      <label>Item<input id="historyTitle" name="title" type="text" required></label>
-      <label>Kind<select id="historySubcategory" name="subcategory">
-        <option value="camera_body">Camera body</option>
-        <option value="lens">Lens</option>
-        <option value="accessory">Accessory</option>
+      <label>{{t:index.item}}<input id="historyTitle" name="title" type="text" required></label>
+      <label>{{t:index.kind}}<select id="historySubcategory" name="subcategory">
+        <option value="camera_body">{{t:index.cameraBody}}</option>
+        <option value="lens">{{t:index.lens}}</option>
+        <option value="accessory">{{t:index.accessory}}</option>
       </select></label>
-      <label>Brand<input id="historyBrand" name="brand" type="text" required></label>
-      <label>Model<input id="historyModel" name="model" type="text" required></label>
-      <label>Purchased<input id="historyPurchaseAt" name="purchase_at" type="date"></label>
-      <label>Cost CAD<input id="historyPurchasePrice" name="purchase_price_cad" type="number" min="0" step="1"></label>
-      <label>Price CAD<input id="historyPrice" name="price_cad" type="number" min="0" step="1"></label>
-      <label>Status<select id="historyInventoryStatus" name="inventory_status">
-        <option value="hold">Hold</option>
-        <option value="listed">Listed</option>
-        <option value="sold">Sold</option>
+      <label>{{t:index.brand}}<input id="historyBrand" name="brand" type="text" required></label>
+      <label>{{t:index.model}}<input id="historyModel" name="model" type="text" required></label>
+      <label>{{t:index.purchased}}<input id="historyPurchaseAt" name="purchase_at" type="date"></label>
+      <label>{{t:index.costCad}}<input id="historyPurchasePrice" name="purchase_price_cad" type="number" min="0" step="1"></label>
+      <label>{{t:index.priceCad}}<input id="historyPrice" name="price_cad" type="number" min="0" step="1"></label>
+      <label>{{t:common.status}}<select id="historyInventoryStatus" name="inventory_status">
+        <option value="hold">{{t:index.hold}}</option>
+        <option value="listed">{{t:index.listed}}</option>
+        <option value="sold">{{t:index.sold}}</option>
       </select></label>
       <details class="history-advanced-fields">
-        <summary>More fields</summary>
+        <summary>{{t:index.moreFields}}</summary>
         <div class="history-form-section">
-          <label>Mount<input id="historyMount" name="mount" type="text"></label>
-          <label>Listed at<input id="historyListedAt" name="listed_at" type="date"></label>
-          <label>Sold at<input id="historySoldAt" name="sold_at" type="date"></label>
-          <label>Condition<select id="historyCondition" name="condition_grade">
-            <option value="unknown">Unknown</option>
-            <option value="like_new">Like new</option>
-            <option value="good">Good</option>
-            <option value="fair">Fair</option>
-            <option value="poor">Poor</option>
-            <option value="for_parts">For parts</option>
+          <label>{{t:index.mount}}<input id="historyMount" name="mount" type="text"></label>
+          <label>{{t:index.listedAt}}<input id="historyListedAt" name="listed_at" type="date"></label>
+          <label>{{t:index.soldAt}}<input id="historySoldAt" name="sold_at" type="date"></label>
+          <label>{{t:index.condition}}<select id="historyCondition" name="condition_grade">
+            <option value="unknown">{{t:index.unknown}}</option>
+            <option value="like_new">{{t:index.likeNew}}</option>
+            <option value="good">{{t:index.good}}</option>
+            <option value="fair">{{t:index.fair}}</option>
+            <option value="poor">{{t:index.poor}}</option>
+            <option value="for_parts">{{t:index.forParts}}</option>
           </select></label>
-          <label>Original package<select id="historyOriginalPackage" name="original_package">
-            <option value="unknown">Unknown</option>
-            <option value="yes">Yes</option>
-            <option value="no">No</option>
+          <label>{{t:index.originalPackage}}<select id="historyOriginalPackage" name="original_package">
+            <option value="unknown">{{t:index.unknown}}</option>
+            <option value="yes">{{t:index.yes}}</option>
+            <option value="no">{{t:index.no}}</option>
           </select></label>
         </div>
       </details>
-      <label class="history-notes-field">Notes<textarea id="historyNotes" name="notes" rows="3"></textarea></label>
+      <label class="history-notes-field">{{t:index.notes}}<textarea id="historyNotes" name="notes" rows="3"></textarea></label>
       <div class="history-actions">
-        <button type="submit" id="historySaveButton">Add & Publish</button>
-        <button type="button" class="secondary" id="historyResetButton">Reset</button>
+        <button type="submit" id="historySaveButton">{{t:index.addPublish}}</button>
+        <button type="button" class="secondary" id="historyResetButton">{{t:index.reset}}</button>
       </div>
     </form>
   </dialog>
@@ -726,13 +726,13 @@
   <dialog class="history-edit-dialog history-compact-dialog" id="manualListingDialog">
     <form id="manualListingForm" class="history-form history-edit-form" method="dialog">
       <div class="history-edit-title">
-        <div class="worker-control-section-title">Add Listing URL</div>
-        <button type="button" class="secondary" id="manualListingCloseButton">Close</button>
+        <div class="worker-control-section-title">{{t:index.addListingUrl}}</div>
+        <button type="button" class="secondary" id="manualListingCloseButton">{{t:index.close}}</button>
       </div>
-      <label class="history-notes-field">Facebook URL<input id="manualListingDialogUrl" name="url" type="url" placeholder="https://www.facebook.com/marketplace/item/..." required></label>
-      <label class="checkbox inline-checkbox history-notes-field"><input id="manualListingDialogFetchNow" name="fetch_now" type="checkbox"> Fetch now</label>
+      <label class="history-notes-field">{{t:index.facebookUrl}}<input id="manualListingDialogUrl" name="url" type="url" placeholder="{{t:index.httpsWwwFacebookComMarketplaceItem}}" required></label>
+      <label class="checkbox inline-checkbox history-notes-field"><input id="manualListingDialogFetchNow" name="fetch_now" type="checkbox"> {{t:index.fetchNow}}</label>
       <div class="history-actions">
-        <button type="submit" id="manualListingDialogAddButton">Add to Backlog</button>
+        <button type="submit" id="manualListingDialogAddButton">{{t:index.addToBacklog}}</button>
       </div>
       <div class="process-meta" id="manualListingDialogStatus"></div>
     </form>
@@ -741,13 +741,13 @@
   <dialog class="history-edit-dialog history-compact-dialog" id="historyImportDialog">
     <div class="history-form history-edit-form">
       <div class="history-edit-title">
-        <div class="worker-control-section-title">Import CSV</div>
-        <button type="button" class="secondary" id="historyImportCloseButton">Close</button>
+        <div class="worker-control-section-title">{{t:index.importCsv}}</div>
+        <button type="button" class="secondary" id="historyImportCloseButton">{{t:index.close}}</button>
       </div>
-      <label class="history-notes-field">File<input id="historyImportFile" type="file" accept=".csv,text/csv"></label>
-      <label>Destination<select id="historyImportMode">
-        <option value="current">Current document</option>
-        <option value="new">New document</option>
+      <label class="history-notes-field">{{t:index.file}}<input id="historyImportFile" type="file" accept=".csv,text/csv"></label>
+      <label>{{t:index.destination}}<select id="historyImportMode">
+        <option value="current">{{t:index.currentDocument}}</option>
+        <option value="new">{{t:index.newDocument}}</option>
       </select></label>
     </div>
   </dialog>
@@ -755,21 +755,21 @@
   <dialog class="history-edit-dialog history-compact-dialog" id="historyManageDialog">
     <div class="history-form history-edit-form">
       <div class="history-edit-title">
-        <div class="worker-control-section-title">History Tools</div>
-        <button type="button" class="secondary" id="historyManageCloseButton">Close</button>
+        <div class="worker-control-section-title">{{t:index.historyTools}}</div>
+        <button type="button" class="secondary" id="historyManageCloseButton">{{t:index.close}}</button>
       </div>
       <div class="history-tool-grid">
-        <button type="button" class="secondary" id="historyOpenImportButton">Import CSV</button>
-        <button type="button" class="secondary" id="historyExportButton">Export CSV</button>
-        <button type="button" class="secondary" id="historyRefreshButton">Refresh</button>
+        <button type="button" class="secondary" id="historyOpenImportButton">{{t:index.importCsv}}</button>
+        <button type="button" class="secondary" id="historyExportButton">{{t:index.exportCsv}}</button>
+        <button type="button" class="secondary" id="historyRefreshButton">{{t:index.refresh}}</button>
       </div>
-      <label class="history-notes-field">New document<input id="historyNewDocumentName" type="text" placeholder="document name"></label>
+      <label class="history-notes-field">{{t:index.newDocument}}<input id="historyNewDocumentName" type="text" placeholder="{{t:index.documentName}}"></label>
       <div class="history-actions">
-        <button type="button" id="historyCreateDocumentButton">Create</button>
+        <button type="button" id="historyCreateDocumentButton">{{t:index.create}}</button>
       </div>
-      <label class="history-notes-field">Merge from<select id="historyMergeSourceSelect"></select></label>
+      <label class="history-notes-field">{{t:index.mergeFrom}}<select id="historyMergeSourceSelect"></select></label>
       <div class="history-actions">
-        <button type="button" class="secondary" id="historyMergeButton">Merge Into Current</button>
+        <button type="button" class="secondary" id="historyMergeButton">{{t:index.mergeIntoCurrent}}</button>
       </div>
     </div>
   </dialog>
@@ -778,68 +778,68 @@
     <form id="historyEditForm" class="history-form history-edit-form" method="dialog">
       <input id="historyEditRecordId" name="record_id" type="hidden">
       <div class="history-edit-title">
-        <div class="worker-control-section-title">Edit Item</div>
-        <button type="button" class="secondary" id="historyEditCloseButton">Close</button>
+        <div class="worker-control-section-title">{{t:index.editItem}}</div>
+        <button type="button" class="secondary" id="historyEditCloseButton">{{t:index.close}}</button>
       </div>
-      <label>Item<input id="historyEditTitle" name="title" type="text" required></label>
-      <label>Kind<select id="historyEditSubcategory" name="subcategory">
-        <option value="camera_body">Camera body</option>
-        <option value="lens">Lens</option>
-        <option value="accessory">Accessory</option>
+      <label>{{t:index.item}}<input id="historyEditTitle" name="title" type="text" required></label>
+      <label>{{t:index.kind}}<select id="historyEditSubcategory" name="subcategory">
+        <option value="camera_body">{{t:index.cameraBody}}</option>
+        <option value="lens">{{t:index.lens}}</option>
+        <option value="accessory">{{t:index.accessory}}</option>
       </select></label>
-      <label>Brand<input id="historyEditBrand" name="brand" type="text" required></label>
-      <label>Model<input id="historyEditModel" name="model" type="text" required></label>
-      <label>Purchased<input id="historyEditPurchaseAt" name="purchase_at" type="date"></label>
-      <label>Cost CAD<input id="historyEditPurchasePrice" name="purchase_price_cad" type="number" min="0" step="1"></label>
-      <label>Price CAD<input id="historyEditPrice" name="price_cad" type="number" min="0" step="1"></label>
-      <label>Status<select id="historyEditInventoryStatus" name="inventory_status">
-        <option value="hold">Hold</option>
-        <option value="listed">Listed</option>
-        <option value="sold">Sold</option>
+      <label>{{t:index.brand}}<input id="historyEditBrand" name="brand" type="text" required></label>
+      <label>{{t:index.model}}<input id="historyEditModel" name="model" type="text" required></label>
+      <label>{{t:index.purchased}}<input id="historyEditPurchaseAt" name="purchase_at" type="date"></label>
+      <label>{{t:index.costCad}}<input id="historyEditPurchasePrice" name="purchase_price_cad" type="number" min="0" step="1"></label>
+      <label>{{t:index.priceCad}}<input id="historyEditPrice" name="price_cad" type="number" min="0" step="1"></label>
+      <label>{{t:common.status}}<select id="historyEditInventoryStatus" name="inventory_status">
+        <option value="hold">{{t:index.hold}}</option>
+        <option value="listed">{{t:index.listed}}</option>
+        <option value="sold">{{t:index.sold}}</option>
       </select></label>
       <details class="history-advanced-fields">
-        <summary>More fields</summary>
+        <summary>{{t:index.moreFields}}</summary>
         <div class="history-form-section">
-          <label>Mount<input id="historyEditMount" name="mount" type="text"></label>
-          <label>Listed at<input id="historyEditListedAt" name="listed_at" type="date"></label>
-          <label>Sold at<input id="historyEditSoldAt" name="sold_at" type="date"></label>
-          <label>Condition<select id="historyEditCondition" name="condition_grade">
-            <option value="unknown">Unknown</option>
-            <option value="like_new">Like new</option>
-            <option value="good">Good</option>
-            <option value="fair">Fair</option>
-            <option value="poor">Poor</option>
-            <option value="for_parts">For parts</option>
+          <label>{{t:index.mount}}<input id="historyEditMount" name="mount" type="text"></label>
+          <label>{{t:index.listedAt}}<input id="historyEditListedAt" name="listed_at" type="date"></label>
+          <label>{{t:index.soldAt}}<input id="historyEditSoldAt" name="sold_at" type="date"></label>
+          <label>{{t:index.condition}}<select id="historyEditCondition" name="condition_grade">
+            <option value="unknown">{{t:index.unknown}}</option>
+            <option value="like_new">{{t:index.likeNew}}</option>
+            <option value="good">{{t:index.good}}</option>
+            <option value="fair">{{t:index.fair}}</option>
+            <option value="poor">{{t:index.poor}}</option>
+            <option value="for_parts">{{t:index.forParts}}</option>
           </select></label>
-          <label>Original package<select id="historyEditOriginalPackage" name="original_package">
-            <option value="unknown">Unknown</option>
-            <option value="yes">Yes</option>
-            <option value="no">No</option>
+          <label>{{t:index.originalPackage}}<select id="historyEditOriginalPackage" name="original_package">
+            <option value="unknown">{{t:index.unknown}}</option>
+            <option value="yes">{{t:index.yes}}</option>
+            <option value="no">{{t:index.no}}</option>
           </select></label>
         </div>
       </details>
-      <label class="history-notes-field">Notes<textarea id="historyEditNotes" name="notes" rows="4"></textarea></label>
+      <label class="history-notes-field">{{t:index.notes}}<textarea id="historyEditNotes" name="notes" rows="4"></textarea></label>
       <section class="history-link-section">
         <div class="history-link-header">
           <div>
-            <div class="label">Listings</div>
-            <div class="process-meta">Facebook links for this inventory item.</div>
+            <div class="label">{{t:common.listings}}</div>
+            <div class="process-meta">{{t:index.facebookLinksForThisInventoryItem}}</div>
           </div>
         </div>
         <div class="history-linked-listings" id="historyLinkedListings"></div>
         <div class="history-link-form">
-          <label class="history-link-url">Facebook URL<input id="historyLinkUrl" type="url" placeholder="https://www.facebook.com/marketplace/item/..."></label>
-          <label>Relationship<select id="historyLinkRelationship">
-            <option value="same_listing">Same listing</option>
-            <option value="same_model">Same model</option>
+          <label class="history-link-url">{{t:index.facebookUrl}}<input id="historyLinkUrl" type="url" placeholder="{{t:index.httpsWwwFacebookComMarketplaceItem}}"></label>
+          <label>{{t:index.relationship}}<select id="historyLinkRelationship">
+            <option value="same_listing">{{t:index.sameListing}}</option>
+            <option value="same_model">{{t:index.sameModel}}</option>
           </select></label>
-          <label class="checkbox inline-checkbox"><input id="historyLinkFetchNow" type="checkbox"> Fetch now</label>
-          <button type="button" class="secondary" id="historyLinkAddButton">Add Link</button>
+          <label class="checkbox inline-checkbox"><input id="historyLinkFetchNow" type="checkbox"> {{t:index.fetchNow}}</label>
+          <button type="button" class="secondary" id="historyLinkAddButton">{{t:index.addLink}}</button>
         </div>
       </section>
       <div class="history-actions">
-        <button type="submit" id="historyEditSaveButton">Save & Publish</button>
-        <button type="button" class="secondary" id="historyEditCancelButton">Cancel</button>
+        <button type="submit" id="historyEditSaveButton">{{t:index.savePublish}}</button>
+        <button type="button" class="secondary" id="historyEditCancelButton">{{t:common.cancel}}</button>
       </div>
       <div class="process-meta" id="historyEditStatus"></div>
     </form>
@@ -850,24 +850,24 @@
       <div class="modal-sticky-head">
         <div class="snapshot-header">
           <div>
-            <div class="label">Recommendation Detail</div>
-            <h2 id="recommendationDetailTitle">Listing detail</h2>
+            <div class="label">{{t:index.recommendationDetail}}</div>
+            <h2 id="recommendationDetailTitle">{{t:common.listingDetail}}</h2>
             <div class="process-meta" id="recommendationDetailMeta"></div>
           </div>
-          <button type="button" class="secondary" id="recommendationDetailCloseButton">Close</button>
+          <button type="button" class="secondary" id="recommendationDetailCloseButton">{{t:index.close}}</button>
         </div>
         <div class="view-progress-banner" id="recommendationResolveStatus" role="status" hidden></div>
       </div>
       <div class="snapshot-grid">
         <div class="snapshot-image-wrap" id="recommendationDetailImage"></div>
         <div>
-          <div class="label">Details</div>
+          <div class="label">{{t:common.details}}</div>
           <dl class="detail-list" id="recommendationDetailList"></dl>
           <div class="builder-actions" id="recommendationDetailLinks"></div>
         </div>
       </div>
       <section class="history-link-section" id="recommendationSnapshotSection" hidden>
-        <div class="label">Resolved Markdown</div>
+        <div class="label">{{t:index.resolvedMarkdown}}</div>
         <div class="snapshot-text markdown-rendered" id="recommendationSnapshotText"></div>
       </section>
     </div>
@@ -877,22 +877,22 @@
     <form id="recommendationActionForm" class="history-form history-edit-form" method="dialog">
       <div class="history-edit-title">
         <div>
-          <div class="worker-control-section-title" id="recommendationActionTitle">Recommendation Feedback</div>
+          <div class="worker-control-section-title" id="recommendationActionTitle">{{t:index.recommendationFeedback}}</div>
           <div class="process-meta" id="recommendationActionMeta"></div>
         </div>
-        <button type="button" class="secondary" id="recommendationActionCloseButton">Close</button>
+        <button type="button" class="secondary" id="recommendationActionCloseButton">{{t:index.close}}</button>
       </div>
-      <label id="recommendationActionReasonLabel">Rejection reason<select id="recommendationActionReason">
-        <option value="already_owned">Already owned / duplicate</option>
-        <option value="not_same_model">Not the same model</option>
-        <option value="price_too_high">Price is too high</option>
-        <option value="bad_condition">Condition risk</option>
-        <option value="location_or_seller">Location or seller issue</option>
+      <label id="recommendationActionReasonLabel">{{t:index.rejectionReason}}<select id="recommendationActionReason">
+        <option value="already_owned">{{t:index.alreadyOwnedDuplicate}}</option>
+        <option value="not_same_model">{{t:index.notTheSameModel}}</option>
+        <option value="price_too_high">{{t:index.priceIsTooHigh}}</option>
+        <option value="bad_condition">{{t:index.conditionRisk}}</option>
+        <option value="location_or_seller">{{t:index.locationOrSellerIssue}}</option>
       </select></label>
-      <label class="history-notes-field" id="recommendationActionCustomReasonLabel">Custom reason<textarea id="recommendationActionCustomReason" rows="3"></textarea></label>
+      <label class="history-notes-field" id="recommendationActionCustomReasonLabel">{{t:index.customReason}}<textarea id="recommendationActionCustomReason" rows="3"></textarea></label>
       <div class="history-actions">
-        <button type="submit" id="recommendationActionSubmitButton">Save Feedback</button>
-        <button type="button" class="secondary" id="recommendationActionCancelButton">Cancel</button>
+        <button type="submit" id="recommendationActionSubmitButton">{{t:index.saveFeedback}}</button>
+        <button type="button" class="secondary" id="recommendationActionCancelButton">{{t:common.cancel}}</button>
       </div>
     </form>
   </dialog>
@@ -901,18 +901,18 @@
     <div class="history-dialog-body">
       <div class="history-edit-title">
         <div>
-          <div class="worker-control-section-title">Audit Log</div>
+          <div class="worker-control-section-title">{{t:index.auditLog}}</div>
           <div class="process-meta" id="auditDetailMeta"></div>
         </div>
-        <button type="button" class="secondary" id="auditDetailCloseButton">Close</button>
+        <button type="button" class="secondary" id="auditDetailCloseButton">{{t:index.close}}</button>
       </div>
-      <label class="history-notes-field">Syslog<textarea id="auditSyslogOutput" rows="4" readonly></textarea></label>
+      <label class="history-notes-field">{{t:index.syslog}}<textarea id="auditSyslogOutput" rows="4" readonly></textarea></label>
       <div class="tablewrap compact-tablewrap">
         <table class="compact-kv-table">
           <tbody id="auditDetailTableBody"></tbody>
         </table>
       </div>
-      <label class="history-notes-field">Payload<textarea id="auditPayloadOutput" rows="10" readonly></textarea></label>
+      <label class="history-notes-field">{{t:index.payload}}<textarea id="auditPayloadOutput" rows="10" readonly></textarea></label>
     </div>
   </dialog>
 
@@ -920,23 +920,23 @@
     <div class="history-dialog-body">
       <div class="history-edit-title">
         <div>
-          <div class="worker-control-section-title">Result Query</div>
+          <div class="worker-control-section-title">{{t:index.resultQuery}}</div>
           <div class="process-meta" id="queryResultDetailMeta"></div>
         </div>
-        <button type="button" class="secondary" id="queryResultDetailCloseButton">Close</button>
+        <button type="button" class="secondary" id="queryResultDetailCloseButton">{{t:index.close}}</button>
       </div>
       <div class="history-notes-field query-result-field">
-        <div>Query</div>
-        <div class="query-editor query-result-editor" tabindex="0" aria-label="Formatted query">
+        <div>{{t:common.query}}</div>
+        <div class="query-editor query-result-editor" tabindex="0" aria-label="{{t:index.formattedQuery}}">
           <pre class="query-highlight query-result-highlight" id="queryResultDetailHighlight" aria-hidden="true"></pre>
         </div>
         <textarea id="queryResultDetailQuery" rows="5" readonly hidden></textarea>
       </div>
       <div class="history-actions">
-        <button type="button" id="queryResultCopyButton">Copy Query</button>
+        <button type="button" id="queryResultCopyButton">{{t:index.copyQuery}}</button>
       </div>
-      <div class="query-result-stats-scroll" aria-label="Result statistics">
-        <div class="query-result-chart" id="queryResultChart" aria-label="Result statistics graph"></div>
+      <div class="query-result-stats-scroll" aria-label="{{t:index.resultStatistics}}">
+        <div class="query-result-chart" id="queryResultChart" aria-label="{{t:index.resultStatisticsGraph}}"></div>
         <div class="tablewrap compact-tablewrap">
           <table class="compact-kv-table">
             <tbody id="queryResultDetailTableBody"></tbody>
@@ -947,6 +947,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=resolve-schedule-bar-20261207"></script>
+  <script type="module" src="/app/app.js?v=rename-marketplace-20261207"></script>
 </body>
 </html>

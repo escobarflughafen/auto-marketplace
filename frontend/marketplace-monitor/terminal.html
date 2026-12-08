@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Marketplace Terminal</title>
+<title>{{t:terminal.marketplaceTerminal}}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Archivo:wght@500;600;650;700&display=swap">
 <style>
@@ -215,19 +215,19 @@
 <body>
 
 <header class="bar">
-  <div class="mark"><span class="glyph">MKT</span><span class="name">Marketplace Terminal</span></div>
+  <div class="mark"><span class="glyph">{{t:terminal.mkt}}</span><span class="name">{{t:terminal.marketplaceTerminal}}</span></div>
   <div class="q-shell">
     <div class="q-wrap">
       <span class="prompt">&gt;</span>
-      <input id="q" type="text" autocomplete="off" spellcheck="false" aria-label="Query"
-             placeholder="listings | where price &lt; 100 | sort by last_seen_at desc | take 50">
-      <span class="mode-tag" id="modeTag" data-mode="simple">SIMPLE</span>
+      <input id="q" type="text" autocomplete="off" spellcheck="false" aria-label="{{t:common.query}}"
+             placeholder="{{t:terminal.listingsWherePrice100SortBy}}">
+      <span class="mode-tag" id="modeTag" data-mode="simple">{{t:terminal.simple}}</span>
     </div>
     <div class="completions" id="completions" hidden></div>
   </div>
   <div class="bar-actions">
-    <button class="tbtn" id="densityBtn" aria-pressed="false">Compact</button>
-    <a class="tbtn" id="homeLink" href="/">Dashboard</a>
+    <button class="tbtn" id="densityBtn" aria-pressed="false">{{t:terminal.compact}}</button>
+    <a class="tbtn" id="homeLink" href="/">{{t:terminal.dashboard}}</a>
   </div>
 </header>
 
@@ -240,20 +240,20 @@
         <thead><tr id="headRow"></tr></thead>
         <tbody id="rows"></tbody>
       </table>
-      <div class="loading" id="loading" hidden>querying&hellip;</div>
-      <div class="empty" id="emptyState" hidden>no rows match this query</div>
+      <div class="loading" id="loading" hidden>{{t:terminal.querying}}</div>
+      <div class="empty" id="emptyState" hidden>{{t:terminal.noRowsMatchThisQuery}}</div>
       <div class="qerror" id="qError" hidden></div>
     </div>
   </div>
-  <aside class="detail" id="detail" hidden aria-label="Listing detail"></aside>
+  <aside class="detail" id="detail" hidden aria-label="{{t:common.listingDetail}}"></aside>
 </main>
 
 <footer class="status">
-  <span>rows <b id="stRows">0</b>/<b id="stTotal">0</b></span>
-  <span>sort <b id="stSort">&mdash;</b></span>
-  <span>limit <b id="stLimit">50</b></span>
-  <span>server <b id="stElapsed">&mdash;</b> ms</span>
-  <span id="stOk" class="ok">READY</span>
+  <span>{{t:terminal.rows}} <b id="stRows">0</b>/<b id="stTotal">0</b></span>
+  <span>{{t:terminal.sort}} <b id="stSort">&mdash;</b></span>
+  <span>{{t:terminal.limit}} <b id="stLimit">50</b></span>
+  <span>{{t:terminal.server}} <b id="stElapsed">&mdash;</b> {{t:terminal.ms}}</span>
+  <span id="stOk" class="ok">{{t:terminal.ready}}</span>
 </footer>
 
 <script>
