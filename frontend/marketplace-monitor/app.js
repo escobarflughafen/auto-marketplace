@@ -3,7 +3,7 @@ import { bindTaskQueue } from './task-queue.js?v=actions-sidebar-20261209';
 import { auditFilterLabel, auditListParams, auditRouteHash, hasAuditListFilter, parseAuditRoute } from './audit-route.js?v=audit-links-20261208';
 import { bindLocalWorkers } from './local-workers.js?v=workers-unified-20261208';
 import { mergeWorkerRoster, rosterActions, rosterProfiles, rosterState, rosterType } from './workers-roster.js?v=worker-type-20261208';
-import { createListingsViewer } from './listings-viewer.js?v=row-select-20261209';
+import { createListingsViewer } from './listings-viewer.js?v=item-split-20261209';
 import { bindArrowNavigation, fetchListingDescription, isTopDialog, stepListItem, stepTableRow } from './modal-nav.js?v=arrow-nav-20261208';
 import {
   listingDisplayTitle,

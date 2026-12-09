@@ -1504,12 +1504,20 @@ export function createListingsViewer(config = {}) {
   const isBulkDrawer = () => Boolean(bulkDrawerQuery?.matches);
   const BULK_DOCK_KEY = 'marketplace.listingActionsFolded.v1';
   const readDockFolded = () => { try { return localStorage.getItem(BULK_DOCK_KEY) === '1'; } catch (_error) { return false; } };
+  // An item open beside the list leaves the list little room: the sidebar folds while it is,
+  // and opening it from its tab lasts until the item closes (the saved choice is untouched).
+  const splitViewQuery = window.matchMedia?.('(min-width: 1180px)');
+  const besideItem = () => Boolean(splitViewQuery?.matches)
+    && Boolean(els.listingsMain?.classList.contains('snapshot-open'))
+    && !document.body.classList.contains('listing-standalone-page');
+  let dockOpenedBesideItem = false;
   function syncBulkDock({ resize = true } = {}) {
     const pane = els.resultsBulkBar?.closest('.listings-table-pane');
-    const folded = !isBulkDrawer() && readDockFolded();
+    const folded = !isBulkDrawer() && (besideItem() ? !dockOpenedBesideItem : readDockFolded());
     // the table re-renders at its new width; hold the area's height meanwhile so the page
     // does not briefly shrink and throw the reader back to the top
-    if (pane && resize && pane.classList.contains('bulk-folded') !== folded) {
+    const changed = Boolean(pane) && pane.classList.contains('bulk-folded') !== folded;
+    if (pane && resize && changed) {
       pane.style.minHeight = `${pane.offsetHeight}px`;
       clearTimeout(syncBulkDock.release);
       syncBulkDock.release = setTimeout(() => { pane.style.minHeight = ''; }, 600);
@@ -1518,7 +1526,7 @@ export function createListingsViewer(config = {}) {
     if (!isBulkDrawer()) els.resultsBulkHandle?.setAttribute('aria-expanded', String(!folded));
     // the table's width changes with the column
     // refit the columns to the new width; keep the reader where they were on the page
-    if (resize && state.rowsLoaded) {
+    if (resize && changed && state.rowsLoaded) {
       requestAnimationFrame(() => {
         const y = window.scrollY;
         state.table?.redraw?.();
@@ -1528,7 +1536,8 @@ export function createListingsViewer(config = {}) {
   }
   function setBulkDrawer(open) {
     if (!isBulkDrawer()) {
-      try { localStorage.setItem(BULK_DOCK_KEY, open ? '0' : '1'); } catch (_error) { /* private mode */ }
+      if (besideItem()) dockOpenedBesideItem = Boolean(open);
+      else try { localStorage.setItem(BULK_DOCK_KEY, open ? '0' : '1'); } catch (_error) { /* private mode */ }
       if (!open) closeBulkPopovers();
       syncBulkDock();
       return;
@@ -2052,6 +2061,8 @@ export function createListingsViewer(config = {}) {
       els.snapshotPanel.hidden = true;
       els.listingsMain.classList.remove('snapshot-open');
       document.body.classList.remove('listing-pov-open', 'listing-standalone-page');
+      dockOpenedBesideItem = false;
+      syncBulkDock();
       els.snapshotPanel.style.removeProperty('--snapshot-top');
       if (wasOpen && options.syncUrl !== false && /^#\/listings\/(?!backlog$|resolve-queue$|queue-audit$)[^/]+$/.test(window.location.hash)) {
         syncListingRestUrl('', { replace: Boolean(options.replaceUrl) });
@@ -2077,6 +2088,7 @@ export function createListingsViewer(config = {}) {
     if (options.standalone !== undefined) {
       document.body.classList.toggle('listing-standalone-page', Boolean(options.standalone));
     }
+    syncBulkDock();
     if (options.syncUrl !== false && row.listing_id) {
       syncListingRestUrl(row.listing_id, { replace: Boolean(options.replaceUrl) });
     }
@@ -3551,6 +3563,7 @@ export function createListingsViewer(config = {}) {
       setBulkDrawer(!isBulkOpen());
     });
     els.resultsBulkClose?.addEventListener('click', () => setBulkDrawer(false));
+    splitViewQuery?.addEventListener?.('change', () => syncBulkDock());
     bulkDrawerQuery?.addEventListener?.('change', () => {
       els.resultsBulkBar?.classList.remove('is-open');
       closeBulkPopovers();
