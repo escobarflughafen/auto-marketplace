@@ -5552,7 +5552,7 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
     text-align: center;
   }
   .results-bulk-handle-count[hidden] { display: none; }
-  .results-bulk-handle.has-status::after {
+  .results-bulk-handle.has-status .results-bulk-handle-tab::after {
     content: '';
     width: 8px;
     height: 8px;
@@ -5623,14 +5623,30 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .column-prefs-item.is-hidden label { color: var(--muted); }
 .column-prefs-move { padding: 2px 8px; font-size: 12px; line-height: 1.2; }
 
-/* Wider screens: the listing actions are a column docked at the right of the table that
-   stays in view while the page scrolls; its tab folds it away and opens it again. */
+/* Wider screens: the listing actions are a sidebar the full height of the listing table.
+   Its contents stay in view while the page scrolls; folded, it is a thin strip carrying the
+   same Actions tab phones use, and clicking anywhere on it opens the sidebar again. */
+.results-bulk-handle-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.results-bulk-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-height: 0;
+}
+@media (max-width: 720px) {
+  .results-bulk-inner { gap: 0; }
+}
 @media (min-width: 721px) {
   .listings-table-pane {
     --bulk-dock-top: calc(var(--sticky-banner-height) + var(--sticky-tabs-height) + 36px);
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    align-items: start;
+    align-items: stretch;
   }
   .listings-table-pane > .results-meta { grid-column: 1 / -1; }
   .listings-table-pane > #listingsTable { grid-column: 1; grid-row: 2; min-width: 0; }
@@ -5638,25 +5654,27 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   .listings-table-pane > .results-bulk-handle {
     grid-column: 2;
     grid-row: 2;
-    position: sticky;
-    top: var(--bulk-dock-top);
-    z-index: 30;
+    align-self: stretch;
   }
   .results-bulk-bar,
   .results-bulk-bar.has-status {
+    display: block;
     width: 224px;
     box-sizing: border-box;
-    max-height: calc(100vh - var(--bulk-dock-top) - 8px);
-    overflow-y: auto;
-    flex-direction: column;
-    flex-wrap: nowrap;
-    align-items: stretch;
-    justify-content: flex-start;
-    gap: 0;
-    padding: 8px 12px 10px;
+    padding: 0;
     border-bottom: 0;
     border-left: 1px solid var(--line);
     background: var(--panel);
+  }
+  .results-bulk-inner {
+    position: sticky;
+    top: var(--bulk-dock-top);
+    z-index: 30;
+    /* leave room for the table's page bar stuck to the bottom of the screen */
+    max-height: calc(100vh - var(--bulk-dock-top) - 40px);
+    overflow-y: auto;
+    padding: 8px 12px 10px;
+    box-sizing: border-box;
   }
   .results-bulk-drawer-head {
     display: flex;
@@ -5670,17 +5688,24 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   .results-bulk-fold-text { display: none; }
   .results-bulk-handle {
     display: none;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-    padding: 10px 4px;
-    border: 1px solid var(--line);
-    border-right: 0;
-    background: var(--panel);
+    width: 30px;
+    box-sizing: border-box;
+    padding: 0;
+    border: 0;
+    border-left: 1px solid var(--line);
+    border-radius: 0;
+    background: var(--fill);
     color: var(--ink);
     font-size: 11px;
     font-weight: 700;
     line-height: 1;
+    cursor: pointer;
+  }
+  .results-bulk-handle:hover { background: var(--panel); }
+  .results-bulk-handle-tab {
+    position: sticky;
+    top: var(--bulk-dock-top);
+    padding: 10px 0;
   }
   .results-bulk-handle-label { writing-mode: vertical-rl; letter-spacing: 0.06em; text-transform: uppercase; }
   .results-bulk-handle-count {
@@ -5691,7 +5716,7 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
     text-align: center;
   }
   .results-bulk-handle-count[hidden] { display: none; }
-  .results-bulk-handle.has-status::after {
+  .results-bulk-handle.has-status .results-bulk-handle-tab::after {
     content: '';
     width: 8px;
     height: 8px;
@@ -5699,7 +5724,12 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
     background: var(--accent);
   }
   .listings-table-pane.bulk-folded > .results-bulk-bar { display: none; }
-  .listings-table-pane.bulk-folded > .results-bulk-handle { display: inline-flex; }
+  .listings-table-pane.bulk-folded > .results-bulk-handle {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
+  }
 }
 
 /* Every table's page controls stay at the bottom of the screen while its rows scroll by. */

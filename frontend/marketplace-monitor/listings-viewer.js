@@ -1503,10 +1503,24 @@ export function createListingsViewer(config = {}) {
   function syncBulkDock({ resize = true } = {}) {
     const pane = els.resultsBulkBar?.closest('.listings-table-pane');
     const folded = !isBulkDrawer() && readDockFolded();
+    // the table re-renders at its new width; hold the area's height meanwhile so the page
+    // does not briefly shrink and throw the reader back to the top
+    if (pane && resize && pane.classList.contains('bulk-folded') !== folded) {
+      pane.style.minHeight = `${pane.offsetHeight}px`;
+      clearTimeout(syncBulkDock.release);
+      syncBulkDock.release = setTimeout(() => { pane.style.minHeight = ''; }, 600);
+    }
     pane?.classList.toggle('bulk-folded', folded);
     if (!isBulkDrawer()) els.resultsBulkHandle?.setAttribute('aria-expanded', String(!folded));
     // the table's width changes with the column
-    if (resize && state.rowsLoaded) requestAnimationFrame(() => resizeListingsTable());
+    // refit the columns to the new width; keep the reader where they were on the page
+    if (resize && state.rowsLoaded) {
+      requestAnimationFrame(() => {
+        const y = window.scrollY;
+        state.table?.redraw?.();
+        if (window.scrollY !== y) window.scrollTo(0, y);
+      });
+    }
   }
   function setBulkDrawer(open) {
     if (!isBulkDrawer()) {

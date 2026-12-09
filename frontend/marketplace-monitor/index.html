@@ -31,7 +31,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=actions-dock-2-20261209">
+  <link rel="stylesheet" href="/app/styles.css?v=actions-sidebar-20261209">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -116,10 +116,11 @@
           <div class="results-meta" id="resultsMeta"></div>
           <!-- on a phone the actions fold into a drawer at the side, opened from this tab -->
           <button type="button" class="results-bulk-handle" id="resultsBulkHandle" aria-controls="resultsBulkBar" aria-expanded="false" title="{{t:index.listingActions}}">
-            <span aria-hidden="true">‹</span><span class="results-bulk-handle-label">{{t:index.listingActionsShort}}</span>
-            <span class="results-bulk-handle-count" id="resultsBulkHandleCount" hidden></span>
+            <span class="results-bulk-handle-tab"><span aria-hidden="true">‹</span><span class="results-bulk-handle-label">{{t:index.listingActionsShort}}</span>
+            <span class="results-bulk-handle-count" id="resultsBulkHandleCount" hidden></span></span>
           </button>
           <div class="results-bulk-bar" id="resultsBulkBar" role="toolbar" aria-label="{{t:index.bulkResolveActions}}">
+            <div class="results-bulk-inner">
             <div class="results-bulk-drawer-head">
               <strong>{{t:index.listingActions}}</strong>
               <button type="button" class="secondary results-bulk-btn results-bulk-fold" id="resultsBulkClose" title="{{t:index.close}}" aria-label="{{t:index.close}}"><span class="results-bulk-fold-text">{{t:index.close}}</span><span class="results-bulk-fold-icon" aria-hidden="true">›</span></button>
@@ -193,6 +194,7 @@
                 <div class="results-popover column-prefs bulk-inline-panel" id="columnsPopover" hidden role="region" aria-label="{{t:index.chooseColumns}}"></div>
               </div>
             </section>
+            </div>
           </div>
           <div id="listingsTable" class="utility-table"></div>
         </div>
@@ -973,6 +975,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=actions-dock-2-20261209"></script>
+  <script type="module" src="/app/app.js?v=actions-sidebar-20261209"></script>
 </body>
 </html>
