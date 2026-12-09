@@ -473,6 +473,13 @@ function dateFormatter(cell) {
   return escapeHtml(formatDate(cell.getValue()));
 }
 
+// Whether a click happened inside the given elements. Judged by the path the click took, not
+// by the target's place now: a control that re-renders on click (the Columns list's ↑ ↓) has
+// left the page by the time a document-level listener sees the click.
+function clickedWithin(event, selector) {
+  return event.composedPath().some((node) => node instanceof Element && node.matches(selector));
+}
+
 function isInteractiveTableTarget(target) {
   return Boolean(target?.closest?.('button, a, input, select, textarea, label, .row-actions'));
 }
@@ -1434,7 +1441,17 @@ export function createListingsViewer(config = {}) {
 
   function applyColumnsToTable() {
     if (!state.table) return;
+    // rebuilding the columns re-renders the rows: hold the area's height and the reader's
+    // place so the page does not jump while columns are being arranged
+    const pane = els.resultsBulkBar?.closest('.listings-table-pane');
+    const y = window.scrollY;
+    if (pane) {
+      pane.style.minHeight = `${pane.offsetHeight}px`;
+      clearTimeout(applyColumnsToTable.release);
+      applyColumnsToTable.release = setTimeout(() => { pane.style.minHeight = ''; }, 600);
+    }
     state.table.setColumns(applyColumnPrefs(COLUMNS, state.columnPrefs));
+    if (window.scrollY !== y) window.scrollTo(0, y);
     if (state.selectMode) state.table.addColumn(buildBulkSelectColumn(), true, 'title').catch(() => {});
   }
 
@@ -3571,7 +3588,7 @@ export function createListingsViewer(config = {}) {
     });
     syncBulkDock({ resize: false });
     document.addEventListener('click', (event) => {
-      if (isBulkDrawer() && els.resultsBulkBar?.classList.contains('is-open') && !event.target.closest('#resultsBulkBar, #resultsBulkHandle')) setBulkDrawer(false);
+      if (isBulkDrawer() && els.resultsBulkBar?.classList.contains('is-open') && !clickedWithin(event, '#resultsBulkBar, #resultsBulkHandle')) setBulkDrawer(false);
     });
     els.selectPageListingsButton?.addEventListener('click', selectCurrentPageListings);
     els.clearSelectedListingsButton?.addEventListener('click', () => {
@@ -3627,7 +3644,7 @@ export function createListingsViewer(config = {}) {
     els.bulkScheduleCancelButton?.addEventListener('click', closeBulkPopovers);
     els.bulkSchedulePopover?.addEventListener('submit', (event) => { void saveResolveQuerySchedule(event); });
     document.addEventListener('click', (event) => {
-      if (!event.target.closest('#bulkScheduleWrap, #columnsWrap')) closeBulkPopovers();
+      if (!clickedWithin(event, '#bulkScheduleWrap, #columnsWrap')) closeBulkPopovers();
     });
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') { closeBulkPopovers(); if (isBulkDrawer()) setBulkDrawer(false); }

@@ -1870,6 +1870,9 @@ body.listing-standalone-page .snapshot-sticky-head {
   background: var(--accent-soft);
   color: var(--highlight-ink);
 }
+.tabulator-row:hover .tabulator-cell.tabulator-frozen {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--panel);
+}
 .tabulator-row.tabulator-selected:hover,
 .tabulator-row.tabulator-selected:hover .tabulator-cell,
 .tabulator-row.tabulator-selected:hover .tabulator-cell.tabulator-frozen {
@@ -3588,6 +3591,11 @@ body.listing-standalone-page #listingsMain.snapshot-open {
   background: var(--accent-soft);
   color: var(--highlight-ink);
 }
+:root[data-theme="escobarflughafen-noir"] .tabulator-row:hover .tabulator-cell.tabulator-frozen,
+:root[data-theme="escobarflughafen-noir"] .tabulator-row.tabulator-selected .tabulator-cell.tabulator-frozen,
+:root[data-theme="escobarflughafen-noir"] .worker-overview-tabulator .tabulator-row.selected-row .tabulator-cell.tabulator-frozen {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface);
+}
 :root[data-theme="escobarflughafen-noir"] .tabulator .tabulator-footer {
   background: var(--fill);
   color: var(--muted);
@@ -4632,12 +4640,17 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .tabulator .tabulator-alert {
   display: none !important;
 }
-.tabulator .tabulator-row.is-last-opened,
-.tabulator .tabulator-row.is-last-opened .tabulator-cell {
-  background: var(--accent-soft) !important;
-}
+/* The last opened row: highlighted, no side strip. The highlight colour is see-through, so
+   it is laid over the panel colour: frozen cells (Title) must stay opaque, or the cells that
+   scroll sideways under them show through. */
 .tabulator .tabulator-row.is-last-opened {
-  box-shadow: inset 4px 0 0 var(--accent);
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--panel) !important;
+}
+.tabulator .tabulator-row.is-last-opened .tabulator-cell {
+  background: transparent !important;
+}
+.tabulator .tabulator-row.is-last-opened .tabulator-cell.tabulator-frozen {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--panel) !important;
 }
 
 /* Slim floating head bar: one line, body-size bold title, small orange badge (all themes) */
