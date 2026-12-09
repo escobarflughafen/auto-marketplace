@@ -351,6 +351,11 @@
             <ul class="live-bookmarks" id="bookmarkList"><li class="live-hint">–</li></ul>
             <span class="live-hint" id="bookmarkHint" hidden></span>
           </section>
+          <form class="live-navbar" id="typeFallbackBar" hidden>
+            <input type="text" id="typeFallbackInput" placeholder="Type or paste text into focused field (captcha / 2FA / mobile)" autocomplete="off" spellcheck="false">
+            <button type="submit" class="secondary">Send text</button>
+            <button type="button" class="secondary" id="typeFallbackEnter">Enter</button>
+          </form>
           <div class="live-stage" id="stage" tabindex="0" aria-label="{{t:live.livePictureOfTheBrowser}}">
             <img id="screen" alt="">
             <div class="live-msg" id="msg">{{t:live.lookingForRunningBrowsers}}</div>
@@ -434,6 +439,6 @@
       </div>
     </section>
   </div>
-  <script src="/app/live.js?v=collect-events-20261207"></script>
+  <script src="/app/live.js?v=live-input-fix-20261209"></script>
 </body>
 </html>

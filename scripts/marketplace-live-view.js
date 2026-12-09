@@ -256,8 +256,26 @@ function clampFraction(value) {
   return Math.min(1, Math.max(0, n));
 }
 
+function asciiKeyDef(ch) {
+  const codePoint = ch.charCodeAt(0);
+  if (ch === ' ') return { code: 'Space', keyCode: 32 };
+  if (ch >= 'a' && ch <= 'z') return { code: `Key${ch.toUpperCase()}`, keyCode: ch.toUpperCase().charCodeAt(0) };
+  if (ch >= 'A' && ch <= 'Z') return { code: `Key${ch}`, keyCode: codePoint };
+  if (ch >= '0' && ch <= '9') return { code: `Digit${ch}`, keyCode: codePoint };
+  return { code: '', keyCode: codePoint };
+}
+
+function normalizeShortcutModifiers(modifiers, key, platform = process.platform) {
+  // macOS operators press Cmd (Meta=4) for select-all/copy/paste/cut/undo;
+  // Linux Chromium expects Ctrl (2) for those shortcuts.
+  if (platform === 'linux' && (modifiers & 4) && !(modifiers & 2) && /^[acvxz]$/i.test(key)) {
+    return (modifiers & ~4) | 2;
+  }
+  return modifiers;
+}
+
 // Builds the CDP calls for one input action. Pure, so it can be tested without a browser.
-function inputCommands(action, viewport) {
+function inputCommands(action, viewport, { platform = process.platform } = {}) {
   const type = String(action?.type || '');
   const width = viewport?.width || 1280;
   const height = viewport?.height || 800;
@@ -293,18 +311,53 @@ function inputCommands(action, viewport) {
       if (!text || text.length > 500) throw new Error('text must be 1-500 characters');
       return [['Input.insertText', { text }]];
     }
+    case 'type': {
+      // Dispatches real keyDown/keyUp events per ASCII character so React-controlled inputs
+      // and cross-origin iframes (such as reCAPTCHA / 2FA widgets) receive keystrokes reliably.
+      const text = String(action.text ?? '');
+      if (!text || text.length > 500) throw new Error('text must be 1-500 characters');
+      const cmds = [];
+      for (const ch of text) {
+        const cp = ch.codePointAt(0);
+        if (ch.length === 1 && cp >= 0x20 && cp <= 0x7e) {
+          const def = asciiKeyDef(ch);
+          const base = {
+            key: ch,
+            ...(def.code ? { code: def.code } : {}),
+            windowsVirtualKeyCode: def.keyCode,
+            nativeVirtualKeyCode: def.keyCode,
+          };
+          cmds.push(
+            ['Input.dispatchKeyEvent', { type: 'keyDown', ...base, text: ch, unmodifiedText: ch }],
+            ['Input.dispatchKeyEvent', { type: 'keyUp', ...base }],
+          );
+        } else {
+          cmds.push(['Input.insertText', { text: ch }]);
+        }
+      }
+      return cmds;
+    }
     case 'key': {
       const key = String(action.key || '');
+      const effectiveModifiers = normalizeShortcutModifiers(modifiers, key, platform);
       let def = KEYS[key];
-      if (!def && /^[a-zA-Z0-9]$/.test(key) && (modifiers & 7)) {   // shortcuts such as Ctrl+A, Ctrl+C
+      if (!def && /^[a-zA-Z0-9]$/.test(key) && (effectiveModifiers & 7)) {   // shortcuts such as Ctrl+A, Ctrl+C
         const upper = key.toUpperCase();
         def = { code: /\d/.test(key) ? `Digit${key}` : `Key${upper}`, keyCode: upper.charCodeAt(0) };
+      } else if (!def && key.length === 1 && key.charCodeAt(0) >= 0x20 && key.charCodeAt(0) <= 0x7e) {
+        def = { ...asciiKeyDef(key), text: key };
       }
       if (!def) throw new Error(`Unsupported key: ${key}`);
-      const base = { key, code: def.code, windowsVirtualKeyCode: def.keyCode, nativeVirtualKeyCode: def.keyCode, modifiers };
-      const withText = def.text && !(modifiers & 7);
+      const base = {
+        key,
+        ...(def.code ? { code: def.code } : {}),
+        windowsVirtualKeyCode: def.keyCode,
+        nativeVirtualKeyCode: def.keyCode,
+        modifiers: effectiveModifiers,
+      };
+      const withText = def.text && !(effectiveModifiers & 7);
       return [
-        ['Input.dispatchKeyEvent', { type: withText ? 'keyDown' : 'rawKeyDown', ...base, ...(withText ? { text: def.text } : {}) }],
+        ['Input.dispatchKeyEvent', { type: withText ? 'keyDown' : 'rawKeyDown', ...base, ...(withText ? { text: def.text, unmodifiedText: def.text } : {}) }],
         ['Input.dispatchKeyEvent', { type: 'keyUp', ...base }],
       ];
     }

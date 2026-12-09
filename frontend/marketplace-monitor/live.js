@@ -1304,6 +1304,7 @@
     $('controlBtn').setAttribute('aria-pressed', state.control);
     $('stage').classList.toggle('control', state.control);
     $('controlWarn').hidden = !state.control;
+    if ($('typeFallbackBar')) $('typeFallbackBar').hidden = !state.control;
     if (state.control) $('stage').focus();
     renderStatus();
   }
@@ -1376,11 +1377,13 @@
 
   const SPECIAL = new Set(['Enter', 'Backspace', 'Tab', 'Escape', 'Delete', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', 'F5']);
   let lastEsc = 0, typed = '', typeTimer = null;
-  const flushText = () => { if (typed) { const t = typed; typed = ''; enqueue({ type: 'text', text: t }); } };
+  const flushText = () => { if (typed) { const t = typed; typed = ''; enqueue({ type: 'type', text: t }); } };
   $('stage').addEventListener('keydown', (event) => {
     if (!state.control) return;
     if (event.key === 'Escape') { const now = Date.now(); if (now - lastEsc < 600) { setControl(false); return; } lastEsc = now; }
     const m = mods(event);
+    // Let native paste fire on Cmd+V / Ctrl+V so our paste handler types clipboard text directly.
+    if ((m & 6) && event.key.toLowerCase() === 'v') return;
     if (SPECIAL.has(event.key) || ((m & 7) && /^[a-zA-Z0-9]$/.test(event.key))) {   // keys and shortcuts (Ctrl+A, Shift+Tab…)
       event.preventDefault(); flushText(); if (event.key === 'Enter') expectNewTab(); enqueue({ type: 'key', key: event.key, modifiers: m }); return;
     }
@@ -1390,6 +1393,31 @@
       clearTimeout(typeTimer); typeTimer = setTimeout(flushText, 80);
     }
   });
+  $('stage').addEventListener('paste', (event) => {
+    if (!state.control) return;
+    const text = event.clipboardData?.getData('text') || '';
+    if (!text) return;
+    event.preventDefault();
+    flushText();
+    enqueue({ type: 'type', text: text.slice(0, 500) });
+  });
+  const typeBar = $('typeFallbackBar');
+  const typeInput = $('typeFallbackInput');
+  if (typeBar && typeInput) {
+    typeBar.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!state.control) return;
+      const text = typeInput.value;
+      if (!text) return;
+      typeInput.value = '';
+      enqueue({ type: 'type', text: text.slice(0, 500) });
+    });
+    $('typeFallbackEnter')?.addEventListener('click', () => {
+      if (!state.control) return;
+      expectNewTab();
+      enqueue({ type: 'key', key: 'Enter', modifiers: 0 });
+    });
+  }
 
   $('controlBtn').addEventListener('click', () => setControl(!state.control));
   // A listing title (or a feed's page ↗) in Collected / Events opens in the live browser.
