@@ -9,6 +9,11 @@ const { createServer } = require('../scripts/serve-marketplace-homepage');
 const { RemoteWorkerRuntime } = require('../scripts/remote-worker-runtime');
 const { openMarketplaceHomepageDatabase, upsertHomepageListingWithStatus, appendListingEvent } = require('../scripts/marketplace-homepage-db');
 
+// These workers run on stand-in browser hosts. A warm-by-default host would start a real
+// browser in the background as the worker starts, hold the profile, and send the task
+// back to the queue as "profile busy": no real browsers in these tests.
+process.env.MARKETPLACE_BROWSER_KEEP_WARM = '0';
+
 test('persistent Goofish runtime claims, syncs and publishes scheduled results once', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leased-goofish-'));
   const dbPath = path.join(dir, 'marketplace.db');
