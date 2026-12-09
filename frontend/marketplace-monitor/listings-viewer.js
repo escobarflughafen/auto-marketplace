@@ -799,9 +799,7 @@ export function createListingsViewer(config = {}) {
     resultsResolveFilteredButton: document.getElementById('resultsResolveFilteredButton'),
     bulkResolveScope: document.getElementById('bulkResolveScope'),
     bulkResolveLimit: document.getElementById('bulkResolveLimit'),
-    bulkOptionsToggleButton: document.getElementById('bulkOptionsToggleButton'),
-    bulkOptionsPopover: document.getElementById('bulkOptionsPopover'),
-    bulkOptionsSummary: document.getElementById('bulkOptionsSummary'),
+    resultsBulkMatchCount: document.getElementById('resultsBulkMatchCount'),
     bulkScheduleToggleButton: document.getElementById('bulkScheduleToggleButton'),
     bulkSchedulePopover: document.getElementById('bulkSchedulePopover'),
     columnsToggleButton: document.getElementById('columnsToggleButton'),
@@ -1387,21 +1385,20 @@ export function createListingsViewer(config = {}) {
   function syncResultsBulkBar() {
     const selectedCount = state.bulkSelectedIds.size;
     const total = Number(state.total || 0);
-    const scope = els.bulkResolveScope?.value || 'unresolved';
-    const scopeLabel = scope === 'force' ? 'Force' : scope === 'all' ? 'Skip 24h' : 'Unresolved';
     const cap = Number(els.bulkResolveLimit?.value || 50);
     const filteredTarget = Math.min(total, cap);
-    if (els.bulkOptionsSummary) {
-      els.bulkOptionsSummary.textContent = `${scopeLabel} · ${cap}`;
+    if (els.resultsBulkMatchCount) {
+      els.resultsBulkMatchCount.textContent = `${total.toLocaleString()} match`;
     }
     if (els.toggleSelectModeButton) {
-      els.toggleSelectModeButton.textContent = state.selectMode ? 'Done' : 'Select';
+      els.toggleSelectModeButton.textContent = state.selectMode ? 'Done selecting' : 'Pick rows to resolve';
+      els.toggleSelectModeButton.setAttribute('aria-pressed', String(state.selectMode));
     }
     if (els.resultsSelectionControls) {
       els.resultsSelectionControls.hidden = !state.selectMode;
     }
     if (els.selectedListingsCount) {
-      els.selectedListingsCount.textContent = `${selectedCount} selected`;
+      els.selectedListingsCount.textContent = state.selectMode ? `${selectedCount} selected` : '';
     }
     // the drawer tab (phones) says how many are selected while selecting
     if (els.resultsBulkHandleCount) {
@@ -1410,13 +1407,13 @@ export function createListingsViewer(config = {}) {
     }
     if (els.resultsResolveSelectedButton) {
       els.resultsResolveSelectedButton.disabled = state.resolving || selectedCount === 0;
-      els.resultsResolveSelectedButton.textContent = selectedCount > 0 ? `Resolve (${selectedCount})` : 'Resolve selected';
+      els.resultsResolveSelectedButton.textContent = selectedCount > 0 ? `Resolve ${selectedCount} selected` : 'Tick rows to resolve';
     }
     if (els.resultsResolveFilteredButton) {
       els.resultsResolveFilteredButton.disabled = state.resolving || total === 0;
       els.resultsResolveFilteredButton.textContent = total > 0
-        ? (total > cap ? `Resolve ${filteredTarget}/${total}` : `Resolve (${total})`)
-        : 'Resolve filtered';
+        ? (total > cap ? `Resolve ${filteredTarget} of ${total.toLocaleString()}` : `Resolve all ${total}`)
+        : 'Nothing to resolve';
     }
     if (els.bulkScheduleToggleButton) {
       els.bulkScheduleToggleButton.disabled = state.resolving;
@@ -1462,8 +1459,6 @@ export function createListingsViewer(config = {}) {
   function closeBulkPopovers() {
     if (els.columnsPopover) els.columnsPopover.hidden = true;
     if (els.columnsToggleButton) els.columnsToggleButton.setAttribute('aria-expanded', 'false');
-    if (els.bulkOptionsPopover) els.bulkOptionsPopover.hidden = true;
-    if (els.bulkOptionsToggleButton) els.bulkOptionsToggleButton.setAttribute('aria-expanded', 'false');
     if (els.bulkSchedulePopover) els.bulkSchedulePopover.hidden = true;
     if (els.bulkScheduleToggleButton) els.bulkScheduleToggleButton.setAttribute('aria-expanded', 'false');
   }
@@ -3555,15 +3550,6 @@ export function createListingsViewer(config = {}) {
     });
     els.bulkResolveScope?.addEventListener('change', syncResultsBulkBar);
     els.bulkResolveLimit?.addEventListener('change', syncResultsBulkBar);
-    els.bulkOptionsToggleButton?.addEventListener('click', (event) => {
-      event.stopPropagation();
-      const opening = Boolean(els.bulkOptionsPopover?.hidden);
-      closeBulkPopovers();
-      if (opening && els.bulkOptionsPopover) {
-        els.bulkOptionsPopover.hidden = false;
-        els.bulkOptionsToggleButton.setAttribute('aria-expanded', 'true');
-      }
-    });
     els.bulkScheduleToggleButton?.addEventListener('click', (event) => {
       event.stopPropagation();
       const opening = Boolean(els.bulkSchedulePopover?.hidden);
@@ -3610,7 +3596,7 @@ export function createListingsViewer(config = {}) {
     els.bulkScheduleCancelButton?.addEventListener('click', closeBulkPopovers);
     els.bulkSchedulePopover?.addEventListener('submit', (event) => { void saveResolveQuerySchedule(event); });
     document.addEventListener('click', (event) => {
-      if (!event.target.closest('#bulkOptionsWrap, #bulkScheduleWrap, #columnsWrap')) closeBulkPopovers();
+      if (!event.target.closest('#bulkScheduleWrap, #columnsWrap')) closeBulkPopovers();
     });
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') { closeBulkPopovers(); if (isBulkDrawer()) setBulkDrawer(false); }
