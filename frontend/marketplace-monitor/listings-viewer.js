@@ -180,8 +180,8 @@ const DEFAULT_SAVED_QUERIES = [
   { id: 'default-search-backlog', label: 'Search backlog', query: 'listings | where status != "done" and source == "search" | sort by last_seen_at desc', source: 'default' },
   { id: 'default-pentax-2000', label: 'Pentax over 2000', query: 'listings | where title contains "pentax" and price >= 2000 | sort by price desc', source: 'default' },
 ];
-function detailCellClick(_event, cell) {
-  cell.getTable()._marketplaceViewer?.showSnapshot(cell.getData());
+function detailCellClick(event, cell) {
+  cell.getTable()._marketplaceViewer?.activateRow(event, cell.getData());
 }
 
 const COLUMNS = [
@@ -1236,6 +1236,24 @@ export function createListingsViewer(config = {}) {
     }
   }
 
+  // A click on a listing row reaches the cell, the row and Tabulator's row event: act on it
+  // once. While selecting, anywhere on the row marks it (never opens it); otherwise it opens
+  // the listing's details. Buttons, links and the checkbox itself do their own thing.
+  const handledRowClicks = new WeakSet();
+  function activateListingRow(event, data) {
+    if (event) {
+      if (handledRowClicks.has(event)) return;
+      handledRowClicks.add(event);
+      if (isInteractiveTableTarget(event.target)) return;
+    }
+    const listingId = data?.listing_id || '';
+    if (state.selectMode) {
+      if (listingId) toggleBulkListingSelection(listingId);
+      return;
+    }
+    renderSnapshotPanel(data);
+  }
+
   function resizeListingsTable() {
     if (!state.table) return;
     state.table.redraw?.(true);
@@ -1269,14 +1287,7 @@ export function createListingsViewer(config = {}) {
         }
         element.classList.toggle('is-last-opened', Boolean(listingId && listingId === state.lastOpenedListingId));
         element.classList.toggle('is-bulk-selected', Boolean(listingId && state.bulkSelectedIds.has(listingId)));
-        element.onclick = (event) => {
-          if (isInteractiveTableTarget(event.target)) return;
-          if (state.selectMode && listingId) {
-            toggleBulkListingSelection(listingId);
-            return;
-          }
-          renderSnapshotPanel(row.getData() || null);
-        };
+        element.onclick = (event) => activateListingRow(event, row.getData() || null);
       },
       columns: applyColumnPrefs(COLUMNS, state.columnPrefs),
     });
@@ -1289,15 +1300,7 @@ export function createListingsViewer(config = {}) {
       if (!field || field === '_bulk_select') return;
       updateColumnPrefs({ ...state.columnPrefs, widths: { ...state.columnPrefs.widths, [field]: Math.round(column.getWidth()) } }, { apply: false });
     });
-    state.table.on('rowClick', (event, row) => {
-      if (isInteractiveTableTarget(event.target)) return;
-      const listingId = row.getData()?.listing_id || '';
-      if (state.selectMode && listingId) {
-        toggleBulkListingSelection(listingId);
-        return;
-      }
-      renderSnapshotPanel(row.getData() || null);
-    });
+    state.table.on('rowClick', (event, row) => activateListingRow(event, row.getData() || null));
     // ?open=<listing id> (links from the Live browser page): show that listing's details
     // once it is among the loaded rows, then forget the parameter.
     state.table.on('dataProcessed', () => {
@@ -1313,6 +1316,7 @@ export function createListingsViewer(config = {}) {
     });
     state.table._marketplaceViewer = {
       showSnapshot: renderSnapshotPanel,
+      activateRow: activateListingRow,
       resolveListing: resolveListing,
       suppressNextSelectionPreview: () => {
         state.suppressSelectionPreview = true;

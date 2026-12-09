@@ -993,3 +993,39 @@ test('the Columns panel shows, hides and orders listing columns, and remembers t
     await mockServer.close();
   }
 });
+
+test('while selecting, a click anywhere on a row marks it instead of opening it', async () => {
+  const mockServer = createMockMarketplaceMonitorServer({ listingCount: 30 });
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  page.setDefaultTimeout(5_000);
+  try {
+    await page.goto(`${baseUrl}/?token=test-token#/listings`);
+    await page.locator('#listingsTable .tabulator-row').first().waitFor();
+    await page.locator('#toggleSelectModeButton').click();
+    const row = page.locator('#listingsTable .tabulator-row').nth(2);
+    const box = row.locator('.listing-row-checkbox');
+    const count = () => page.locator('#selectedListingsCount').textContent();
+
+    // the title cell, another cell, and the row's checkbox all mark the same way
+    await row.locator('.title-cell').click();
+    assert.equal(await box.isChecked(), true, 'title click marks the row');
+    assert.equal(await count(), '1 selected');
+    await row.locator('.tabulator-cell[tabulator-field="numeric_price"]').click();
+    assert.equal(await box.isChecked(), false, 'a second click on another cell unmarks it');
+    await box.click();
+    assert.equal(await box.isChecked(), true, 'the checkbox marks it too');
+    assert.equal(await count(), '1 selected');
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('#snapshotPanel').isHidden(), true, 'no row opened while selecting');
+
+    // done selecting: a click opens the listing again
+    await page.locator('#toggleSelectModeButton').click();
+    await row.locator('.title-cell').click();
+    await page.locator('#snapshotPanel:not([hidden])').waitFor();
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
