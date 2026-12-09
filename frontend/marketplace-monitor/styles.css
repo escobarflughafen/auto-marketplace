@@ -5910,3 +5910,75 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
     bottom: calc(54px + env(safe-area-inset-bottom, 0px));
   }
 }
+
+/* Tasks page: editing a schedule. Wide screens edit in a dialog over the list (the task form
+   moves into it), laid out as a grid so every field has room; the schedule being edited stays
+   marked in the list. The load line says how much searching the task means. */
+.schedule-edit-dialog {
+  z-index: var(--modal-layer);
+  width: min(820px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 0;
+  overflow: auto;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-floating);
+}
+.schedule-edit-dialog::backdrop {
+  z-index: var(--modal-backdrop-layer);
+  background: rgba(15, 23, 42, 0.42);
+}
+.schedule-edit-dialog-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.schedule-edit-dialog-head h2 {
+  margin: 0;
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.schedule-edit-dialog-head button { min-width: 32px; padding: 2px 8px; font-size: 18px; line-height: 1; }
+.schedule-edit-dialog-status:empty { display: none; }
+.schedule-edit-dialog-status { margin: 10px 16px 0; color: var(--bad, #b42318); font-weight: 600; }
+.schedule-edit-dialog .task-queue-form,
+.schedule-edit-dialog .task-queue-form.is-editing {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 14px;
+  align-items: end;
+  margin: 0;
+  padding: 16px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.schedule-edit-dialog .task-queue-form label { min-width: 0; }
+.schedule-edit-dialog .task-queue-form label:first-child { flex: none; }
+.schedule-edit-dialog .task-queue-form input,
+.schedule-edit-dialog .task-queue-form select { width: 100%; box-sizing: border-box; }
+/* search words get the full width: seed lists are long */
+.schedule-edit-dialog .task-queue-form .task-query-field { grid-column: 1 / -1; }
+.schedule-edit-dialog .task-queue-form .task-load-hint { grid-column: 1 / -1; order: 10; }
+.schedule-edit-dialog .task-queue-form button[type="submit"] { grid-column: 3; order: 11; }
+.schedule-edit-dialog .task-queue-form [data-task-cancel-edit] { grid-column: 4; order: 12; }
+.task-load-hint { flex-basis: 100%; margin: 0; }
+.task-load-hint:empty { display: none; }
+.task-load-hint.is-heavy { color: var(--bad, #b42318); font-weight: 600; }
+/* the schedule being edited, in the list */
+.tabulator .tabulator-row.is-editing,
+.tabulator .tabulator-row.is-editing .tabulator-cell {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--panel);
+}
+.tabulator .tabulator-row.is-editing { box-shadow: inset 0 0 0 2px var(--accent); }

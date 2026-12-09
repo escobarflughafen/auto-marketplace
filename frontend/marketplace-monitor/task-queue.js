@@ -221,6 +221,15 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const submit = form.querySelector('button[type="submit"]');
   const cancelEdit = form.querySelector('[data-task-cancel-edit]');
   const formTitle = root.querySelector('[data-task-form-title]');
+  const loadHint = form.querySelector('[data-task-load]');
+  const editDialog = root.querySelector('[data-schedule-dialog]');
+  const editDialogTitle = root.querySelector('[data-schedule-dialog-title]');
+  const editDialogBody = root.querySelector('[data-schedule-dialog-body]');
+  const editDialogStatus = root.querySelector('[data-schedule-dialog-status]');
+  // where the form lives when it is not in the edit dialog
+  const formHome = document.createComment('task form');
+  form.before(formHome);
+  const dialogEditing = window.matchMedia?.('(min-width: 721px)');
   const status = root.querySelector('[data-task-status]');
   const readiness = root.querySelector('[data-task-readiness]');
   const facebookReadiness = root.querySelector('[data-facebook-readiness]');
@@ -334,6 +343,53 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     formTitle.textContent = editing ? `Edit schedule ${editing.ref || ''}`.trim() : 'New task';
     for (const control of [kind, site, query, maxItems, frequency, runAt]) control.disabled = !canWrite;
     submit.disabled = submitting || !canWrite;
+    syncLoadHint();
+  }
+
+  // How much searching this task means: per run, and per day when it repeats. Explore runs
+  // every seed plus its related-title walks; heavy logged-out Facebook traffic gets slowed
+  // or blocked, so say so before saving.
+  function syncLoadHint() {
+    if (!loadHint) return;
+    const strategy = `${site.value}_${kind.value}`;
+    const spec = KINDS[strategy];
+    if (!spec) { loadHint.textContent = ''; return; }
+    let perRun = 1;
+    if (spec.isExplore) {
+      const seeds = query.value.split(',').map((part) => part.trim()).filter(Boolean).length || 1;
+      const walks = randomWalksBetweenSeeds?.value === '' ? 1 : Math.max(0, Number(randomWalksBetweenSeeds?.value) || 0);
+      perRun = seeds * (1 + walks);
+    }
+    const seconds = frequency.value === 'custom' ? Number(intervalValue.value) * Number(intervalUnit.value) : Number(frequency.value);
+    const perDay = frequency.value && seconds > 0 ? Math.round((86_400 / seconds) * perRun) : null;
+    const runText = `About ${perRun} search${perRun === 1 ? '' : 'es'} per run`;
+    loadHint.textContent = perDay == null ? `${runText}.` : `${runText} · about ${perDay.toLocaleString()} a day.`;
+    const heavy = site.value === 'facebook' && perDay != null && perDay > 400;
+    loadHint.classList.toggle('is-heavy', heavy);
+    if (heavy) loadHint.textContent += ' Facebook slows or blocks heavy logged-out searching: consider a longer interval or fewer walks.';
+  }
+
+  function localDateTimeValue(iso) {
+    const date = new Date(iso);
+    if (!Number.isFinite(date.getTime())) return '';
+    const pad = (value) => String(value).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  // Wide screens edit in a dialog over the list; phones keep the form in place.
+  function openEditDialog(schedule) {
+    if (!editDialog || !dialogEditing?.matches) return false;
+    editDialogTitle.textContent = `Edit schedule ${schedule.ref || ''} · ${schedule.label || queryLabel(schedule.task)}`.trim();
+    editDialogBody.append(form);
+    formTitle.hidden = true;   // its form is in the dialog now
+    if (!editDialog.open) editDialog.showModal();
+    return true;
+  }
+
+  function closeEditDialog() {
+    if (form.parentElement === editDialogBody) formHome.after(form);
+    formTitle.hidden = false;
+    if (editDialog?.open) editDialog.close();
   }
 
   function startEdit(schedule) {
@@ -367,10 +423,13 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const unit = INTERVAL_UNITS.find((value) => seconds % value === 0) || 1;
     intervalUnit.value = String(unit);
     intervalValue.value = String(seconds / unit);
-    runAt.value = '';
+    // the schedule's own next run, so the field shows it; only a changed value is sent
+    runAt.value = schedule.nextRunAt ? localDateTimeValue(schedule.nextRunAt) : '';
+    runAt.dataset.initial = runAt.value;
     status.textContent = '';
     syncForm();
-    form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    scheduleTable.reformat();
+    if (!openEditDialog(schedule)) form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     query.focus({ preventScroll: true });
   }
 
@@ -378,7 +437,10 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     editing = null;
     frequency.options[0].disabled = false;   // first, or the reset skips "Run once"
     form.reset();
+    delete runAt.dataset.initial;
+    closeEditDialog();
     syncForm();
+    scheduleTable.reformat();
   }
 
   function formBody() {
@@ -396,7 +458,8 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (maxItems.value) body.maxItems = Number(maxItems.value);
     if (frequency.value === 'custom') body.intervalSeconds = Number(intervalValue.value) * Number(intervalUnit.value);
     else if (frequency.value) body.intervalSeconds = Number(frequency.value);
-    if (runAt.value) body.runAt = new Date(runAt.value).toISOString();
+    const runAtChanged = !editing || runAt.value !== (runAt.dataset.initial ?? '');
+    if (runAt.value && runAtChanged) body.runAt = new Date(runAt.value).toISOString();
     return body;
   }
 
@@ -470,7 +533,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     { ...actionColumn, widthGrow: 1, minWidth: 120 },
   ];
 
-  function taskTable(element, columns, placeholder, onRowClick) {
+  function taskTable(element, columns, placeholder, onRowClick, { rowFormatter } = {}) {
     let table;
     let built = false;
     let data;
@@ -494,7 +557,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
         data = rows;
         if (built) return replacePreservingScroll(rows);
         if (table) return;
-        table = new Tabulator(element, { layout: 'fitColumns', placeholder, columns, index: 'id', dataLoader: false });
+        table = new Tabulator(element, { layout: 'fitColumns', placeholder, columns, index: 'id', dataLoader: false, ...(rowFormatter ? { rowFormatter } : {}) });
         if (onRowClick) table.on('rowClick', (_event, row) => onRowClick(row.getData()));
         table.on('tableBuilt', () => {
           built = true;
@@ -505,10 +568,16 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       redraw() {
         if (built) table.redraw();
       },
+      reformat() {
+        if (built) for (const row of table.getRows()) row.reformat();
+      },
     };
   }
 
-  const scheduleTable = taskTable(scheduleElement, scheduleColumns, 'No schedules yet.');
+  // the schedule being edited stays marked in the list while its dialog is open
+  const scheduleTable = taskTable(scheduleElement, scheduleColumns, 'No schedules yet.', null, {
+    rowFormatter: (row) => row.getElement().classList.toggle('is-editing', Boolean(editing && row.getData()?.id === editing.id)),
+  });
   const taskRunTable = remoteTaskTable();
 
   // ---------------- the Tasks table: one page at a time from /api/task-runs, like Listings
@@ -1826,7 +1895,13 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   kind.addEventListener('change', syncForm);
   site.addEventListener('change', syncForm);
   frequency.addEventListener('change', syncForm);
+  for (const control of [query, randomWalksBetweenSeeds, intervalValue, intervalUnit].filter(Boolean)) control.addEventListener('input', syncLoadHint);
+  intervalUnit.addEventListener('change', syncLoadHint);
   cancelEdit.addEventListener('click', stopEdit);
+  // Esc or the dialog's close button ends the edit too
+  editDialog?.addEventListener('close', () => { if (editing) stopEdit(); });
+  editDialog?.querySelector('[data-schedule-dialog-close]')?.addEventListener('click', stopEdit);
+  dialogEditing?.addEventListener?.('change', () => { if (editing && !dialogEditing.matches) closeEditDialog(); });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (submitting || !canWrite) return;
@@ -1834,11 +1909,13 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (KINDS[body.kind].needsQuery && !body.query) return;
     if (frequency.value && (!Number.isSafeInteger(body.intervalSeconds) || body.intervalSeconds < 1)) {
       status.textContent = 'Enter a positive repeat interval in whole seconds.';
+      if (editDialogStatus && editing) editDialogStatus.textContent = status.textContent;
       return;
     }
     submitting = true;
     submit.disabled = true;
     status.textContent = '';
+    if (editDialogStatus) editDialogStatus.textContent = '';
     try {
       if (editing) {
         await fetchJson('/api/task-schedules/' + encodeURIComponent(editing.id), {
@@ -1867,6 +1944,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       await refresh();
     } catch (error) {
       status.textContent = error.message;
+      if (editDialogStatus && editing) editDialogStatus.textContent = error.message;
     } finally {
       submitting = false;
       submit.disabled = !canWrite;

@@ -1167,3 +1167,71 @@ test('Task History supports preset pills, grouped RG- rows, and Resolve Group mo
     await mockServer.close();
   }
 });
+
+test('editing a schedule on a wide screen opens a dialog with its next run, marks its row, shows the load, and sends only what changed', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(5_000);
+  const nextRunAt = new Date(Date.now() + 2 * 3_600_000);
+  nextRunAt.setSeconds(0, 0);
+  const schedules = [{
+    id: 's-van', ref: 'FE-VANC01', label: 'pentax 67, mamiya 7',
+    task: { strategy: 'facebook_explore', payload: { query: 'pentax 67, mamiya 7', seedQueries: ['pentax 67', 'mamiya 7'], area: 'vancouver', randomWalksBetweenSeeds: 1 } },
+    intervalMs: 900_000, nextRunAt: nextRunAt.toISOString(), enabled: true, latestTask: { status: 'succeeded' },
+  }];
+  const patches = [];
+  try {
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [], schedules, timeline: { attempts: [] }, workers: [], canWrite: true } }));
+    await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [], total: 0, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+    await page.route(/\/api\/task-schedules(?:\/[^?]+)?\?/, (route) => {
+      patches.push(route.request().postDataJSON());
+      return route.fulfill({ json: { updated: true } });
+    });
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    const row = page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'FE-VANC01' });
+    await row.getByRole('button', { name: 'Edit' }).click();
+
+    const dialog = page.locator('[data-schedule-dialog]');
+    await dialog.getByRole('heading', { name: /Edit schedule FE-VANC01/ }).waitFor();
+    assert.equal(await dialog.locator('form.task-queue-form').count(), 1, 'the form moved into the dialog');
+    assert.equal(await row.evaluate((el) => el.classList.contains('is-editing')), true, 'the edited row is marked');
+    const shown = await dialog.getByLabel('Next run', { exact: true }).inputValue();
+    assert.equal(shown, await page.evaluate((iso) => {
+      const d = new Date(iso); const p = (v) => String(v).padStart(2, '0');
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+    }, nextRunAt.toISOString()), 'the next run is filled in');
+
+    const load = dialog.locator('[data-task-load]');
+    assert.match(await load.textContent(), /About 4 searches per run · about 384 a day/);
+    await dialog.getByLabel('Random walks / seed').fill('0');
+    assert.match(await load.textContent(), /About 2 searches per run · about 192 a day/);
+    assert.equal(await load.evaluate((el) => el.classList.contains('is-heavy')), false);
+    await dialog.getByLabel('Schedule', { exact: true }).selectOption('300');
+    assert.equal(await load.evaluate((el) => el.classList.contains('is-heavy')), true, 'heavy Facebook load is flagged');
+    await dialog.getByLabel('Schedule', { exact: true }).selectOption('3600');
+
+    await dialog.getByRole('button', { name: 'Save changes' }).click();
+    await page.waitForFunction(() => !document.querySelector('[data-schedule-dialog]').open);
+    assert.equal(patches.length, 1);
+    assert.equal(patches[0].intervalSeconds, 3600);
+    assert.equal(patches[0].randomWalksBetweenSeeds, 0);
+    assert.equal('runAt' in patches[0], false, 'an untouched next run is not sent');
+    assert.equal(await page.locator('#taskQueue > div [data-task-form-title]').isVisible(), true);
+    assert.equal(await page.locator('[data-schedule-dialog] form').count(), 0, 'the form went back');
+
+    // Esc ends an edit without saving
+    await row.getByRole('button', { name: 'Edit' }).click();
+    await dialog.getByRole('heading', { name: /Edit schedule FE-VANC01/ }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('[data-schedule-dialog]').open);
+    assert.equal(patches.length, 1);
+    assert.equal(await row.evaluate((el) => el.classList.contains('is-editing')), false);
+    assert.equal(await page.getByRole('button', { name: 'Queue task' }).isVisible(), true, 'back to a new-task form');
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
