@@ -33,6 +33,18 @@ test('inputCommands maps picture fractions to page coordinates', () => {
   assert.deepEqual([wheel.x, wheel.y, wheel.deltaY], [100, 0, 3000], 'clamped to the picture and a sane delta');
   assert.equal(inputCommands({ type: 'key', key: 'Enter' }, {})[0][1].text, '\r');
   assert.deepEqual(inputCommands({ type: 'text', text: 'hi' }, {}), [['Input.insertText', { text: 'hi' }]]);
+  // type dispatches real keyDown/keyUp per ASCII char (with VK codes for punctuation) and char events for non-ASCII (e.g. `，`)
+  const typed = inputCommands({ type: 'type', text: 'a,，' }, {});
+  assert.deepEqual(typed.map(([m, p]) => [m, p.type, p.key || p.text, p.windowsVirtualKeyCode || 0]), [
+    ['Input.dispatchKeyEvent', 'keyDown', 'a', 65],
+    ['Input.dispatchKeyEvent', 'keyUp', 'a', 65],
+    ['Input.dispatchKeyEvent', 'keyDown', ',', 188],
+    ['Input.dispatchKeyEvent', 'keyUp', ',', 188],
+    ['Input.dispatchKeyEvent', 'char', '，', 0],
+  ]);
+  // macOS Cmd+A maps to Ctrl+A on Linux Chrome
+  const linuxCmdA = inputCommands({ type: 'key', key: 'a', modifiers: 4 }, {}, { platform: 'linux' });
+  assert.equal(linuxCmdA[0][1].modifiers, 2);
 });
 
 test('inputCommands rejects unsafe or unknown input', () => {
