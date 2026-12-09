@@ -967,6 +967,9 @@ test('the Columns panel shows, hides and orders listing columns, and remembers t
     await page.locator('#columnsToggleButton').click();
     const panel = page.locator('#columnsPopover');
     await panel.getByLabel('Seller', { exact: true }).uncheck();
+    // room for Location beside the docked actions column: narrow tables drop the last columns
+    await panel.getByLabel('Seen', { exact: true }).uncheck();
+    await panel.getByLabel('Completed', { exact: true }).uncheck();
     await panel.getByLabel('Location', { exact: true }).check();
     await panel.getByRole('button', { name: 'Move Status up' }).click();
     let shown = await headers();

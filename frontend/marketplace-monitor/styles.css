@@ -5622,3 +5622,112 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .column-prefs-item label { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
 .column-prefs-item.is-hidden label { color: var(--muted); }
 .column-prefs-move { padding: 2px 8px; font-size: 12px; line-height: 1.2; }
+
+/* Wider screens: the listing actions are a column docked at the right of the table that
+   stays in view while the page scrolls; its tab folds it away and opens it again. */
+@media (min-width: 721px) {
+  .listings-table-pane {
+    --bulk-dock-top: calc(var(--sticky-banner-height) + var(--sticky-tabs-height) + 36px);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+  }
+  .listings-table-pane > .results-meta { grid-column: 1 / -1; }
+  .listings-table-pane > #listingsTable { grid-column: 1; grid-row: 2; min-width: 0; }
+  .listings-table-pane > .results-bulk-bar,
+  .listings-table-pane > .results-bulk-handle {
+    grid-column: 2;
+    grid-row: 2;
+    position: sticky;
+    top: var(--bulk-dock-top);
+    z-index: 30;
+  }
+  .results-bulk-bar,
+  .results-bulk-bar.has-status {
+    width: 216px;
+    box-sizing: border-box;
+    max-height: calc(100vh - var(--bulk-dock-top) - 8px);
+    overflow-y: auto;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 10px;
+    padding: 8px 10px 10px;
+    border-bottom: 0;
+    border-left: 1px solid var(--line);
+  }
+  .results-bulk-drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+  }
+  .results-bulk-left,
+  .results-bulk-right,
+  .results-selection-controls:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .results-bulk-bar .results-bulk-btn { text-align: left; }
+  .results-bulk-bar .results-options-text { max-width: none; }
+  .results-bulk-bar .results-popover {
+    position: static;
+    min-width: 0;
+    width: auto;
+    margin-top: 6px;
+  }
+  .results-bulk-bar .results-popover-wrap > .results-bulk-btn { width: 100%; }
+  .results-bulk-status { order: -1; border-top: 0; padding-top: 0; }
+  .results-bulk-handle {
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 10px 4px;
+    border: 1px solid var(--line);
+    border-right: 0;
+    background: var(--panel);
+    color: var(--ink);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+  }
+  .results-bulk-handle-label { writing-mode: vertical-rl; letter-spacing: 0.06em; text-transform: uppercase; }
+  .results-bulk-handle-count {
+    min-width: 18px;
+    padding: 2px 4px;
+    background: var(--key-orange, var(--accent));
+    color: #fff;
+    text-align: center;
+  }
+  .results-bulk-handle-count[hidden] { display: none; }
+  .results-bulk-handle.has-status::after {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .listings-table-pane.bulk-folded > .results-bulk-bar { display: none; }
+  .listings-table-pane.bulk-folded > .results-bulk-handle { display: inline-flex; }
+}
+
+/* Every table's page controls stay at the bottom of the screen while its rows scroll by. */
+.tabulator { overflow: visible; }
+.tabulator .tabulator-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 25;
+}
+@media (max-width: 720px) {
+  /* above the selection bar that is pinned to the bottom while ticking rows */
+  .listings-table-pane:has(.results-selection-controls:not([hidden])) .tabulator .tabulator-footer {
+    bottom: calc(54px + env(safe-area-inset-bottom, 0px));
+  }
+}

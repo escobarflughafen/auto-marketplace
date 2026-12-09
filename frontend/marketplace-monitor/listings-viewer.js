@@ -1498,15 +1498,36 @@ export function createListingsViewer(config = {}) {
     }
   }
 
-  // Phones: the bulk actions sit in a drawer at the side of the screen, opened from a tab.
+  // The bulk actions live at the right of the table, opened and folded from a tab.
+  // Phones: a drawer over the page that closes after use. Wider screens: a column docked
+  // beside the table that stays in view while scrolling; folded or not is remembered.
   const bulkDrawerQuery = window.matchMedia?.('(max-width: 720px)');
   const isBulkDrawer = () => Boolean(bulkDrawerQuery?.matches);
+  const BULK_DOCK_KEY = 'marketplace.listingActionsFolded.v1';
+  const readDockFolded = () => { try { return localStorage.getItem(BULK_DOCK_KEY) === '1'; } catch (_error) { return false; } };
+  function syncBulkDock({ resize = true } = {}) {
+    const pane = els.resultsBulkBar?.closest('.listings-table-pane');
+    const folded = !isBulkDrawer() && readDockFolded();
+    pane?.classList.toggle('bulk-folded', folded);
+    if (!isBulkDrawer()) els.resultsBulkHandle?.setAttribute('aria-expanded', String(!folded));
+    // the table's width changes with the column
+    if (resize && state.rowsLoaded) requestAnimationFrame(() => resizeListingsTable());
+  }
   function setBulkDrawer(open) {
-    const next = Boolean(open) && isBulkDrawer();
+    if (!isBulkDrawer()) {
+      try { localStorage.setItem(BULK_DOCK_KEY, open ? '0' : '1'); } catch (_error) { /* private mode */ }
+      if (!open) closeBulkPopovers();
+      syncBulkDock();
+      return;
+    }
+    const next = Boolean(open);
     els.resultsBulkBar?.classList.toggle('is-open', next);
     els.resultsBulkHandle?.setAttribute('aria-expanded', String(next));
     if (!next) closeBulkPopovers();
   }
+  const isBulkOpen = () => (isBulkDrawer()
+    ? Boolean(els.resultsBulkBar?.classList.contains('is-open'))
+    : !els.resultsBulkBar?.closest('.listings-table-pane')?.classList.contains('bulk-folded'));
 
   function setResultsBulkStatus(message = '', groupId = '', tasksHash = '') {
     if (!els.resultsBulkStatus) return;
@@ -3510,16 +3531,21 @@ export function createListingsViewer(config = {}) {
     els.toggleSelectModeButton?.addEventListener('click', () => {
       setSelectMode(!state.selectMode);
       // on a phone, get the drawer out of the way so rows can be ticked
-      if (state.selectMode) setBulkDrawer(false);
+      if (state.selectMode && isBulkDrawer()) setBulkDrawer(false);
     });
     els.resultsBulkHandle?.addEventListener('click', (event) => {
       event.stopPropagation();
-      setBulkDrawer(!els.resultsBulkBar?.classList.contains('is-open'));
+      setBulkDrawer(!isBulkOpen());
     });
     els.resultsBulkClose?.addEventListener('click', () => setBulkDrawer(false));
-    bulkDrawerQuery?.addEventListener?.('change', () => setBulkDrawer(false));
+    bulkDrawerQuery?.addEventListener?.('change', () => {
+      els.resultsBulkBar?.classList.remove('is-open');
+      closeBulkPopovers();
+      syncBulkDock();
+    });
+    syncBulkDock({ resize: false });
     document.addEventListener('click', (event) => {
-      if (els.resultsBulkBar?.classList.contains('is-open') && !event.target.closest('#resultsBulkBar, #resultsBulkHandle')) setBulkDrawer(false);
+      if (isBulkDrawer() && els.resultsBulkBar?.classList.contains('is-open') && !event.target.closest('#resultsBulkBar, #resultsBulkHandle')) setBulkDrawer(false);
     });
     els.selectPageListingsButton?.addEventListener('click', selectCurrentPageListings);
     els.clearSelectedListingsButton?.addEventListener('click', () => {
@@ -3587,7 +3613,7 @@ export function createListingsViewer(config = {}) {
       if (!event.target.closest('#bulkOptionsWrap, #bulkScheduleWrap, #columnsWrap')) closeBulkPopovers();
     });
     document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') { closeBulkPopovers(); setBulkDrawer(false); }
+      if (event.key === 'Escape') { closeBulkPopovers(); if (isBulkDrawer()) setBulkDrawer(false); }
     });
     els.resultsResolveSelectedButton?.addEventListener('click', () => { void resolveBulkSelectedFromResults(); });
     els.resultsResolveFilteredButton?.addEventListener('click', () => { void resolveFilteredFromResults(); });
