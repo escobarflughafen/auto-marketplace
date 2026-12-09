@@ -1284,11 +1284,13 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     // One page of the task history for the Tasks table: filtered by free text (search words,
     // listing title, error, task ID, worker, or the short reference like GS-1A2B3C), status,
     // site and kind, sorted on a known column, with the total for the pager.
-    queryTasks({ text = '', status = '', site = '', kind = '', sort = 'createdAt', dir = 'desc', page = 1, size = 25 } = {}) {
+    queryTasks({ text = '', status = '', site = '', kind = '', preset = '', since = '', groupId = '', grouped = false, sort = 'createdAt', dir = 'desc', page = 1, size = 25 } = {}) {
       const pageSize = Math.min(200, Math.max(1, Number.parseInt(size, 10) || 25));
       const pageNumber = Math.max(1, Number.parseInt(page, 10) || 1);
       const order = TASK_SORTS[sort] || TASK_SORTS.createdAt;
       const direction = String(dir).toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+      const sinceMsMap = { '24h': 24 * 3_600_000, '7d': 7 * 24 * 3_600_000, '30d': 30 * 24 * 3_600_000 };
+      const sinceMs = sinceMsMap[String(since || '').toLowerCase()] || 0;
       return transaction(async (query) => {
         const where = [];
         const params = [];
@@ -1296,6 +1298,24 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         else if (status) { where.push('task.status = ?'); params.push(String(status)); }
         if (site) { where.push("task.strategy LIKE ? ESCAPE '\\'"); params.push(`${likeEscape(String(site))}\\_%`); }
         if (kind) { where.push("task.strategy LIKE ? ESCAPE '\\'"); params.push(`%\\_${likeEscape(String(kind))}`); }
+        if (preset === 'collections') {
+          where.push("task.worker_type = 'collector'");
+        } else if (preset === 'resolves') {
+          where.push("task.worker_type = 'resolver'");
+        } else if (preset === 'sold_checks') {
+          where.push("task.worker_type = 'resolver' AND (LOWER(task.envelope_json) LIKE '%sold check%' OR LOWER(task.envelope_json) LIKE '%sold recheck%' OR LOWER(task.envelope_json) LIKE '%\"scope\":\"recheck\"%')");
+        } else if (preset === 'attention') {
+          where.push("(task.status = 'failed' OR (task.last_error IS NOT NULL AND task.last_error != '' AND task.status != 'succeeded'))");
+        }
+        if (sinceMs > 0) {
+          where.push('task.created_at >= ?');
+          params.push(iso(clock() - sinceMs));
+        }
+        const targetGroupId = String(groupId || '').trim();
+        if (targetGroupId) {
+          where.push("(task.group_id = ? OR task.envelope_json LIKE ? ESCAPE '\\')");
+          params.push(targetGroupId, `%"groupId":"${likeEscape(targetGroupId)}"%`);
+        }
         const words = String(text || '').trim().toLowerCase().slice(0, 200);
         if (words) {
           const like = `%${likeEscape(words)}%`;
@@ -1303,11 +1323,12 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
             "LOWER(task.envelope_json) LIKE ? ESCAPE '\\'",
             "LOWER(COALESCE(task.last_error, '')) LIKE ? ESCAPE '\\'",
             "LOWER(task.id) LIKE ? ESCAPE '\\'",
+            "LOWER(COALESCE(task.group_id, '')) LIKE ? ESCAPE '\\'",
             `EXISTS (SELECT 1 FROM marketplace_task_attempts AS a
               JOIN marketplace_task_workers AS w ON w.session_id = a.session_id
               WHERE a.task_id = task.id AND LOWER(w.worker_id) LIKE ? ESCAPE '\\')`,
           ];
-          params.push(like, like, like, like);
+          params.push(like, like, like, like, like);
           // the short reference is a hash of the ID, so match it here and filter by ID
           if (/^[a-z]{1,2}-?[0-9a-z]{0,6}$/.test(words) && words.includes('-')) {
             const ids = (await query('SELECT id, strategy FROM marketplace_tasks'))
@@ -1318,6 +1339,133 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           where.push(`(${either.join(' OR ')})`);
         }
         const filter = where.length ? `WHERE ${where.join(' AND ')}` : '';
+        if (grouped && !targetGroupId) {
+          const rows = await query(`
+            SELECT task.*, owner.profile_id AS browser_profile_id,
+              latest_attempt.started_at AS latest_started_at, latest_attempt.ended_at AS latest_ended_at, (
+              SELECT worker.worker_id FROM marketplace_task_attempts AS attempt
+              LEFT JOIN marketplace_task_workers AS worker ON worker.session_id = attempt.session_id
+              WHERE attempt.task_id = task.id ORDER BY attempt.attempt DESC LIMIT 1
+            ) AS last_worker_id
+            FROM marketplace_tasks AS task
+            LEFT JOIN marketplace_task_workers AS owner ON owner.session_id = task.lease_owner
+            LEFT JOIN marketplace_task_attempts AS latest_attempt ON latest_attempt.task_id = task.id AND latest_attempt.attempt = task.attempt
+            ${filter}
+            ORDER BY task.created_at DESC, task.id DESC
+            LIMIT 2000
+          `, ...params);
+          const groupMap = new Map();
+          const items = [];
+          for (const row of rows) {
+            const mapped = taskFromRow(row);
+            const gid = String(row.group_id || mapped.task?.payload?.groupId || '').trim();
+            if (!gid) {
+              items.push(mapped);
+              continue;
+            }
+            let entry = groupMap.get(gid);
+            if (!entry) {
+              const groupLabel = String(mapped.task?.payload?.groupLabel || mapped.task?.payload?.batch || gid).slice(0, 120);
+              entry = {
+                isGroup: true,
+                groupId: gid,
+                ref: gid,
+                label: groupLabel,
+                status: 'queued',
+                createdAt: mapped.createdAt,
+                readyAt: mapped.readyAt,
+                startedAt: mapped.startedAt || null,
+                endedAt: mapped.endedAt || null,
+                workerId: mapped.workerId || '',
+                browserProfileId: mapped.browserProfileId || '',
+                task: {
+                  taskId: `group:${gid}`,
+                  workerType: 'resolver',
+                  taskType: 'resolve_group',
+                  strategy: mapped.task?.strategy || 'resolve_group',
+                  payload: { groupId: gid, groupLabel },
+                },
+                groupSummary: {
+                  groupId: gid,
+                  label: groupLabel,
+                  total: 0,
+                  queued: 0,
+                  running: 0,
+                  succeeded: 0,
+                  failed: 0,
+                  cancelled: 0,
+                  sites: new Set(),
+                  workers: new Set(),
+                },
+                result: null,
+              };
+              groupMap.set(gid, entry);
+              items.push(entry);
+            }
+            const g = entry.groupSummary;
+            g.total += 1;
+            const sSite = strategySite(mapped.task?.strategy);
+            if (sSite) g.sites.add(sSite);
+            if (mapped.workerId) g.workers.add(mapped.workerId);
+            if (mapped.createdAt && (!entry.createdAt || mapped.createdAt > entry.createdAt)) entry.createdAt = mapped.createdAt;
+            if (mapped.startedAt && (!entry.startedAt || mapped.startedAt < entry.startedAt)) entry.startedAt = mapped.startedAt;
+            if (mapped.endedAt && (!entry.endedAt || mapped.endedAt > entry.endedAt)) entry.endedAt = mapped.endedAt;
+            if (mapped.status === 'queued') g.queued += 1;
+            else if (['leased', 'running', 'syncing'].includes(mapped.status)) g.running += 1;
+            else if (mapped.status === 'succeeded') g.succeeded += 1;
+            else if (mapped.status === 'failed') g.failed += 1;
+            else if (mapped.status === 'cancelled') g.cancelled += 1;
+          }
+          for (const entry of groupMap.values()) {
+            const g = entry.groupSummary;
+            if (g.running > 0) entry.status = 'running';
+            else if (g.queued > 0) entry.status = 'queued';
+            else if (g.failed > 0 && g.succeeded === 0) entry.status = 'failed';
+            else if (g.cancelled === g.total) entry.status = 'cancelled';
+            else entry.status = 'succeeded';
+            if (g.running > 0 || g.queued > 0) entry.endedAt = null;
+            if (g.sites.size > 1) entry.task.strategy = 'resolve_group';
+            const workersList = [...g.workers];
+            entry.workerId = workersList.length === 1 ? workersList[0] : (workersList.length > 1 ? `${workersList.length} workers` : '');
+            entry.groupSummary = {
+              groupId: g.groupId,
+              label: g.label,
+              total: g.total,
+              queued: g.queued,
+              running: g.running,
+              succeeded: g.succeeded,
+              failed: g.failed,
+              cancelled: g.cancelled,
+            };
+            entry.result = { ...entry.groupSummary };
+          }
+          const sortField = (item) => {
+            if (sort === 'startedAt') return item.startedAt || '';
+            if (sort === 'endedAt') return item.endedAt || '';
+            if (sort === 'status') return item.status || '';
+            if (sort === 'kind' || sort === 'site') return item.task?.strategy || '';
+            return item.createdAt || '';
+          };
+          const mul = direction === 'ASC' ? 1 : -1;
+          items.sort((a, b) => {
+            const av = sortField(a);
+            const bv = sortField(b);
+            if (!av && bv) return 1;
+            if (av && !bv) return -1;
+            if (av !== bv) return av < bv ? -mul : mul;
+            return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+          });
+          const count = items.length;
+          const startIdx = (pageNumber - 1) * pageSize;
+          return {
+            total: count,
+            page: pageNumber,
+            size: pageSize,
+            lastPage: Math.max(1, Math.ceil(count / pageSize)),
+            grouped: true,
+            tasks: items.slice(startIdx, startIdx + pageSize),
+          };
+        }
         const [{ total }] = await query(`SELECT COUNT(*) AS total FROM marketplace_tasks AS task ${filter}`, ...params);
         const rows = await query(`
           SELECT task.*, owner.profile_id AS browser_profile_id,
@@ -1334,7 +1482,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           LIMIT ? OFFSET ?
         `, ...params, pageSize, (pageNumber - 1) * pageSize);
         const count = Number(total) || 0;
-        return { total: count, page: pageNumber, size: pageSize, lastPage: Math.max(1, Math.ceil(count / pageSize)), tasks: rows.map(taskFromRow) };
+        return { total: count, page: pageNumber, size: pageSize, lastPage: Math.max(1, Math.ceil(count / pageSize)), grouped: false, tasks: rows.map(taskFromRow) };
       });
     },
     createSchedule({ id, task, intervalMs, maxAttempts = 3, firstRunAt = iso(clock()) }) {

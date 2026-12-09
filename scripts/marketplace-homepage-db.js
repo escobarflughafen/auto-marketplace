@@ -137,6 +137,9 @@ function ensureSchema(db) {
   ensureColumn(db, 'homepage_listings', 'detail_listed_at_confidence', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'homepage_listings', 'detail_listed_at_source', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'homepage_listings', 'detail_listed_at_normalized_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'homepage_listings', 'next_recheck_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'homepage_listings', 'sold_detected_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'homepage_listings', 'last_active_price', "TEXT NOT NULL DEFAULT ''");
 
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_homepage_listings_href
@@ -1955,7 +1958,9 @@ function recoverStaleProcessingHomepageListings(db, options = {}) {
 }
 
 function markHomepageListingInactive(db, listingId, status, detailRecord, reason = '') {
-  const inactiveStatus = status === 'pending_sale' ? 'pending_sale' : 'sold';
+  const inactiveStatus = status === 'pending_sale'
+    ? 'pending_sale'
+    : (status === 'removed' ? 'removed' : 'sold');
   const completedAt = new Date().toISOString();
   const detailJson = serializeJson(detailRecord);
   const listingContent = detailRecord.listingContent || {};

@@ -668,7 +668,9 @@ function createMarketplaceHomepageListingsPostgresStore(options = {}) {
     },
 
     async markHomepageListingInactive(listingId, status, detailRecord = {}, reason = '', options = {}) {
-      const inactiveStatus = status === 'pending_sale' ? 'pending_sale' : 'sold';
+      const inactiveStatus = status === 'pending_sale'
+        ? 'pending_sale'
+        : (status === 'removed' ? 'removed' : 'sold');
       const completedAt = options.completedAt || options.completed_at || nowIso();
       const listingContent = detailRecord.listingContent || {};
       const detailLastError = reason || listingContent.availabilityReason || inactiveStatus;
