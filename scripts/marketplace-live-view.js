@@ -256,12 +256,48 @@ function clampFraction(value) {
   return Math.min(1, Math.max(0, n));
 }
 
+const ASCII_PUNCTUATION = {
+  '`': { code: 'Backquote', keyCode: 192 },
+  '~': { code: 'Backquote', keyCode: 192, shift: true },
+  '!': { code: 'Digit1', keyCode: 49, shift: true },
+  '@': { code: 'Digit2', keyCode: 50, shift: true },
+  '#': { code: 'Digit3', keyCode: 51, shift: true },
+  '$': { code: 'Digit4', keyCode: 52, shift: true },
+  '%': { code: 'Digit5', keyCode: 53, shift: true },
+  '^': { code: 'Digit6', keyCode: 54, shift: true },
+  '&': { code: 'Digit7', keyCode: 55, shift: true },
+  '*': { code: 'Digit8', keyCode: 56, shift: true },
+  '(': { code: 'Digit9', keyCode: 57, shift: true },
+  ')': { code: 'Digit0', keyCode: 48, shift: true },
+  '-': { code: 'Minus', keyCode: 189 },
+  '_': { code: 'Minus', keyCode: 189, shift: true },
+  '=': { code: 'Equal', keyCode: 187 },
+  '+': { code: 'Equal', keyCode: 187, shift: true },
+  '[': { code: 'BracketLeft', keyCode: 219 },
+  '{': { code: 'BracketLeft', keyCode: 219, shift: true },
+  ']': { code: 'BracketRight', keyCode: 221 },
+  '}': { code: 'BracketRight', keyCode: 221, shift: true },
+  '\\': { code: 'Backslash', keyCode: 220 },
+  '|': { code: 'Backslash', keyCode: 220, shift: true },
+  ';': { code: 'Semicolon', keyCode: 186 },
+  ':': { code: 'Semicolon', keyCode: 186, shift: true },
+  '\'': { code: 'Quote', keyCode: 222 },
+  '"': { code: 'Quote', keyCode: 222, shift: true },
+  ',': { code: 'Comma', keyCode: 188 },
+  '<': { code: 'Comma', keyCode: 188, shift: true },
+  '.': { code: 'Period', keyCode: 190 },
+  '>': { code: 'Period', keyCode: 190, shift: true },
+  '/': { code: 'Slash', keyCode: 191 },
+  '?': { code: 'Slash', keyCode: 191, shift: true },
+};
+
 function asciiKeyDef(ch) {
   const codePoint = ch.charCodeAt(0);
   if (ch === ' ') return { code: 'Space', keyCode: 32 };
   if (ch >= 'a' && ch <= 'z') return { code: `Key${ch.toUpperCase()}`, keyCode: ch.toUpperCase().charCodeAt(0) };
-  if (ch >= 'A' && ch <= 'Z') return { code: `Key${ch}`, keyCode: codePoint };
+  if (ch >= 'A' && ch <= 'Z') return { code: `Key${ch}`, keyCode: codePoint, shift: true };
   if (ch >= '0' && ch <= '9') return { code: `Digit${ch}`, keyCode: codePoint };
+  if (ASCII_PUNCTUATION[ch]) return ASCII_PUNCTUATION[ch];
   return { code: '', keyCode: codePoint };
 }
 
@@ -312,8 +348,10 @@ function inputCommands(action, viewport, { platform = process.platform } = {}) {
       return [['Input.insertText', { text }]];
     }
     case 'type': {
-      // Dispatches real keyDown/keyUp events per ASCII character so React-controlled inputs
-      // and cross-origin iframes (such as reCAPTCHA / 2FA widgets) receive keystrokes reliably.
+      // Dispatches real keyDown/keyUp events per ASCII character (with proper VK codes and
+      // Shift modifiers for punctuation/uppercase) and CDP `char` events for non-ASCII /
+      // full-width characters (e.g. `，`, CJK) so React inputs and cross-origin iframes
+      // receive every character reliably.
       const text = String(action.text ?? '');
       if (!text || text.length > 500) throw new Error('text must be 1-500 characters');
       const cmds = [];
@@ -326,13 +364,14 @@ function inputCommands(action, viewport, { platform = process.platform } = {}) {
             ...(def.code ? { code: def.code } : {}),
             windowsVirtualKeyCode: def.keyCode,
             nativeVirtualKeyCode: def.keyCode,
+            ...(def.shift ? { modifiers: 8 } : {}),
           };
           cmds.push(
             ['Input.dispatchKeyEvent', { type: 'keyDown', ...base, text: ch, unmodifiedText: ch }],
             ['Input.dispatchKeyEvent', { type: 'keyUp', ...base }],
           );
         } else {
-          cmds.push(['Input.insertText', { text: ch }]);
+          cmds.push(['Input.dispatchKeyEvent', { type: 'char', text: ch, unmodifiedText: ch }]);
         }
       }
       return cmds;
