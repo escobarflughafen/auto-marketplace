@@ -5453,7 +5453,7 @@ function formatSinglePolicy(policy) {
   const rule = policy.timeRule;
   if (rule?.windows?.length) {
     const label = rule.mode === 'working' ? 'working' : 'blackout';
-    const windowsText = rule.windows.map((w) => `${w.start}–${w.end}`).join(', ');
+    const windowsText = `${rule.windows.map((w) => `${w.start}–${w.end}`).join(', ')} ${utcOffsetLabel(rule.utcOffsetMinutes)}`;
     const state = policy.activeTimeBlock ? (rule.mode === 'working' ? ' (outside hours)' : ' (active)') : '';
     parts.push(`${label} ${windowsText}${state}`);
   }
@@ -5720,6 +5720,7 @@ function renderRemoteWorkerHealthCard() {
     + '<label class="settings-field"><span>Cooldown min (s)</span><input type="number" name="cooldownMinSeconds" min="0" max="86400" step="1" placeholder="0"></label>'
     + '<label class="settings-field"><span>Cooldown max (s)</span><input type="number" name="cooldownMaxSeconds" min="0" max="86400" step="1" placeholder="0"></label>'
     + '<label class="settings-field"><span>Time rule</span><select name="timeRuleMode"><option value="working">Working hours (only run during)</option><option value="blackout">Blackout windows (pause during)</option></select></label>'
+    + '<label class="settings-field"><span>Times are in</span><select name="utcOffsetMinutes"></select></label>'
     + '</div>'
     + '<div class="worker-policy-windows" id="remoteWorkerPolicyWindows"></div>'
     + '<div class="worker-policy-actions">'
@@ -5732,6 +5733,32 @@ function renderRemoteWorkerHealthCard() {
     + '</div>'
     + '</div>'
     + '</div>';
+}
+
+// A policy's windows are clock times at a fixed UTC offset (China has no daylight saving;
+// a zone that has it keeps the offset it was saved with).
+function browserUtcOffsetMinutes() {
+  return -new Date().getTimezoneOffset();
+}
+
+function utcOffsetLabel(minutes) {
+  const value = Number(minutes) || 0;
+  const sign = value < 0 ? '−' : '+';
+  const abs = Math.abs(value);
+  const hours = Math.floor(abs / 60);
+  const mins = abs % 60;
+  return `UTC${sign}${hours}${mins ? `:${String(mins).padStart(2, '0')}` : ''}`;
+}
+
+function fillTimeZoneOptions(select, saved = null) {
+  const browser = browserUtcOffsetMinutes();
+  const options = new Map([
+    [browser, `This browser (${utcOffsetLabel(browser)})`],
+    [480, 'Beijing / Xianyu (UTC+8)'],
+    [0, 'UTC'],
+  ]);
+  if (saved != null && !options.has(saved)) options.set(saved, `As saved (${utcOffsetLabel(saved)})`);
+  select.replaceChildren(...[...options].map(([value, label]) => new Option(label, String(value))));
 }
 
 function renderWorkerPolicyWindowRow(start = '', end = '') {
@@ -5772,6 +5799,13 @@ function syncRemoteWorkerPolicyForm(selected, { force = false } = {}) {
   if (minEl) minEl.value = policy?.cooldownMinSeconds ? String(policy.cooldownMinSeconds) : '';
   if (maxEl) maxEl.value = policy?.cooldownMaxSeconds ? String(policy.cooldownMaxSeconds) : '';
   if (modeEl) modeEl.value = policy?.timeRule?.mode || 'working';
+  // the windows' clock: a saved rule keeps its own (e.g. Beijing time for Goofish), a new one starts in this browser's
+  const zoneEl = form.elements.namedItem('utcOffsetMinutes');
+  if (zoneEl) {
+    const saved = Number.isFinite(Number(policy?.timeRule?.utcOffsetMinutes)) && policy?.timeRule ? Number(policy.timeRule.utcOffsetMinutes) : null;
+    fillTimeZoneOptions(zoneEl, saved);
+    zoneEl.value = String(saved ?? browserUtcOffsetMinutes());
+  }
   if (windowsEl) {
     windowsEl.replaceChildren();
     const list = policy?.timeRule?.windows?.length ? policy.timeRule.windows : [{ start: '', end: '' }];
@@ -6142,7 +6176,7 @@ function renderWorkerFleet() {
         site,
         cooldownMinSeconds,
         cooldownMaxSeconds,
-        timeRule: windows.length ? { mode, windows, utcOffsetMinutes: -new Date().getTimezoneOffset() } : null,
+        timeRule: windows.length ? { mode, windows, utcOffsetMinutes: Number(policyForm.elements.namedItem('utcOffsetMinutes')?.value ?? browserUtcOffsetMinutes()) } : null,
       });
       syncRemoteWorkerPolicyForm(selectedRemoteWorker(), { force: true });
       if (policyStatus) policyStatus.textContent = `Worker policy saved (${site}).`;
