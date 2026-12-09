@@ -31,7 +31,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=cols-highlight-20261209">
+  <link rel="stylesheet" href="/app/styles.css?v=task-history-groups-20261209">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -137,6 +137,7 @@
                     <option value="unresolved" selected>{{t:index.unresolved}}</option>
                     <option value="all">{{t:index.allSkip24h}}</option>
                     <option value="force">{{t:index.forceAll}}</option>
+                    <option value="recheck">Recheck due (sold)</option>
                   </select>
                 </label>
                 <label class="bulk-field bulk-field-narrow">{{t:index.maxPerRun}}
@@ -564,6 +565,22 @@
           <div data-timeline-panel="history" hidden>
           <h3>{{t:index.taskHistory}}</h3>
           <p class="process-meta">{{t:index.everyTaskNewestFirstSearchBy}}</p>
+          <div class="task-history-bar" data-task-run-presets>
+            <div class="task-preset-group" role="group" aria-label="Task view presets">
+              <button type="button" class="secondary task-preset-pill is-active" data-task-preset="" aria-pressed="true">All</button>
+              <button type="button" class="secondary task-preset-pill" data-task-preset="collections" aria-pressed="false">Collections</button>
+              <button type="button" class="secondary task-preset-pill" data-task-preset="resolves" aria-pressed="false">Resolve batches</button>
+              <button type="button" class="secondary task-preset-pill" data-task-preset="sold_checks" aria-pressed="false">Sold checks</button>
+              <button type="button" class="secondary task-preset-pill" data-task-preset="attention" aria-pressed="false">Needs attention</button>
+            </div>
+            <div class="task-preset-group" role="group" aria-label="Time range">
+              <button type="button" class="secondary task-preset-pill" data-task-since="24h" aria-pressed="false">24h</button>
+              <button type="button" class="secondary task-preset-pill" data-task-since="7d" aria-pressed="false">7d</button>
+              <button type="button" class="secondary task-preset-pill" data-task-since="30d" aria-pressed="false">30d</button>
+              <button type="button" class="secondary task-preset-pill is-active" data-task-since="" aria-pressed="true">All time</button>
+            </div>
+            <button type="button" class="secondary task-preset-pill is-active" data-task-run-grouped aria-pressed="true" title="Collapse RG- resolve batches into one summary row">Grouped</button>
+          </div>
           <form class="task-run-filters" data-task-run-filters role="search">
             <label class="settings-field task-run-search">{{t:index.search}}<input type="search" name="q" maxlength="200" placeholder="{{t:index.eGPentaxGs1a2b3cTimeout}}" autocomplete="off"></label>
             <label class="settings-field">{{t:common.status}}<select name="status">
@@ -975,6 +992,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=cols-highlight-20261209"></script>
+  <script type="module" src="/app/app.js?v=task-history-groups-20261209"></script>
 </body>
 </html>

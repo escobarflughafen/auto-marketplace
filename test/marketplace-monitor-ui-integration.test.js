@@ -1070,3 +1070,100 @@ test('moving columns keeps the Columns panel (and the phone drawer) open; a high
     await mockServer.close();
   }
 });
+
+test('Task History supports preset pills, grouped RG- rows, and Resolve Group modal drill-down', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(5_000);
+  const now = new Date().toISOString();
+  const groupRow = {
+    isGroup: true,
+    groupId: 'RG-SOLD99',
+    ref: 'RG-SOLD99',
+    label: 'Sold check (absent): pentax 67',
+    status: 'succeeded',
+    createdAt: now,
+    startedAt: now,
+    endedAt: now,
+    workerId: 'local-1',
+    task: {
+      taskId: 'group:RG-SOLD99',
+      workerType: 'resolver',
+      taskType: 'resolve_group',
+      strategy: 'facebook_detail',
+      payload: { groupId: 'RG-SOLD99', groupLabel: 'Sold check (absent): pentax 67' },
+    },
+    groupSummary: {
+      groupId: 'RG-SOLD99',
+      label: 'Sold check (absent): pentax 67',
+      total: 3,
+      queued: 0,
+      running: 0,
+      succeeded: 2,
+      failed: 1,
+      cancelled: 0,
+    },
+  };
+  const childOk = {
+    ref: 'FD-OK0001',
+    label: 'Resolve Pentax 67 ok',
+    status: 'succeeded',
+    createdAt: now,
+    workerId: 'local-1',
+    task: { taskId: 'child-ok', workerType: 'resolver', taskType: 'resolve_backlog_listing', strategy: 'facebook_detail', entityId: '1', payload: { listingTitle: 'Pentax 67 ok' } },
+  };
+  const childFail = {
+    ref: 'FD-FAIL01',
+    label: 'Resolve Pentax 67 fail',
+    status: 'failed',
+    lastError: 'LISTING_UNAVAILABLE',
+    createdAt: now,
+    workerId: 'local-1',
+    task: { taskId: 'child-fail', workerType: 'resolver', taskType: 'resolve_backlog_listing', strategy: 'facebook_detail', entityId: '2', payload: { listingTitle: 'Pentax 67 fail' } },
+  };
+  const seenQueries = [];
+  try {
+    await page.route(/\/api\/tasks(?:\?.*)?$/, (route) => route.fulfill({
+      json: { tasks: [], schedules: [], workers: [], timeline: { attempts: [] }, canWrite: true },
+    }));
+    await page.route(/\/api\/task-runs(?:\?.*)?$/, (route) => {
+      const url = new URL(route.request().url());
+      seenQueries.push(Object.fromEntries(url.searchParams.entries()));
+      if (url.searchParams.get('groupId') === 'RG-SOLD99') {
+        return route.fulfill({ json: { tasks: [childOk, childFail], total: 2, page: 1, lastPage: 1, size: 200, grouped: false, canWrite: true } });
+      }
+      return route.fulfill({ json: { tasks: [groupRow], total: 1, page: 1, lastPage: 1, size: 25, grouped: true, canWrite: true } });
+    });
+
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.getByRole('tab', { name: 'Task History' }).click();
+    const taskTable = page.getByRole('table', { name: 'Tasks' });
+    const row = taskTable.getByRole('row').filter({ hasText: 'RG-SOLD99' });
+    await row.getByText('2/3 done · 1 failed').waitFor();
+    await row.getByRole('button', { name: 'Retry failed' }).waitFor();
+    assert.equal(seenQueries[0].grouped, '1');
+
+    // Preset pill + 24h window send expected params
+    await page.locator('[data-task-preset="sold_checks"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-task-preset="sold_checks"]')?.classList.contains('is-active'));
+    await page.locator('[data-task-since="24h"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-task-since="24h"]')?.classList.contains('is-active'));
+    assert.ok(seenQueries.some((q) => q.preset === 'sold_checks' && q.since === '24h' && q.grouped === '1'));
+
+    // Clicking the grouped RG- row opens the Resolve Group modal with Failed only filter
+    await row.getByText('Sold check (absent): pentax 67').click();
+    const dialog = page.getByRole('dialog', { name: 'Task details' });
+    await dialog.getByText('RG-SOLD99 Sold check (absent): pentax 67').waitFor();
+    assert.equal(await dialog.locator('.task-group-children-table tbody tr').count(), 2);
+    await dialog.getByRole('button', { name: 'Failed only (1)' }).click();
+    assert.equal(await dialog.locator('.task-group-children-table tbody tr').count(), 1);
+    await dialog.getByText('FD-FAIL01').waitFor();
+    await dialog.getByRole('button', { name: 'Close' }).click();
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});

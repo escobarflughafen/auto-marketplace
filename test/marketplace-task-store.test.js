@@ -620,3 +620,44 @@ test('a late failure changes nothing, and a lease this worker never held is refu
   assert.deepEqual(projected, []);
   await assert.rejects(store.finishLate({ ...lease, sessionId: 'stranger' }, { observations: [{ id: 'x' }] }), { code: 'unknown_task_lease' });
 });
+
+test('queryTasks supports grouped RG- batches, presets (collections/sold_checks/attention), since, and groupId', async (t) => {
+  const { store } = await lateFixture(t);
+  await store.submit(envelope('collect-1'));
+  await store.submit({
+    ...envelope('resolve-g1'),
+    taskType: 'resolve_backlog_listing',
+    workerType: 'resolver',
+    strategy: 'facebook_detail',
+    entityType: 'listing',
+    entityId: '101',
+    payload: { groupId: 'RG-SOLD01', groupLabel: 'Sold check (absent): pentax 67', listingTitle: 'Pentax 67' },
+  }, { groupId: 'RG-SOLD01' });
+  await store.submit({
+    ...envelope('resolve-g2'),
+    taskType: 'resolve_backlog_listing',
+    workerType: 'resolver',
+    strategy: 'facebook_detail',
+    entityType: 'listing',
+    entityId: '102',
+    payload: { groupId: 'RG-SOLD01', groupLabel: 'Sold check (absent): pentax 67', listingTitle: 'Pentax 67II' },
+  }, { groupId: 'RG-SOLD01' });
+
+  const grouped = await store.queryTasks({ grouped: true });
+  assert.equal(grouped.grouped, true);
+  assert.equal(grouped.total, 2, '1 collect task + 1 collapsed RG-SOLD01 group');
+  const groupItem = grouped.tasks.find((item) => item.isGroup);
+  assert.equal(groupItem.groupId, 'RG-SOLD01');
+  assert.equal(groupItem.groupSummary.total, 2);
+
+  const soldChecks = await store.queryTasks({ grouped: true, preset: 'sold_checks' });
+  assert.equal(soldChecks.total, 1);
+  assert.equal(soldChecks.tasks[0].groupId, 'RG-SOLD01');
+
+  const collections = await store.queryTasks({ grouped: true, preset: 'collections' });
+  assert.equal(collections.total, 1);
+  assert.equal(collections.tasks[0].task.taskId, 'collect-1');
+
+  const children = await store.queryTasks({ groupId: 'RG-SOLD01' });
+  assert.equal(children.total, 2);
+});

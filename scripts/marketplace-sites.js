@@ -49,7 +49,7 @@ const SHARED_LISTING_FIELDS = Object.freeze([
   'availabilityStatus', 'availabilityReason', 'attributes', 'tags', 'stats', 'photos', 'rawText', 'extractionSource',
 ]);
 
-const INACTIVE_STATUSES = new Set(['sold', 'pending_sale']);
+const INACTIVE_STATUSES = new Set(['sold', 'pending_sale', 'removed']);
 
 // Fills every shared field, so all sites hand over the same shape.
 function sharedListingContent(content = {}) {

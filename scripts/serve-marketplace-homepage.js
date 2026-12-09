@@ -1,6 +1,8 @@
 const { summarizeListingPriceCounts, normalizeCountRows, sqlite: SQLITE_PRICE, postgres: POSTGRES_PRICE } = require('./marketplace-price-review');
 const { createLocalWorkers, createLocalWorkersApi } = require('./marketplace-local-workers');
 const { createLiveViewApi } = require('./marketplace-live-view');
+const { createTaskHookRegistry } = require('./marketplace-task-hooks');
+const { createSoldTrackerHook } = require('./marketplace-sold-tracker-hook');
 const { renderUiPageForRequest } = require('./marketplace-ui-strings');
 const {
   buildFacebookExploreAdapterArgs,
@@ -4291,7 +4293,7 @@ function buildMarketplaceTask(id, body = {}) {
   }
   if (kind === 'resolve_query') {
     const query = String(body.query || '').trim().slice(0, 1000);
-    const scope = ['unresolved', 'all', 'force'].includes(String(body.scope || 'unresolved').trim().toLowerCase())
+    const scope = ['unresolved', 'all', 'force', 'recheck'].includes(String(body.scope || 'unresolved').trim().toLowerCase())
       ? String(body.scope || 'unresolved').trim().toLowerCase()
       : 'unresolved';
     const maxItems = taskMaxItems(body, 50, 200);
@@ -4979,6 +4981,16 @@ async function projectQueuedDetail(client, attempt, worker, detail, postgresStor
   const screenshotPath = saveTaskScreenshot(attempt, listingId, detail.screenshot);
   if (screenshotPath) record.screenshotPath = screenshotPath;
   const inactive = INACTIVE_STATUSES.has(content.availabilityStatus);
+  let previousListing = null;
+  try {
+    if (postgresStore) {
+      const media = createMarketplaceListingMediaPostgresStore({ pool: client });
+      const listings = createMarketplaceHomepageListingsPostgresStore({ pool: client, mediaStore: media });
+      previousListing = await listings.getHomepageListing(listingId);
+    } else {
+      previousListing = getHomepageListing(client, listingId);
+    }
+  } catch {}
   if (postgresStore) {
     const media = createMarketplaceListingMediaPostgresStore({ pool: client });
     const listings = createMarketplaceHomepageListingsPostgresStore({ pool: client, mediaStore: media });
@@ -5009,6 +5021,15 @@ async function projectQueuedDetail(client, attempt, worker, detail, postgresStor
   const session = { ...worker, session_id: attempt.task.taskId };
   if (postgresStore) await postgresStore.projectRemoteWorkerEvent(session, event, payload, client);
   else projectRemoteWorkerEvent(client, session, event, payload);
+  return {
+    kind: 'detail',
+    listingId,
+    previousListing,
+    nextStatus: inactive ? content.availabilityStatus : 'done',
+    inactive,
+    detailRecord: record,
+    content,
+  };
 }
 
 // One listing event, trimmed for the activity list (the full content stays in the audit log).
@@ -5214,7 +5235,16 @@ async function projectTaskResults(client, attempt, worker, observations, detail,
     else if (projected?.outcome === 'existing_updated') updatedCount += 1;
     else if (projected?.outcome === 'existing_same') unchangedCount += 1;
   }
-  return { newCount, updatedCount, unchangedCount };
+  return {
+    kind: 'collect',
+    strategy,
+    source: site.source(),
+    query: String(attempt.task?.payload?.query || observations[0]?.query || '').trim(),
+    observedIds: [...seen],
+    newCount,
+    updatedCount,
+    unchangedCount,
+  };
 }
 
 function createServer(options) {
@@ -5226,31 +5256,101 @@ function createServer(options) {
   const remoteWorkerStore = createRemoteWorkerApiStore(options, db);
   const listingReadStore = createListingReadStore(options, db);
   const stopPurchaseHistoryMatchScanner = startPurchaseHistoryMatchScanner(db);
+  const taskHooks = options.taskHooks || createTaskHookRegistry();
+  if (!options.taskHooks) {
+    taskHooks.register(createSoldTrackerHook());
+  }
   let taskStore;
   const taskPostgresProjection = db.pool ? createRemoteWorkerPostgresStore({ pool: db.pool }) : null;
   function getTaskStore() {
     taskStore ||= openMarketplaceTaskStore({
       dbPath,
       pool: db.pool,
-      projectTaskResults: (client, task, worker, observations, detail) => projectTaskResults(
-        client, task, worker, observations, detail, taskPostgresProjection,
-      ),
-      projectTaskFailure: (client, task, worker, failure) => projectTaskFailure(client, task, worker, failure, Boolean(db.pool)),
+      projectTaskResults: async (client, task, worker, observations, detail) => {
+        const projected = await projectTaskResults(client, task, worker, observations, detail, taskPostgresProjection);
+        // Run post-projection lifecycle hooks after the transaction commits so hooks
+        // can safely query DB / enqueue follow-up tasks without deadlocking the lease tx.
+        if (projected?.kind === 'detail') {
+          setImmediate(() => {
+            void taskHooks.run('afterListingResolved', {
+              db,
+              postgres: Boolean(db.pool),
+              task: task?.task,
+              attempt: task,
+              worker,
+              listingId: projected.listingId,
+              previousListing: projected.previousListing,
+              nextStatus: projected.nextStatus,
+              inactive: projected.inactive,
+              detailRecord: projected.detailRecord,
+              content: projected.content,
+              submitResolveTasks,
+            });
+          });
+        } else if (projected?.kind === 'collect') {
+          setImmediate(() => {
+            void taskHooks.run('afterCollectBatch', {
+              db,
+              postgres: Boolean(db.pool),
+              task: task?.task,
+              attempt: task,
+              worker,
+              strategy: projected.strategy,
+              source: projected.source,
+              query: projected.query,
+              observedIds: projected.observedIds,
+              newCount: projected.newCount,
+              updatedCount: projected.updatedCount,
+              unchangedCount: projected.unchangedCount,
+              submitResolveTasks,
+            });
+          });
+        }
+        return projected;
+      },
+      projectTaskFailure: async (client, task, worker, failure) => {
+        await projectTaskFailure(client, task, worker, failure, Boolean(db.pool));
+        if (task?.task?.taskType === 'resolve_backlog_listing' && task?.task?.entityId) {
+          const listingId = String(task.task.entityId).trim();
+          setImmediate(() => {
+            void Promise.resolve(getListing(listingId))
+              .catch(() => null)
+              .then((previousListing) => taskHooks.run('afterListingResolveFailed', {
+                db,
+                postgres: Boolean(db.pool),
+                task: task.task,
+                attempt: task,
+                worker,
+                listingId,
+                previousListing,
+                error: failure?.error,
+                errorCode: failure?.errorCode,
+                willRetry: Boolean(failure?.willRetry),
+              }));
+          });
+        }
+      },
       onResolveQuerySchedule: async ({ scheduleId, envelope }) => {
         const payload = envelope?.payload || {};
         const queryText = String(payload.query || '').trim();
         const scope = String(payload.scope || 'unresolved').trim().toLowerCase();
         const limit = Math.min(Math.max(1, Number(payload.maxItems) || 50), RESOLVE_BATCH_MAX);
-        const force = scope === 'force';
+        const queryLimit = scope === 'recheck' ? Math.min(limit * 4, RESOLVE_BATCH_MAX) : limit;
         let ids = await getListingIdsByQueryAsync(db, {
           query: queryText,
           backlogOnly: scope === 'unresolved',
-          limit,
+          limit: queryLimit,
         });
-        ids = ids.slice(0, limit);
-        if (!ids.length) return { groupId: '', groupLabel: payload.workflowLabel || '', tasks: [], skipped: [], listingCount: 0 };
-        const groupLabel = String(payload.workflowLabel || (queryText ? `Scheduled: ${queryText.slice(0, 60)}` : `Scheduled resolve (${ids.length})`)).slice(0, 120);
-        return submitResolveTasks(ids, { force, batch: groupLabel, groupLabel, scheduleId });
+        const defaultLabel = String(payload.workflowLabel || (queryText ? `Scheduled: ${queryText.slice(0, 60)}` : `Scheduled resolve (${ids.length})`)).slice(0, 120);
+        const piped = await taskHooks.pipe(
+          'beforeResolveQuerySchedule',
+          { candidateIds: ids.slice(0, queryLimit), force: scope === 'force', groupLabel: defaultLabel },
+          { scheduleId, envelope, payload, db, postgres: Boolean(db.pool), limit },
+        );
+        const finalIds = (Array.isArray(piped.candidateIds) ? piped.candidateIds : []).slice(0, limit);
+        if (!finalIds.length) return { groupId: '', groupLabel: piped.groupLabel || '', tasks: [], skipped: [], listingCount: 0 };
+        const groupLabel = String(piped.groupLabel || defaultLabel).slice(0, 120);
+        return submitResolveTasks(finalIds, { force: Boolean(piped.force), batch: groupLabel, groupLabel, scheduleId });
       },
     }).then((store) => {
       taskWorkerWakeHooks.add(store.wake);

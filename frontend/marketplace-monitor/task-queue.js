@@ -19,7 +19,7 @@ const KINDS = {
   facebook_explore: { label: 'Facebook explore', needsQuery: true, defaultItems: 60, maxItems: 300, isExplore: true },
 };
 const SITE_LABELS = { facebook: 'Facebook', goofish: 'Goofish', resolve: 'All sites' };
-const KIND_LABELS = { search: 'Search', homepage: 'Homepage', explore: 'Explore', detail: 'Resolve', query: 'Resolve query' };
+const KIND_LABELS = { search: 'Search', homepage: 'Homepage', explore: 'Explore', detail: 'Resolve', query: 'Resolve query', group: 'Resolve group' };
 const INTERVAL_UNITS = [604800, 86400, 3600, 60, 1];
 const STRATEGY_LABELS = {
   ...Object.fromEntries(Object.entries(KINDS).map(([kind, { label }]) => [kind, label])),
@@ -153,7 +153,18 @@ function errorWithCode(code, message) {
   return `${label} — ${message}`;
 }
 
+function formatGroupResult(summary) {
+  if (!summary) return '—';
+  const parts = [`${summary.succeeded}/${summary.total} done`];
+  if (summary.running) parts.push(`${summary.running} running`);
+  if (summary.queued) parts.push(`${summary.queued} queued`);
+  if (summary.failed) parts.push(`${summary.failed} failed`);
+  if (summary.cancelled) parts.push(`${summary.cancelled} cancelled`);
+  return parts.join(' · ');
+}
+
 function taskResultLabel(run, { detailed = false } = {}) {
+  if (run?.isGroup && run.groupSummary) return formatGroupResult(run.groupSummary);
   if (run.lastError) return errorWithCode(run.lastErrorCode, run.lastError);
   const res = run.result;
   if (Number.isInteger(res?.count)) {
@@ -503,22 +514,51 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   // ---------------- the Tasks table: one page at a time from /api/task-runs, like Listings
   function remoteTaskTable() {
     const filters = root.querySelector('[data-task-run-filters]');
+    const presetBar = root.querySelector('[data-task-run-presets]');
+    const presetButtons = presetBar ? [...presetBar.querySelectorAll('[data-task-preset]')] : [];
+    const sinceButtons = presetBar ? [...presetBar.querySelectorAll('[data-task-since]')] : [];
+    const groupedBtn = presetBar ? presetBar.querySelector('[data-task-run-grouped]') : null;
     const count = root.querySelector('[data-task-run-count]');
-    const state = { q: '', status: '', site: '', kind: '' };
+    const state = { q: '', status: '', site: '', kind: '', preset: '', since: '', grouped: true };
     let table;
     let built = false;
     let reloading = null;
     let typing;
 
+    function syncPresetButtons() {
+      for (const btn of presetButtons) {
+        const active = (btn.dataset.taskPreset || '') === state.preset;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      }
+      for (const btn of sinceButtons) {
+        const active = (btn.dataset.taskSince || '') === state.since;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      }
+      if (groupedBtn) {
+        groupedBtn.classList.toggle('is-active', state.grouped);
+        groupedBtn.setAttribute('aria-pressed', String(state.grouped));
+        groupedBtn.textContent = state.grouped ? 'Grouped' : 'Flat';
+      }
+    }
+
     async function request(_url, _config, params = {}) {
       const search = new URLSearchParams({ page: String(params.page || 1), size: String(params.size || 25) });
-      for (const [name, value] of Object.entries(state)) if (value) search.set(name, value);
+      for (const [name, value] of Object.entries(state)) {
+        if (name === 'grouped') {
+          if (value) search.set('grouped', '1');
+        } else if (value) {
+          search.set(name, value);
+        }
+      }
       const sorter = (Array.isArray(params.sort) ? params.sort : [])[0];
       if (sorter) { search.set('sort', sorter.field); search.set('dir', sorter.dir === 'asc' ? 'asc' : 'desc'); }
       const payload = await fetchJson(`/api/task-runs?${search}`);
-      const filtered = Object.values(state).some(Boolean);
+      const filtered = Boolean(state.q || state.status || state.site || state.kind || state.preset || state.since);
+      const unit = payload.grouped ? (payload.total === 1 ? 'item' : 'items') : (payload.total === 1 ? 'task' : 'tasks');
       count.textContent = payload.total
-        ? `${payload.total} ${payload.total === 1 ? 'task' : 'tasks'}${filtered ? ' match' : ''} · page ${payload.page} of ${payload.lastPage}`
+        ? `${payload.total} ${unit}${filtered ? ' match' : ''} · page ${payload.page} of ${payload.lastPage}`
         : filtered ? 'No tasks match.' : '';
       return { data: (payload.tasks || []).map(runRow), last_page: payload.lastPage, last_row: payload.total };
     }
@@ -542,7 +582,11 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
         columnHeaderSortMulti: false,
         initialSort: [{ column: 'createdAt', dir: 'desc' }],
       });
-      table.on('rowClick', (_event, row) => openDetails(row.getData().id));
+      table.on('rowClick', (_event, row) => {
+        const data = row.getData();
+        if (data.isGroup && data.groupId) void openGroupDetails(data);
+        else void openDetails(data.id);
+      });
       table.on('tableBuilt', () => { built = true; taskElement.setAttribute('role', 'table'); });
     }
 
@@ -561,6 +605,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
 
     function readFilters() {
       const next = {
+        ...state,
         q: filters.elements.namedItem('q').value.trim(),
         status: filters.elements.namedItem('status').value,
         site: filters.elements.namedItem('site').value,
@@ -570,10 +615,43 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       Object.assign(state, next);
       void reload({ first: true });
     }
+    for (const btn of presetButtons) {
+      btn.addEventListener('click', () => {
+        const nextPreset = btn.dataset.taskPreset || '';
+        if (state.preset === nextPreset) return;
+        state.preset = nextPreset;
+        syncPresetButtons();
+        void reload({ first: true });
+      });
+    }
+    for (const btn of sinceButtons) {
+      btn.addEventListener('click', () => {
+        const nextSince = btn.dataset.taskSince || '';
+        if (state.since === nextSince) return;
+        state.since = nextSince;
+        syncPresetButtons();
+        void reload({ first: true });
+      });
+    }
+    if (groupedBtn) {
+      groupedBtn.addEventListener('click', () => {
+        state.grouped = !state.grouped;
+        syncPresetButtons();
+        void reload({ first: true });
+      });
+    }
     filters.addEventListener('submit', (event) => { event.preventDefault(); clearTimeout(typing); readFilters(); });
     filters.addEventListener('change', () => { clearTimeout(typing); readFilters(); });
     filters.elements.namedItem('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(readFilters, 300); });
-    filters.addEventListener('reset', () => { clearTimeout(typing); setTimeout(readFilters, 0); });
+    filters.addEventListener('reset', () => {
+      clearTimeout(typing);
+      state.preset = '';
+      state.since = '';
+      state.grouped = true;
+      syncPresetButtons();
+      setTimeout(readFilters, 0);
+    });
+    syncPresetButtons();
 
     return {
       update() { if (!table) build(); else void reload(); },
@@ -582,6 +660,42 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   }
 
   function runRow(run) {
+    if (run?.isGroup && run.groupSummary) {
+      const g = run.groupSummary;
+      const activeCount = (g.queued || 0) + (g.running || 0);
+      return {
+        id: run.task.taskId,
+        isGroup: true,
+        groupId: g.groupId,
+        groupSummary: g,
+        ref: g.groupId,
+        label: shorten(`${g.label} (${g.total} tasks)`, 90),
+        kind: 'Resolve group',
+        site: marketplaceOf(run.task),
+        createdAt: run.createdAt,
+        startedAt: run.startedAt,
+        endedAt: run.endedAt,
+        status: TASK_STATES[run.status] || run.status,
+        worker: run.workerId || (activeCount > 0 ? 'Active batch' : '—'),
+        result: formatGroupResult(g),
+        actions: [
+          ...(canWrite && activeCount > 0
+            ? [{
+              label: 'Cancel group',
+              url: '/api/resolve-groups/' + encodeURIComponent(g.groupId) + '/cancel',
+              done: `Cancelled remaining tasks in ${g.groupId}.`,
+            }]
+            : []),
+          ...(canWrite && g.failed > 0
+            ? [{
+              label: 'Retry failed',
+              url: '/api/resolve-groups/' + encodeURIComponent(g.groupId) + '/retry-failed',
+              done: (payload) => `Re-queued ${payload?.listingCount || 0} failed tasks in ${g.groupId}.`,
+            }]
+            : []),
+        ],
+      };
+    }
     const worker = workers.find((entry) => entry.sessionId === run.sessionId);
     const marketplace = marketplaceOf(run.task);
     const payload = run.task?.payload || {};
@@ -1356,6 +1470,130 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     }
     table.append(body);
     return table;
+  }
+
+  async function openGroupDetails(groupRow) {
+    const groupId = String(groupRow?.groupId || '').trim();
+    if (!groupId) return;
+    dialog.replaceChildren(el('p', 'process-meta', `Loading resolve group ${groupId}…`));
+    if (!dialog.open) dialog.showModal();
+    let payload;
+    try {
+      payload = await fetchJson(`/api/task-runs?groupId=${encodeURIComponent(groupId)}&size=200&sort=createdAt&dir=desc`);
+    } catch (error) {
+      dialog.replaceChildren(el('p', 'process-meta', `Could not load resolve group ${groupId}. ${error.message}`), closeButton());
+      return;
+    }
+    const children = Array.isArray(payload?.tasks) ? payload.tasks : [];
+    const summary = groupRow.groupSummary || {
+      groupId,
+      label: groupRow.label || groupId,
+      total: children.length,
+      queued: children.filter((c) => c.status === 'queued').length,
+      running: children.filter((c) => ['leased', 'running', 'syncing'].includes(c.status)).length,
+      succeeded: children.filter((c) => c.status === 'succeeded').length,
+      failed: children.filter((c) => c.status === 'failed').length,
+      cancelled: children.filter((c) => c.status === 'cancelled').length,
+    };
+    const activeCount = (summary.queued || 0) + (summary.running || 0);
+    const head = el('div', 'task-details-head');
+    const headActions = el('div', 'task-details-head-actions');
+    const statusBanner = el('div', 'view-progress-banner');
+    statusBanner.setAttribute('role', 'status');
+    statusBanner.dataset.tone = activeCount > 0 ? 'processing' : (summary.failed > 0 && !summary.succeeded ? 'error' : 'done');
+    statusBanner.textContent = formatGroupResult(summary);
+
+    if (canWrite && activeCount > 0) {
+      const cancelBtn = el('button', 'secondary', 'Cancel group');
+      cancelBtn.type = 'button';
+      cancelBtn.addEventListener('click', async () => {
+        cancelBtn.disabled = true;
+        try {
+          await fetchJson(`/api/resolve-groups/${encodeURIComponent(groupId)}/cancel`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+          statusBanner.dataset.tone = 'done';
+          statusBanner.textContent = `Cancelled remaining tasks in ${groupId}.`;
+          status.textContent = statusBanner.textContent;
+          if (inFlight) await inFlight;
+          await refresh();
+        } catch (error) {
+          statusBanner.dataset.tone = 'error';
+          statusBanner.textContent = error.message;
+        } finally {
+          cancelBtn.disabled = false;
+        }
+      });
+      headActions.append(cancelBtn);
+    }
+    if (canWrite && summary.failed > 0) {
+      const retryBtn = el('button', 'secondary', 'Retry failed');
+      retryBtn.type = 'button';
+      retryBtn.addEventListener('click', async () => {
+        retryBtn.disabled = true;
+        try {
+          const retried = await fetchJson(`/api/resolve-groups/${encodeURIComponent(groupId)}/retry-failed`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+          statusBanner.dataset.tone = 'done';
+          statusBanner.textContent = `Re-queued ${retried?.listingCount || 0} failed tasks in ${groupId}.`;
+          status.textContent = statusBanner.textContent;
+          if (inFlight) await inFlight;
+          await refresh();
+        } catch (error) {
+          statusBanner.dataset.tone = 'error';
+          statusBanner.textContent = error.message;
+        } finally {
+          retryBtn.disabled = false;
+        }
+      });
+      headActions.append(retryBtn);
+    }
+    headActions.append(closeButton());
+    head.append(el('h3', '', `${groupId} ${shorten(summary.label || groupId, 90)}`), headActions);
+
+    const filterBar = el('div', 'task-group-filter-bar');
+    const pills = el('div', 'task-preset-group');
+    const allBtn = el('button', 'secondary task-preset-pill is-active', `All (${children.length})`);
+    allBtn.type = 'button';
+    const failedCount = children.filter((c) => c.status === 'failed').length;
+    const failedBtn = el('button', 'secondary task-preset-pill', `Failed only (${failedCount})`);
+    failedBtn.type = 'button';
+    pills.append(allBtn, failedBtn);
+    filterBar.append(pills, el('span', 'process-meta', 'Click any task to inspect attempts & events'));
+
+    const table = el('table', 'task-details-table task-group-children-table');
+    table.setAttribute('aria-label', 'Group tasks');
+    table.append(Object.assign(el('thead'), { innerHTML: '<tr><th>ID</th><th>Task</th><th>Status</th><th>Worker</th><th>Result</th></tr>' }));
+    const tbody = el('tbody');
+    table.append(tbody);
+
+    let failedOnly = false;
+    function drawChildren() {
+      allBtn.classList.toggle('is-active', !failedOnly);
+      failedBtn.classList.toggle('is-active', failedOnly);
+      const visible = failedOnly ? children.filter((c) => c.status === 'failed') : children;
+      tbody.replaceChildren();
+      if (!visible.length) {
+        tbody.append(Object.assign(el('tr'), { innerHTML: '<td colspan="5">No tasks match.</td>' }));
+        return;
+      }
+      for (const child of visible) {
+        const tr = el('tr');
+        tr.append(
+          el('td', 'task-ref', child.ref || ''),
+          el('td', '', shorten(child.label || queryLabel(child.task), 70)),
+          el('td', '', TASK_STATES[child.status] || child.status),
+          el('td', '', child.workerId || '—'),
+          el('td', '', taskResultLabel(child)),
+        );
+        tr.addEventListener('click', () => void openDetails(child.task.taskId));
+        tbody.append(tr);
+      }
+    }
+    allBtn.addEventListener('click', () => { failedOnly = false; drawChildren(); });
+    failedBtn.addEventListener('click', () => { failedOnly = true; drawChildren(); });
+    drawChildren();
+
+    const stickyHead = el('div', 'modal-sticky-head');
+    stickyHead.append(head, statusBanner);
+    dialog.replaceChildren(stickyHead, filterBar, table);
   }
 
   async function openDetails(taskId) {

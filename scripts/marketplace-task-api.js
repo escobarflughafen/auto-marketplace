@@ -342,16 +342,24 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
       }
 
       if (method === 'GET' && pathname === '/api/task-runs') {
-        // one page of the task history, for the Tasks table (search, filters, sort, pager)
+        // one page of the task history, for the Tasks table (search, filters, presets, grouping, sort, pager)
         const params = url.searchParams;
         const status = params.get('status') || '';
         const site = params.get('site') || '';
         const kind = params.get('kind') || '';
+        const preset = params.get('preset') || '';
+        const since = params.get('since') || '';
+        const groupId = params.get('groupId') || '';
+        const grouped = params.get('grouped') === '1' || params.get('grouped') === 'true';
         if (status && !TASK_STATUS_FILTERS.has(status)) throw badRequest('Unknown task status.');
         if (site && !/^[a-z]{1,20}$/.test(site)) throw badRequest('Unknown site.');
         if (kind && !/^[a-z]{1,20}$/.test(kind)) throw badRequest('Unknown task kind.');
+        if (preset && !['all', 'collections', 'resolves', 'sold_checks', 'attention'].includes(preset)) throw badRequest('Unknown task preset.');
+        if (since && !['24h', '7d', '30d', 'all'].includes(since)) throw badRequest('Unknown time window.');
+        if (groupId && !/^[a-zA-Z0-9_-]{1,80}$/.test(groupId)) throw badRequest('Invalid group ID.');
         const result = await (await getStore()).queryTasks({
-          text: params.get('q') || '', status, site, kind,
+          text: params.get('q') || '', status, site, kind, preset: preset === 'all' ? '' : preset,
+          since: since === 'all' ? '' : since, groupId, grouped,
           sort: params.get('sort') || 'createdAt', dir: params.get('dir') || 'desc',
           page: params.get('page') || 1, size: params.get('size') || 25,
         });

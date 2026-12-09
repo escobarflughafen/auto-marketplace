@@ -4376,6 +4376,51 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   gap: 8px;
   flex-shrink: 0;
 }
+.task-history-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 8px 0 10px;
+}
+.task-preset-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0;
+}
+.task-preset-pill {
+  border-radius: 0;
+  border: 1px solid var(--border);
+  margin-left: -1px;
+  padding: 5px 10px;
+  font-size: 12px;
+  line-height: 1.2;
+}
+.task-preset-group .task-preset-pill:first-child {
+  margin-left: 0;
+}
+.task-preset-pill.is-active {
+  background: var(--key-orange);
+  color: #111;
+  border-color: var(--key-orange);
+  font-weight: 700;
+  position: relative;
+  z-index: 1;
+}
+.task-group-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 10px 0 8px;
+}
+.task-group-children-table tbody tr {
+  cursor: pointer;
+}
+.task-group-children-table tbody tr:hover {
+  background: var(--surface-alt, rgba(255, 255, 255, 0.04));
+}
 .task-details-head h3 {
   margin: 0;
   font-size: 15px;
