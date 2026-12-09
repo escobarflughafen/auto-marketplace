@@ -436,7 +436,7 @@ function createSoldTrackerHook({
         const toQueue = absentIds.slice(0, budget);
         if (toQueue.length) {
           const groupLabel = `Sold check (absent): ${normalizedQuery.slice(0, 80)}`;
-          const result = await submitResolveTasks(toQueue, { force: true, batch: groupLabel, groupLabel });
+          const result = await submitResolveTasks(toQueue, { force: true, batch: groupLabel, groupLabel, origin: { kind: 'hook', hook: 'sold-tracker', label: 'Sold tracker: absent from fresh results' } });
           queued = Number(result?.listingCount || toQueue.length);
           consumeBudget(queued, now);
         }

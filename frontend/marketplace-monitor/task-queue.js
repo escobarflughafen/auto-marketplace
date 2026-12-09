@@ -522,6 +522,11 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const taskColumns = [
     { ...refColumn, headerSort: false },
     { title: 'Task', field: 'label', minWidth: 170, widthGrow: 2, formatter: 'textarea', headerSort: false },
+    { title: 'Origin', field: 'origin', minWidth: 130, headerSort: false, formatter: (cell) => {
+      const span = el('span', 'task-origin', cell.getValue() || '—');
+      span.title = cell.getRow().getData().originLong || '';
+      return span;
+    } },
     { title: 'Kind', field: 'kind', minWidth: 110 },
     { title: 'Site', field: 'site', minWidth: 100 },
     { title: 'Status', field: 'status', minWidth: 110 },
@@ -576,8 +581,59 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
 
   // the schedule being edited stays marked in the list while its dialog is open
   const scheduleTable = taskTable(scheduleElement, scheduleColumns, 'No schedules yet.', null, {
-    rowFormatter: (row) => row.getElement().classList.toggle('is-editing', Boolean(editing && row.getData()?.id === editing.id)),
+    rowFormatter: (row) => {
+      const id = row.getData()?.id;
+      row.getElement().classList.toggle('is-editing', Boolean(editing && id === editing.id));
+      row.getElement().classList.toggle('is-flash', Boolean(flashScheduleId && id === flashScheduleId));
+    },
   });
+
+  // Where a task came from (taskOrigin on the server), for the history list and task details.
+  // -> { short, long, scheduleId (if the schedule still exists) }
+  const HOOK_LABELS = { 'sold-tracker': 'Sold tracker' };
+  function taskOriginText(run) {
+    const origin = run?.origin || {};
+    const schedule = origin.scheduleId ? (lastPayload?.schedules || []).find((entry) => entry.id === origin.scheduleId) : null;
+    const scheduleName = schedule ? (schedule.label || queryLabel(schedule.task)) : (origin.label || '');
+    const scheduleBits = (ref) => [ref, scheduleName && `“${shorten(scheduleName, 60)}”`, schedule ? intervalLabel(schedule.intervalMs).toLowerCase() : 'schedule deleted'].filter(Boolean).join(' · ');
+    const ref = origin.scheduleRef || 'a schedule';
+    switch (origin.kind) {
+      case 'schedule':
+        return { short: `Schedule ${ref}`, long: `Schedule ${scheduleBits(ref)}${origin.groupId ? ` · batch ${origin.groupId}` : ''}`, scheduleId: schedule ? schedule.id : '' };
+      case 'schedule_run_now':
+        return { short: `Run now · ${ref}`, long: `Run now on schedule ${scheduleBits(ref)}`, scheduleId: schedule ? schedule.id : '' };
+      case 'resolve_batch':
+        return { short: `Batch ${origin.groupId || ''}`.trim(), long: `Resolve batch ${origin.groupId || ''}${origin.groupLabel && origin.groupLabel !== origin.groupId ? ` · ${origin.groupLabel}` : ''} (from Listings)`, scheduleId: '' };
+      case 'resolve':
+        return { short: 'Listing Resolve', long: 'Resolve on a listing', scheduleId: '' };
+      case 'tasks_page':
+        return { short: 'Tasks page', long: 'Queued from the Tasks page', scheduleId: '' };
+      case 'api':
+        return { short: 'API', long: 'Queued through the API', scheduleId: '' };
+      case 'add_links':
+        return { short: 'Add Links', long: `Add Links & Groups${origin.groupLabel ? ` · ${origin.groupLabel}` : ''}`, scheduleId: '' };
+      case 'hook': {
+        const name = HOOK_LABELS[origin.hook] || origin.hook || 'hook';
+        return { short: `Hook · ${name}`, long: `${origin.label || `Hook: ${name}`}${origin.groupId ? ` · batch ${origin.groupId}` : ''}`, scheduleId: '' };
+      }
+      default:
+        return { short: '—', long: 'Not recorded', scheduleId: '' };
+    }
+  }
+
+  // Show a schedule in the Schedules list: switch there, scroll to it, mark it for a moment.
+  let flashScheduleId = '';
+  let flashTimer;
+  function showSchedule(scheduleId) {
+    switchTimelineTab('schedules');
+    flashScheduleId = scheduleId;
+    scheduleTable.reformat();
+    requestAnimationFrame(() => {
+      scheduleElement.querySelector('.tabulator-row.is-flash')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => { flashScheduleId = ''; scheduleTable.reformat(); }, 4000);
+  }
   const taskRunTable = remoteTaskTable();
 
   // ---------------- the Tasks table: one page at a time from /api/task-runs, like Listings
@@ -739,6 +795,8 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
         groupSummary: g,
         ref: g.groupId,
         label: shorten(`${g.label} (${g.total} tasks)`, 90),
+        origin: /^sold check/i.test(g.label || '') ? 'Hook · Sold tracker' : `Batch ${g.groupId}`,
+        originLong: `Resolve batch ${g.groupId} · ${g.label}`,
         kind: 'Resolve group',
         site: marketplaceOf(run.task),
         createdAt: run.createdAt,
@@ -781,6 +839,8 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       id: run.task.taskId,
       ref: run.ref || '',
       label: shorten(label, 90),
+      origin: taskOriginText(run).short,
+      originLong: taskOriginText(run).long,
       kind: kindLabel(run.task),
       site: marketplace,
       createdAt: run.createdAt,
@@ -1737,11 +1797,21 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       ...(run.status === 'queued' && Date.parse(run.readyAt) > Date.parse(run.createdAt) ? [['Available at', dateLabel(run.readyAt)]] : []),
       ['Started', dateLabel(run.startedAt)],
       ['Ended', dateLabel(run.endedAt)],
-      ['Schedule', run.scheduleId ? (lastPayload?.schedules || []).find((schedule) => schedule.id === run.scheduleId)?.ref || 'deleted or unknown' : 'none (queued once)'],
       ['Result', taskResultLabel(run, { detailed: true })],
       ['Task ID', run.task.taskId],
     ];
     for (const [term, value] of facts) meta.append(el('dt', '', term), el('dd', '', value));
+    // where it came from, with a way to the schedule that made it
+    const origin = taskOriginText(run);
+    const originValue = el('dd', 'task-details-origin', origin.long);
+    if (origin.scheduleId) {
+      const showButton = el('button', 'secondary task-origin-link', 'Show schedule');
+      showButton.type = 'button';
+      showButton.addEventListener('click', () => { dialog.close(); showSchedule(origin.scheduleId); });
+      originValue.append(' ', showButton);
+    }
+    meta.insertBefore(originValue, meta.children[6] || null);   // after Kind, Site, Status
+    meta.insertBefore(el('dt', '', 'Origin'), originValue);
     if (run.browserProfileId) {
       const browser = el('dd');
       browser.append(taskLiveLink(run.browserProfileId));

@@ -5982,3 +5982,15 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--panel);
 }
 .tabulator .tabulator-row.is-editing { box-shadow: inset 0 0 0 2px var(--accent); }
+
+/* Where a task came from: the history column, and the details row with its way to the schedule.
+   A schedule reached from a task is marked in the list for a moment. */
+.task-origin { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-details-origin { overflow-wrap: anywhere; }
+.task-origin-link { margin-left: 6px; padding: 2px 8px; font-size: 12px; }
+.tabulator .tabulator-row.is-flash,
+.tabulator .tabulator-row.is-flash .tabulator-cell {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--panel);
+  transition: background-color 0.4s ease;
+}
+.tabulator .tabulator-row.is-flash { box-shadow: inset 0 0 0 2px var(--accent); }

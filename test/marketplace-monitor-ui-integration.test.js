@@ -1235,3 +1235,66 @@ test('editing a schedule on a wide screen opens a dialog with its next run, mark
     await mockServer.close();
   }
 });
+
+test('a task shows where it came from, and leads back to the schedule that made it', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(5_000);
+  const schedule = {
+    id: 'sched-van', ref: 'S-VAN001', label: 'pentax 67, mamiya 7',
+    task: { strategy: 'facebook_explore', payload: { query: 'pentax 67, mamiya 7', area: 'vancouver' } },
+    intervalMs: 900_000, nextRunAt: new Date(Date.now() + 600_000).toISOString(), enabled: true, latestTask: { status: 'succeeded' },
+  };
+  const run = (taskId, label, origin, extra = {}) => ({
+    ref: `T-${taskId.toUpperCase()}`, label, status: 'succeeded', createdAt: '2026-12-09T08:00:00Z', origin,
+    task: { taskId, taskType: 'collect_search_results', strategy: 'facebook_explore', payload: { query: label } }, ...extra,
+  });
+  const tasks = [
+    run('auto1', 'Scheduled pentax run', { kind: 'schedule', scheduleId: 'sched-van', scheduleRef: 'S-VAN001', label: 'pentax 67, mamiya 7' }, { scheduleId: 'sched-van' }),
+    run('hand1', 'Run now pentax', { kind: 'schedule_run_now', scheduleId: 'sched-van', scheduleRef: 'S-VAN001' }, { scheduleId: 'sched-van' }),
+    run('hook1', 'Resolve sold camera', { kind: 'hook', hook: 'sold-tracker', groupId: 'RG-SOLD01', groupLabel: 'Sold check (absent): pentax 67' }),
+    run('page1', 'Queued leica', { kind: 'tasks_page' }),
+    run('gone1', 'Old schedule run', { kind: 'schedule', scheduleId: 'sched-gone', scheduleRef: 'S-GONE01', derived: true }, { scheduleId: 'sched-gone' }),
+  ];
+  try {
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [], schedules: [schedule], timeline: { attempts: [] }, workers: [], canWrite: true } }));
+    await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks, total: tasks.length, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+    await page.route(/\/api\/tasks\/auto1\?/, (route) => route.fulfill({ json: { task: tasks[0], attempts: [], events: [] } }));
+    await page.route(/\/api\/tasks\/gone1\?/, (route) => route.fulfill({ json: { task: tasks[4], attempts: [], events: [] } }));
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'S-VAN001' }).waitFor();
+    await page.getByRole('tab', { name: 'Task History' }).click();
+
+    const history = page.getByRole('table', { name: 'Tasks' });
+    const originOf = (text) => history.getByRole('row').filter({ hasText: text }).locator('.task-origin').textContent();
+    await history.getByRole('row').filter({ hasText: 'Scheduled pentax run' }).waitFor();
+    assert.equal(await originOf('Scheduled pentax run'), 'Schedule S-VAN001');
+    assert.equal(await originOf('Run now pentax'), 'Run now · S-VAN001');
+    assert.equal(await originOf('Resolve sold camera'), 'Hook · Sold tracker');
+    assert.equal(await originOf('Queued leica'), 'Tasks page');
+    assert.match(await history.getByRole('row').filter({ hasText: 'Scheduled pentax run' }).locator('.task-origin').getAttribute('title'), /S-VAN001 · “pentax 67, mamiya 7” · every 15 min/);
+
+    // a deleted schedule is named, with nothing to jump to
+    await history.getByRole('row').filter({ hasText: 'Old schedule run' }).getByText('Old schedule run').click();
+    const details = page.getByRole('dialog', { name: 'Task details' });
+    await details.getByText(/Schedule S-GONE01 · schedule deleted/).waitFor();
+    assert.equal(await details.getByRole('button', { name: 'Show schedule' }).count(), 0);
+    await page.keyboard.press('Escape');
+    await details.waitFor({ state: 'hidden' });
+
+    // from a scheduled run to its schedule
+    await history.getByRole('row').filter({ hasText: 'Scheduled pentax run' }).getByText('Scheduled pentax run').click();
+    await details.getByText(/Schedule S-VAN001 · “pentax 67, mamiya 7” · every 15 min/).waitFor();
+    await details.getByRole('button', { name: 'Show schedule' }).click();
+    await details.waitFor({ state: 'hidden' });
+    const scheduleRow = page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'S-VAN001' });
+    await scheduleRow.waitFor();
+    assert.equal(await scheduleRow.evaluate((element) => element.classList.contains('is-flash')), true, 'the schedule is marked');
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});

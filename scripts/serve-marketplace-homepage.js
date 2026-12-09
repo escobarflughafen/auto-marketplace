@@ -5373,7 +5373,7 @@ function createServer(options) {
 
   // One listing to resolve, as a task: preferring the browser that saw it, and never two
   // active resolves of one listing.
-  async function submitListingResolveTask(listing, { batch = '', groupId = '', groupLabel = '', scheduleId = null } = {}) {
+  async function submitListingResolveTask(listing, { batch = '', groupId = '', groupLabel = '', scheduleId = null, origin = null } = {}) {
     const listingId = listing.listing_id;
     const kind = classifyListingUrl(listing.href);
     if (kind.type !== 'detail' || kind.listingId !== listingId || !['goofish', 'facebook'].includes(kind.site)) {
@@ -5398,6 +5398,8 @@ function createServer(options) {
         listing: { listing_id: listingId, source: listing.source, href: kind.href, card_title: String(listing.card_title || '').slice(0, 500) },
         ...(labelText ? { batch: labelText.slice(0, 80) } : {}),
         ...(groupId ? { groupId: String(groupId).slice(0, 80), groupLabel: labelText || String(groupId).slice(0, 80) } : {}),
+        // what asked for it (see taskOrigin): a schedule, a hook, Add Links, or a person's Resolve
+        origin: origin || (scheduleId != null ? { kind: 'schedule' } : groupId ? { kind: 'resolve_batch' } : { kind: 'resolve' }),
       },
     }, {
       scheduleId,
@@ -5409,7 +5411,7 @@ function createServer(options) {
   }
 
   // Many listings: skip ones resolved in the last day unless forced, and cap the batch.
-  async function submitResolveTasks(listingIds, { force = false, batch = '', groupId = '', groupLabel = '', scheduleId = null } = {}) {
+  async function submitResolveTasks(listingIds, { force = false, batch = '', groupId = '', groupLabel = '', scheduleId = null, origin = null } = {}) {
     const ids = normalizeListingIds(listingIds);
     if (ids.length > RESOLVE_BATCH_MAX) {
       throw Object.assign(new Error(`At most ${RESOLVE_BATCH_MAX} listings can be resolved at once (${ids.length} asked). Narrow the query or select fewer.`), { statusCode: 400 });
@@ -5427,7 +5429,7 @@ function createServer(options) {
         continue;
       }
       try {
-        tasks.push(await submitListingResolveTask(listing, { batch: resolvedLabel, groupId: resolvedGroupId, groupLabel: resolvedLabel, scheduleId }));
+        tasks.push(await submitListingResolveTask(listing, { batch: resolvedLabel, groupId: resolvedGroupId, groupLabel: resolvedLabel, scheduleId, origin }));
       } catch (error) {
         skipped.push({ listingId, reason: error.message });
       }
@@ -5469,7 +5471,7 @@ function createServer(options) {
       try {
         if (entry.action === 'resolve') {
           const listing = await ensureListingForUrl(entry);
-          const { tasks, skipped } = await submitResolveTasks([entry.listingId], { force: body.force === true, batch });
+          const { tasks, skipped } = await submitResolveTasks([entry.listingId], { force: body.force === true, batch, origin: { kind: 'add_links' } });
           results.push(tasks[0]
             ? { ...entry, task: { taskId: tasks[0].task.taskId, ref: tasks[0].ref, status: tasks[0].status }, title: listing?.card_title || listing?.detail_title || '' }
             : { ...entry, action: 'skipped', reason: skipped[0]?.reason || 'Not queued.' });
@@ -5482,6 +5484,7 @@ function createServer(options) {
             ...(Number.isInteger(body.maxItems) ? { maxItems: body.maxItems } : {}),
           });
           task.payload.batch = batch.slice(0, 80);
+          task.payload.origin = { kind: 'add_links' };
           const submitted = await store.submit(task);
           results.push({ ...entry, task: { taskId: submitted.task.taskId, ref: submitted.ref, status: submitted.status } });
         } else {
