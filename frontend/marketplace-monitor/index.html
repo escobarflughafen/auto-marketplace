@@ -31,7 +31,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=listings-drawer-20261208">
+  <link rel="stylesheet" href="/app/styles.css?v=cols-highlight-20261209">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -116,54 +116,42 @@
           <div class="results-meta" id="resultsMeta"></div>
           <!-- on a phone the actions fold into a drawer at the side, opened from this tab -->
           <button type="button" class="results-bulk-handle" id="resultsBulkHandle" aria-controls="resultsBulkBar" aria-expanded="false" title="{{t:index.listingActions}}">
-            <span aria-hidden="true">‹</span><span class="results-bulk-handle-label">{{t:index.listingActionsShort}}</span>
-            <span class="results-bulk-handle-count" id="resultsBulkHandleCount" hidden></span>
+            <span class="results-bulk-handle-tab"><span aria-hidden="true">‹</span><span class="results-bulk-handle-label">{{t:index.listingActionsShort}}</span>
+            <span class="results-bulk-handle-count" id="resultsBulkHandleCount" hidden></span></span>
           </button>
           <div class="results-bulk-bar" id="resultsBulkBar" role="toolbar" aria-label="{{t:index.bulkResolveActions}}">
+            <div class="results-bulk-inner">
             <div class="results-bulk-drawer-head">
               <strong>{{t:index.listingActions}}</strong>
-              <button type="button" class="secondary results-bulk-btn" id="resultsBulkClose">{{t:index.close}}</button>
+              <button type="button" class="secondary results-bulk-btn results-bulk-fold" id="resultsBulkClose" title="{{t:index.close}}" aria-label="{{t:index.close}}"><span class="results-bulk-fold-text">{{t:index.close}}</span><span class="results-bulk-fold-icon" aria-hidden="true">›</span></button>
             </div>
-            <div class="results-bulk-left">
-              <button type="button" class="secondary results-bulk-btn" id="toggleSelectModeButton">{{t:index.select}}</button>
-              <div class="results-selection-controls" id="resultsSelectionControls" hidden>
-                <button type="button" class="secondary results-bulk-btn" id="selectPageListingsButton">{{t:common.page}}</button>
-                <button type="button" class="secondary results-bulk-btn" id="clearSelectedListingsButton">{{t:index.clear}}</button>
-                <span class="process-meta results-selected-count" id="selectedListingsCount">{{t:index.n0Selected}}</span>
-                <button type="button" class="results-bulk-btn" id="resultsResolveSelectedButton" disabled>{{t:index.resolveSelected}}</button>
+            <div class="process-meta results-bulk-status" id="resultsBulkStatus" role="status" hidden></div>
+            <section class="bulk-section" aria-labelledby="bulkResolveHeading">
+              <div class="bulk-section-head">
+                <span class="bulk-section-title" id="bulkResolveHeading">{{t:index.bulkResolveTitle}}</span>
+                <span class="bulk-section-meta" id="resultsBulkMatchCount"></span>
               </div>
-            </div>
-            <div class="results-bulk-right">
-              <div class="results-popover-wrap" id="bulkOptionsWrap">
-                <button type="button" class="secondary results-bulk-btn results-options-btn" id="bulkOptionsToggleButton" aria-expanded="false" aria-controls="bulkOptionsPopover" title="{{t:index.resolveScopeAndCap}}">
-                  <span class="results-options-text" id="bulkOptionsSummary">{{t:index.unresolved50}}</span><span aria-hidden="true"> ▾</span>
-                </button>
-                <div class="results-popover" id="bulkOptionsPopover" hidden role="region" aria-label="{{t:index.resolveOptions}}">
-                  <label class="results-popover-field">{{t:index.scope}}
-                    <select id="bulkResolveScope">
-                      <option value="unresolved" selected>{{t:index.unresolved}}</option>
-                      <option value="all">{{t:index.allSkip24h}}</option>
-                      <option value="force">{{t:index.forceAll}}</option>
-                    </select>
-                  </label>
-                  <label class="results-popover-field">{{t:index.maxPerRun}}
-                    <select id="bulkResolveLimit">
-                      <option value="25">25</option>
-                      <option value="50" selected>50</option>
-                      <option value="100">100</option>
-                      <option value="200">200</option>
-                    </select>
-                  </label>
-                </div>
+              <div class="bulk-fields">
+                <label class="bulk-field">{{t:index.scope}}
+                  <select id="bulkResolveScope">
+                    <option value="unresolved" selected>{{t:index.unresolved}}</option>
+                    <option value="all">{{t:index.allSkip24h}}</option>
+                    <option value="force">{{t:index.forceAll}}</option>
+                  </select>
+                </label>
+                <label class="bulk-field bulk-field-narrow">{{t:index.maxPerRun}}
+                  <select id="bulkResolveLimit">
+                    <option value="25">25</option>
+                    <option value="50" selected>50</option>
+                    <option value="100">100</option>
+                    <option value="200">200</option>
+                  </select>
+                </label>
               </div>
-              <div class="results-popover-wrap" id="columnsWrap">
-                <button type="button" class="secondary results-bulk-btn" id="columnsToggleButton" aria-expanded="false" aria-controls="columnsPopover" title="{{t:index.chooseColumns}}">{{t:index.columns}}</button>
-                <div class="results-popover column-prefs" id="columnsPopover" hidden role="region" aria-label="{{t:index.chooseColumns}}"></div>
-              </div>
-              <button type="button" class="secondary results-bulk-btn" id="resultsResolveFilteredButton" disabled>{{t:index.resolveFiltered}}</button>
+              <button type="button" class="results-bulk-btn bulk-primary" id="resultsResolveFilteredButton" disabled>{{t:index.resolveFiltered}}</button>
               <div class="results-popover-wrap" id="bulkScheduleWrap">
-                <button type="button" class="secondary results-bulk-btn" id="bulkScheduleToggleButton" aria-expanded="false" aria-controls="bulkSchedulePopover" title="{{t:index.scheduleRecurringResolveForThisFilter}}">{{t:index.schedule}}</button>
-                <form class="results-popover results-schedule-popover" id="bulkSchedulePopover" hidden>
+                <button type="button" class="secondary results-bulk-btn bulk-quiet" id="bulkScheduleToggleButton" aria-expanded="false" aria-controls="bulkSchedulePopover" title="{{t:index.scheduleRecurringResolveForThisFilter}}">{{t:index.scheduleRepeat}}</button>
+                <form class="results-popover results-schedule-popover bulk-inline-panel" id="bulkSchedulePopover" hidden>
                   <div class="results-popover-title">{{t:index.scheduleResolveQuery}}</div>
                   <div class="process-meta" id="bulkScheduleQueryPreview"></div>
                   <label class="results-popover-field">{{t:index.label}}
@@ -184,8 +172,29 @@
                   </div>
                 </form>
               </div>
+            </section>
+            <section class="bulk-section" aria-labelledby="bulkSelectHeading">
+              <div class="bulk-section-head">
+                <span class="bulk-section-title" id="bulkSelectHeading">{{t:index.bulkSelectTitle}}</span>
+                <span class="bulk-section-meta results-selected-count" id="selectedListingsCount"></span>
+              </div>
+              <button type="button" class="secondary results-bulk-btn" id="toggleSelectModeButton">{{t:index.select}}</button>
+              <div class="results-selection-controls" id="resultsSelectionControls" hidden>
+                <button type="button" class="secondary results-bulk-btn" id="selectPageListingsButton">{{t:common.page}}</button>
+                <button type="button" class="secondary results-bulk-btn" id="clearSelectedListingsButton">{{t:index.clear}}</button>
+                <button type="button" class="results-bulk-btn bulk-primary" id="resultsResolveSelectedButton" disabled>{{t:index.resolveSelected}}</button>
+              </div>
+            </section>
+            <section class="bulk-section" aria-labelledby="bulkTableHeading">
+              <div class="bulk-section-head">
+                <span class="bulk-section-title" id="bulkTableHeading">{{t:index.bulkTableTitle}}</span>
+              </div>
+              <div class="results-popover-wrap" id="columnsWrap">
+                <button type="button" class="secondary results-bulk-btn bulk-quiet" id="columnsToggleButton" aria-expanded="false" aria-controls="columnsPopover" title="{{t:index.chooseColumns}}">{{t:index.columnsButton}}</button>
+                <div class="results-popover column-prefs bulk-inline-panel" id="columnsPopover" hidden role="region" aria-label="{{t:index.chooseColumns}}"></div>
+              </div>
+            </section>
             </div>
-            <div class="process-meta results-bulk-status" id="resultsBulkStatus" role="status" hidden></div>
           </div>
           <div id="listingsTable" class="utility-table"></div>
         </div>
@@ -966,6 +975,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=worker-type-20261208"></script>
+  <script type="module" src="/app/app.js?v=cols-highlight-20261209"></script>
 </body>
 </html>

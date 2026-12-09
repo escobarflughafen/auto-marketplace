@@ -180,8 +180,8 @@ const DEFAULT_SAVED_QUERIES = [
   { id: 'default-search-backlog', label: 'Search backlog', query: 'listings | where status != "done" and source == "search" | sort by last_seen_at desc', source: 'default' },
   { id: 'default-pentax-2000', label: 'Pentax over 2000', query: 'listings | where title contains "pentax" and price >= 2000 | sort by price desc', source: 'default' },
 ];
-function detailCellClick(_event, cell) {
-  cell.getTable()._marketplaceViewer?.showSnapshot(cell.getData());
+function detailCellClick(event, cell) {
+  cell.getTable()._marketplaceViewer?.activateRow(event, cell.getData());
 }
 
 const COLUMNS = [
@@ -471,6 +471,13 @@ function renderPendingPriceDistributionHtml() {
 
 function dateFormatter(cell) {
   return escapeHtml(formatDate(cell.getValue()));
+}
+
+// Whether a click happened inside the given elements. Judged by the path the click took, not
+// by the target's place now: a control that re-renders on click (the Columns list's ↑ ↓) has
+// left the page by the time a document-level listener sees the click.
+function clickedWithin(event, selector) {
+  return event.composedPath().some((node) => node instanceof Element && node.matches(selector));
 }
 
 function isInteractiveTableTarget(target) {
@@ -799,9 +806,7 @@ export function createListingsViewer(config = {}) {
     resultsResolveFilteredButton: document.getElementById('resultsResolveFilteredButton'),
     bulkResolveScope: document.getElementById('bulkResolveScope'),
     bulkResolveLimit: document.getElementById('bulkResolveLimit'),
-    bulkOptionsToggleButton: document.getElementById('bulkOptionsToggleButton'),
-    bulkOptionsPopover: document.getElementById('bulkOptionsPopover'),
-    bulkOptionsSummary: document.getElementById('bulkOptionsSummary'),
+    resultsBulkMatchCount: document.getElementById('resultsBulkMatchCount'),
     bulkScheduleToggleButton: document.getElementById('bulkScheduleToggleButton'),
     bulkSchedulePopover: document.getElementById('bulkSchedulePopover'),
     columnsToggleButton: document.getElementById('columnsToggleButton'),
@@ -1238,6 +1243,24 @@ export function createListingsViewer(config = {}) {
     }
   }
 
+  // A click on a listing row reaches the cell, the row and Tabulator's row event: act on it
+  // once. While selecting, anywhere on the row marks it (never opens it); otherwise it opens
+  // the listing's details. Buttons, links and the checkbox itself do their own thing.
+  const handledRowClicks = new WeakSet();
+  function activateListingRow(event, data) {
+    if (event) {
+      if (handledRowClicks.has(event)) return;
+      handledRowClicks.add(event);
+      if (isInteractiveTableTarget(event.target)) return;
+    }
+    const listingId = data?.listing_id || '';
+    if (state.selectMode) {
+      if (listingId) toggleBulkListingSelection(listingId);
+      return;
+    }
+    renderSnapshotPanel(data);
+  }
+
   function resizeListingsTable() {
     if (!state.table) return;
     state.table.redraw?.(true);
@@ -1271,14 +1294,7 @@ export function createListingsViewer(config = {}) {
         }
         element.classList.toggle('is-last-opened', Boolean(listingId && listingId === state.lastOpenedListingId));
         element.classList.toggle('is-bulk-selected', Boolean(listingId && state.bulkSelectedIds.has(listingId)));
-        element.onclick = (event) => {
-          if (isInteractiveTableTarget(event.target)) return;
-          if (state.selectMode && listingId) {
-            toggleBulkListingSelection(listingId);
-            return;
-          }
-          renderSnapshotPanel(row.getData() || null);
-        };
+        element.onclick = (event) => activateListingRow(event, row.getData() || null);
       },
       columns: applyColumnPrefs(COLUMNS, state.columnPrefs),
     });
@@ -1291,15 +1307,7 @@ export function createListingsViewer(config = {}) {
       if (!field || field === '_bulk_select') return;
       updateColumnPrefs({ ...state.columnPrefs, widths: { ...state.columnPrefs.widths, [field]: Math.round(column.getWidth()) } }, { apply: false });
     });
-    state.table.on('rowClick', (event, row) => {
-      if (isInteractiveTableTarget(event.target)) return;
-      const listingId = row.getData()?.listing_id || '';
-      if (state.selectMode && listingId) {
-        toggleBulkListingSelection(listingId);
-        return;
-      }
-      renderSnapshotPanel(row.getData() || null);
-    });
+    state.table.on('rowClick', (event, row) => activateListingRow(event, row.getData() || null));
     // ?open=<listing id> (links from the Live browser page): show that listing's details
     // once it is among the loaded rows, then forget the parameter.
     state.table.on('dataProcessed', () => {
@@ -1315,6 +1323,7 @@ export function createListingsViewer(config = {}) {
     });
     state.table._marketplaceViewer = {
       showSnapshot: renderSnapshotPanel,
+      activateRow: activateListingRow,
       resolveListing: resolveListing,
       suppressNextSelectionPreview: () => {
         state.suppressSelectionPreview = true;
@@ -1387,21 +1396,20 @@ export function createListingsViewer(config = {}) {
   function syncResultsBulkBar() {
     const selectedCount = state.bulkSelectedIds.size;
     const total = Number(state.total || 0);
-    const scope = els.bulkResolveScope?.value || 'unresolved';
-    const scopeLabel = scope === 'force' ? 'Force' : scope === 'all' ? 'Skip 24h' : 'Unresolved';
     const cap = Number(els.bulkResolveLimit?.value || 50);
     const filteredTarget = Math.min(total, cap);
-    if (els.bulkOptionsSummary) {
-      els.bulkOptionsSummary.textContent = `${scopeLabel} · ${cap}`;
+    if (els.resultsBulkMatchCount) {
+      els.resultsBulkMatchCount.textContent = `${total.toLocaleString()} match`;
     }
     if (els.toggleSelectModeButton) {
-      els.toggleSelectModeButton.textContent = state.selectMode ? 'Done' : 'Select';
+      els.toggleSelectModeButton.textContent = state.selectMode ? 'Done selecting' : 'Pick rows to resolve';
+      els.toggleSelectModeButton.setAttribute('aria-pressed', String(state.selectMode));
     }
     if (els.resultsSelectionControls) {
       els.resultsSelectionControls.hidden = !state.selectMode;
     }
     if (els.selectedListingsCount) {
-      els.selectedListingsCount.textContent = `${selectedCount} selected`;
+      els.selectedListingsCount.textContent = state.selectMode ? `${selectedCount} selected` : '';
     }
     // the drawer tab (phones) says how many are selected while selecting
     if (els.resultsBulkHandleCount) {
@@ -1410,13 +1418,13 @@ export function createListingsViewer(config = {}) {
     }
     if (els.resultsResolveSelectedButton) {
       els.resultsResolveSelectedButton.disabled = state.resolving || selectedCount === 0;
-      els.resultsResolveSelectedButton.textContent = selectedCount > 0 ? `Resolve (${selectedCount})` : 'Resolve selected';
+      els.resultsResolveSelectedButton.textContent = selectedCount > 0 ? `Resolve ${selectedCount} selected` : 'Tick rows to resolve';
     }
     if (els.resultsResolveFilteredButton) {
       els.resultsResolveFilteredButton.disabled = state.resolving || total === 0;
       els.resultsResolveFilteredButton.textContent = total > 0
-        ? (total > cap ? `Resolve ${filteredTarget}/${total}` : `Resolve (${total})`)
-        : 'Resolve filtered';
+        ? (total > cap ? `Resolve ${filteredTarget} of ${total.toLocaleString()}` : `Resolve all ${total}`)
+        : 'Nothing to resolve';
     }
     if (els.bulkScheduleToggleButton) {
       els.bulkScheduleToggleButton.disabled = state.resolving;
@@ -1433,7 +1441,17 @@ export function createListingsViewer(config = {}) {
 
   function applyColumnsToTable() {
     if (!state.table) return;
+    // rebuilding the columns re-renders the rows: hold the area's height and the reader's
+    // place so the page does not jump while columns are being arranged
+    const pane = els.resultsBulkBar?.closest('.listings-table-pane');
+    const y = window.scrollY;
+    if (pane) {
+      pane.style.minHeight = `${pane.offsetHeight}px`;
+      clearTimeout(applyColumnsToTable.release);
+      applyColumnsToTable.release = setTimeout(() => { pane.style.minHeight = ''; }, 600);
+    }
     state.table.setColumns(applyColumnPrefs(COLUMNS, state.columnPrefs));
+    if (window.scrollY !== y) window.scrollTo(0, y);
     if (state.selectMode) state.table.addColumn(buildBulkSelectColumn(), true, 'title').catch(() => {});
   }
 
@@ -1462,8 +1480,6 @@ export function createListingsViewer(config = {}) {
   function closeBulkPopovers() {
     if (els.columnsPopover) els.columnsPopover.hidden = true;
     if (els.columnsToggleButton) els.columnsToggleButton.setAttribute('aria-expanded', 'false');
-    if (els.bulkOptionsPopover) els.bulkOptionsPopover.hidden = true;
-    if (els.bulkOptionsToggleButton) els.bulkOptionsToggleButton.setAttribute('aria-expanded', 'false');
     if (els.bulkSchedulePopover) els.bulkSchedulePopover.hidden = true;
     if (els.bulkScheduleToggleButton) els.bulkScheduleToggleButton.setAttribute('aria-expanded', 'false');
   }
@@ -1498,15 +1514,59 @@ export function createListingsViewer(config = {}) {
     }
   }
 
-  // Phones: the bulk actions sit in a drawer at the side of the screen, opened from a tab.
+  // The bulk actions live at the right of the table, opened and folded from a tab.
+  // Phones: a drawer over the page that closes after use. Wider screens: a column docked
+  // beside the table that stays in view while scrolling; folded or not is remembered.
   const bulkDrawerQuery = window.matchMedia?.('(max-width: 720px)');
   const isBulkDrawer = () => Boolean(bulkDrawerQuery?.matches);
+  const BULK_DOCK_KEY = 'marketplace.listingActionsFolded.v1';
+  const readDockFolded = () => { try { return localStorage.getItem(BULK_DOCK_KEY) === '1'; } catch (_error) { return false; } };
+  // An item open beside the list leaves the list little room: the sidebar folds while it is,
+  // and opening it from its tab lasts until the item closes (the saved choice is untouched).
+  const splitViewQuery = window.matchMedia?.('(min-width: 1180px)');
+  const besideItem = () => Boolean(splitViewQuery?.matches)
+    && Boolean(els.listingsMain?.classList.contains('snapshot-open'))
+    && !document.body.classList.contains('listing-standalone-page');
+  let dockOpenedBesideItem = false;
+  function syncBulkDock({ resize = true } = {}) {
+    const pane = els.resultsBulkBar?.closest('.listings-table-pane');
+    const folded = !isBulkDrawer() && (besideItem() ? !dockOpenedBesideItem : readDockFolded());
+    // the table re-renders at its new width; hold the area's height meanwhile so the page
+    // does not briefly shrink and throw the reader back to the top
+    const changed = Boolean(pane) && pane.classList.contains('bulk-folded') !== folded;
+    if (pane && resize && changed) {
+      pane.style.minHeight = `${pane.offsetHeight}px`;
+      clearTimeout(syncBulkDock.release);
+      syncBulkDock.release = setTimeout(() => { pane.style.minHeight = ''; }, 600);
+    }
+    pane?.classList.toggle('bulk-folded', folded);
+    if (!isBulkDrawer()) els.resultsBulkHandle?.setAttribute('aria-expanded', String(!folded));
+    // the table's width changes with the column
+    // refit the columns to the new width; keep the reader where they were on the page
+    if (resize && changed && state.rowsLoaded) {
+      requestAnimationFrame(() => {
+        const y = window.scrollY;
+        state.table?.redraw?.();
+        if (window.scrollY !== y) window.scrollTo(0, y);
+      });
+    }
+  }
   function setBulkDrawer(open) {
-    const next = Boolean(open) && isBulkDrawer();
+    if (!isBulkDrawer()) {
+      if (besideItem()) dockOpenedBesideItem = Boolean(open);
+      else try { localStorage.setItem(BULK_DOCK_KEY, open ? '0' : '1'); } catch (_error) { /* private mode */ }
+      if (!open) closeBulkPopovers();
+      syncBulkDock();
+      return;
+    }
+    const next = Boolean(open);
     els.resultsBulkBar?.classList.toggle('is-open', next);
     els.resultsBulkHandle?.setAttribute('aria-expanded', String(next));
     if (!next) closeBulkPopovers();
   }
+  const isBulkOpen = () => (isBulkDrawer()
+    ? Boolean(els.resultsBulkBar?.classList.contains('is-open'))
+    : !els.resultsBulkBar?.closest('.listings-table-pane')?.classList.contains('bulk-folded'));
 
   function setResultsBulkStatus(message = '', groupId = '', tasksHash = '') {
     if (!els.resultsBulkStatus) return;
@@ -2018,6 +2078,8 @@ export function createListingsViewer(config = {}) {
       els.snapshotPanel.hidden = true;
       els.listingsMain.classList.remove('snapshot-open');
       document.body.classList.remove('listing-pov-open', 'listing-standalone-page');
+      dockOpenedBesideItem = false;
+      syncBulkDock();
       els.snapshotPanel.style.removeProperty('--snapshot-top');
       if (wasOpen && options.syncUrl !== false && /^#\/listings\/(?!backlog$|resolve-queue$|queue-audit$)[^/]+$/.test(window.location.hash)) {
         syncListingRestUrl('', { replace: Boolean(options.replaceUrl) });
@@ -2043,6 +2105,7 @@ export function createListingsViewer(config = {}) {
     if (options.standalone !== undefined) {
       document.body.classList.toggle('listing-standalone-page', Boolean(options.standalone));
     }
+    syncBulkDock();
     if (options.syncUrl !== false && row.listing_id) {
       syncListingRestUrl(row.listing_id, { replace: Boolean(options.replaceUrl) });
     }
@@ -3510,16 +3573,22 @@ export function createListingsViewer(config = {}) {
     els.toggleSelectModeButton?.addEventListener('click', () => {
       setSelectMode(!state.selectMode);
       // on a phone, get the drawer out of the way so rows can be ticked
-      if (state.selectMode) setBulkDrawer(false);
+      if (state.selectMode && isBulkDrawer()) setBulkDrawer(false);
     });
     els.resultsBulkHandle?.addEventListener('click', (event) => {
       event.stopPropagation();
-      setBulkDrawer(!els.resultsBulkBar?.classList.contains('is-open'));
+      setBulkDrawer(!isBulkOpen());
     });
     els.resultsBulkClose?.addEventListener('click', () => setBulkDrawer(false));
-    bulkDrawerQuery?.addEventListener?.('change', () => setBulkDrawer(false));
+    splitViewQuery?.addEventListener?.('change', () => syncBulkDock());
+    bulkDrawerQuery?.addEventListener?.('change', () => {
+      els.resultsBulkBar?.classList.remove('is-open');
+      closeBulkPopovers();
+      syncBulkDock();
+    });
+    syncBulkDock({ resize: false });
     document.addEventListener('click', (event) => {
-      if (els.resultsBulkBar?.classList.contains('is-open') && !event.target.closest('#resultsBulkBar, #resultsBulkHandle')) setBulkDrawer(false);
+      if (isBulkDrawer() && els.resultsBulkBar?.classList.contains('is-open') && !clickedWithin(event, '#resultsBulkBar, #resultsBulkHandle')) setBulkDrawer(false);
     });
     els.selectPageListingsButton?.addEventListener('click', selectCurrentPageListings);
     els.clearSelectedListingsButton?.addEventListener('click', () => {
@@ -3529,15 +3598,6 @@ export function createListingsViewer(config = {}) {
     });
     els.bulkResolveScope?.addEventListener('change', syncResultsBulkBar);
     els.bulkResolveLimit?.addEventListener('change', syncResultsBulkBar);
-    els.bulkOptionsToggleButton?.addEventListener('click', (event) => {
-      event.stopPropagation();
-      const opening = Boolean(els.bulkOptionsPopover?.hidden);
-      closeBulkPopovers();
-      if (opening && els.bulkOptionsPopover) {
-        els.bulkOptionsPopover.hidden = false;
-        els.bulkOptionsToggleButton.setAttribute('aria-expanded', 'true');
-      }
-    });
     els.bulkScheduleToggleButton?.addEventListener('click', (event) => {
       event.stopPropagation();
       const opening = Boolean(els.bulkSchedulePopover?.hidden);
@@ -3584,10 +3644,10 @@ export function createListingsViewer(config = {}) {
     els.bulkScheduleCancelButton?.addEventListener('click', closeBulkPopovers);
     els.bulkSchedulePopover?.addEventListener('submit', (event) => { void saveResolveQuerySchedule(event); });
     document.addEventListener('click', (event) => {
-      if (!event.target.closest('#bulkOptionsWrap, #bulkScheduleWrap, #columnsWrap')) closeBulkPopovers();
+      if (!clickedWithin(event, '#bulkScheduleWrap, #columnsWrap')) closeBulkPopovers();
     });
     document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') { closeBulkPopovers(); setBulkDrawer(false); }
+      if (event.key === 'Escape') { closeBulkPopovers(); if (isBulkDrawer()) setBulkDrawer(false); }
     });
     els.resultsResolveSelectedButton?.addEventListener('click', () => { void resolveBulkSelectedFromResults(); });
     els.resultsResolveFilteredButton?.addEventListener('click', () => { void resolveFilteredFromResults(); });

@@ -17,11 +17,7 @@
     "addLinksGroups": "Add Links & Groups",
     "bulkResolveActions": "Bulk resolve actions",
     "select": "Select",
-    "n0Selected": "0 selected",
     "resolveSelected": "Resolve selected",
-    "resolveScopeAndCap": "Resolve scope and cap",
-    "unresolved50": "Unresolved · 50",
-    "resolveOptions": "Resolve options",
     "scope": "Scope",
     "unresolved": "Unresolved",
     "allSkip24h": "All (skip 24h)",
@@ -268,8 +264,12 @@
     "workersIntro": "Every worker in one list, whoever started it. Workers started here can be ended, started again and read from here; one that runs on its own (a worker container, another machine) is installed and removed on its host, and can be drained, resumed or stopped from here.",
     "listingActions": "Listing actions",
     "listingActionsShort": "Actions",
-    "columns": "Columns",
-    "chooseColumns": "Choose, order and size the listing columns"
+    "chooseColumns": "Choose, order and size the listing columns",
+    "bulkResolveTitle": "Resolve",
+    "bulkSelectTitle": "Select rows",
+    "bulkTableTitle": "Table",
+    "scheduleRepeat": "Repeat on a schedule…",
+    "columnsButton": "Show and order columns…"
   },
   "common": {
     "m": "M",

@@ -1870,6 +1870,9 @@ body.listing-standalone-page .snapshot-sticky-head {
   background: var(--accent-soft);
   color: var(--highlight-ink);
 }
+.tabulator-row:hover .tabulator-cell.tabulator-frozen {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--panel);
+}
 .tabulator-row.tabulator-selected:hover,
 .tabulator-row.tabulator-selected:hover .tabulator-cell,
 .tabulator-row.tabulator-selected:hover .tabulator-cell.tabulator-frozen {
@@ -3588,6 +3591,11 @@ body.listing-standalone-page #listingsMain.snapshot-open {
   background: var(--accent-soft);
   color: var(--highlight-ink);
 }
+:root[data-theme="escobarflughafen-noir"] .tabulator-row:hover .tabulator-cell.tabulator-frozen,
+:root[data-theme="escobarflughafen-noir"] .tabulator-row.tabulator-selected .tabulator-cell.tabulator-frozen,
+:root[data-theme="escobarflughafen-noir"] .worker-overview-tabulator .tabulator-row.selected-row .tabulator-cell.tabulator-frozen {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface);
+}
 :root[data-theme="escobarflughafen-noir"] .tabulator .tabulator-footer {
   background: var(--fill);
   color: var(--muted);
@@ -4632,12 +4640,17 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .tabulator .tabulator-alert {
   display: none !important;
 }
-.tabulator .tabulator-row.is-last-opened,
-.tabulator .tabulator-row.is-last-opened .tabulator-cell {
-  background: var(--accent-soft) !important;
-}
+/* The last opened row: highlighted, no side strip. The highlight colour is see-through, so
+   it is laid over the panel colour: frozen cells (Title) must stay opaque, or the cells that
+   scroll sideways under them show through. */
 .tabulator .tabulator-row.is-last-opened {
-  box-shadow: inset 4px 0 0 var(--accent);
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--panel) !important;
+}
+.tabulator .tabulator-row.is-last-opened .tabulator-cell {
+  background: transparent !important;
+}
+.tabulator .tabulator-row.is-last-opened .tabulator-cell.tabulator-frozen {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--panel) !important;
 }
 
 /* Slim floating head bar: one line, body-size bold title, small orange badge (all themes) */
@@ -5552,7 +5565,7 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
     text-align: center;
   }
   .results-bulk-handle-count[hidden] { display: none; }
-  .results-bulk-handle.has-status::after {
+  .results-bulk-handle.has-status .results-bulk-handle-tab::after {
     content: '';
     width: 8px;
     height: 8px;
@@ -5622,3 +5635,233 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .column-prefs-item label { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
 .column-prefs-item.is-hidden label { color: var(--muted); }
 .column-prefs-move { padding: 2px 8px; font-size: 12px; line-height: 1.2; }
+
+/* Wider screens: the listing actions are a sidebar the full height of the listing table.
+   Its contents stay in view while the page scrolls; folded, it is a thin strip carrying the
+   same Actions tab phones use, and clicking anywhere on it opens the sidebar again. */
+.results-bulk-handle-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.results-bulk-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-height: 0;
+}
+@media (max-width: 720px) {
+  .results-bulk-inner { gap: 0; }
+}
+@media (min-width: 721px) {
+  .listings-table-pane {
+    --bulk-dock-top: calc(var(--sticky-banner-height) + var(--sticky-tabs-height) + 36px);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: stretch;
+  }
+  .listings-table-pane > .results-meta { grid-column: 1 / -1; }
+  .listings-table-pane > #listingsTable { grid-column: 1; grid-row: 2; min-width: 0; }
+  .listings-table-pane > .results-bulk-bar,
+  .listings-table-pane > .results-bulk-handle {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: stretch;
+  }
+  .results-bulk-bar,
+  .results-bulk-bar.has-status {
+    display: block;
+    width: 224px;
+    box-sizing: border-box;
+    padding: 0;
+    border-bottom: 0;
+    border-left: 1px solid var(--line);
+    background: var(--panel);
+  }
+  .results-bulk-inner {
+    position: sticky;
+    top: var(--bulk-dock-top);
+    z-index: 30;
+    /* leave room for the table's page bar stuck to the bottom of the screen */
+    max-height: calc(100vh - var(--bulk-dock-top) - 40px);
+    overflow-y: auto;
+    padding: 8px 12px 10px;
+    box-sizing: border-box;
+  }
+  .results-bulk-drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+  }
+  .results-bulk-fold-text { display: none; }
+  .results-bulk-handle {
+    display: none;
+    width: 30px;
+    box-sizing: border-box;
+    padding: 0;
+    border: 0;
+    border-left: 1px solid var(--line);
+    border-radius: 0;
+    background: var(--fill);
+    color: var(--ink);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .results-bulk-handle:hover { background: var(--panel); }
+  .results-bulk-handle-tab {
+    position: sticky;
+    top: var(--bulk-dock-top);
+    padding: 10px 0;
+  }
+  .results-bulk-handle-label { writing-mode: vertical-rl; letter-spacing: 0.06em; text-transform: uppercase; }
+  .results-bulk-handle-count {
+    min-width: 18px;
+    padding: 2px 4px;
+    background: var(--key-orange, var(--accent));
+    color: #fff;
+    text-align: center;
+  }
+  .results-bulk-handle-count[hidden] { display: none; }
+  .results-bulk-handle.has-status .results-bulk-handle-tab::after {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .listings-table-pane.bulk-folded > .results-bulk-bar { display: none; }
+  .listings-table-pane.bulk-folded > .results-bulk-handle {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
+  }
+}
+
+/* Every table's page controls stay at the bottom of the screen while its rows scroll by. */
+.tabulator { overflow: visible; }
+.tabulator .tabulator-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 25;
+  border-bottom: 1px solid var(--line);
+}
+
+/* The listing actions, phone drawer and docked column alike: labelled sections in the
+   app's own style (small uppercase headings, its fields and buttons), one main button each. */
+.results-bulk-bar .bulk-section {
+  display: grid;
+  gap: 6px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line-soft);
+}
+.results-bulk-bar .results-bulk-drawer-head + .results-bulk-status + .bulk-section,
+.results-bulk-bar .results-bulk-status[hidden] + .bulk-section { border-top: 0; }
+.bulk-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.bulk-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.bulk-section-meta {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.bulk-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px;
+  gap: 6px;
+}
+.bulk-field {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.bulk-field select {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.results-bulk-bar .results-bulk-btn {
+  min-height: 30px;
+  text-align: center;
+}
+.results-bulk-bar .bulk-primary { width: 100%; }
+.results-bulk-bar .bulk-quiet {
+  justify-self: start;
+  min-height: 0;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-weight: 600;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.results-bulk-bar .bulk-quiet[aria-expanded="true"],
+.results-bulk-bar .bulk-quiet[aria-expanded="true"]:hover {
+  background: none;
+  color: var(--ink);
+  text-decoration: none;
+}
+.results-bulk-bar .bulk-section-meta.results-selected-count { margin: 0; }
+.results-bulk-bar .results-selection-controls:not([hidden]) {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.results-bulk-bar .results-selection-controls .bulk-primary { grid-column: 1 / -1; }
+.results-bulk-bar .bulk-inline-panel,
+.results-bulk-bar .results-popover {
+  position: static;
+  width: auto;
+  min-width: 0;
+  max-height: none;
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+}
+.results-bulk-bar .results-bulk-status {
+  order: 0;
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  border: 0;
+  background: var(--fill);
+}
+.results-bulk-fold { min-width: 28px; }
+.results-bulk-fold-icon { font-size: 16px; line-height: 1; }
+@media (max-width: 720px) {
+  .results-bulk-fold-icon { display: none; }
+  .results-bulk-bar,
+  .results-bulk-bar.has-status { gap: 0; }
+  .results-bulk-bar .results-bulk-btn { min-height: 40px; font-size: 13px; }
+  .results-bulk-bar .bulk-quiet { min-height: 0; }
+  .bulk-field select { padding: 8px; font-size: 14px; }
+}
+@media (max-width: 720px) {
+  /* above the selection bar that is pinned to the bottom while ticking rows */
+  .listings-table-pane:has(.results-selection-controls:not([hidden])) .tabulator .tabulator-footer {
+    bottom: calc(54px + env(safe-area-inset-bottom, 0px));
+  }
+}

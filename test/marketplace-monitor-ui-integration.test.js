@@ -967,6 +967,9 @@ test('the Columns panel shows, hides and orders listing columns, and remembers t
     await page.locator('#columnsToggleButton').click();
     const panel = page.locator('#columnsPopover');
     await panel.getByLabel('Seller', { exact: true }).uncheck();
+    // room for Location beside the docked actions column: narrow tables drop the last columns
+    await panel.getByLabel('Seen', { exact: true }).uncheck();
+    await panel.getByLabel('Completed', { exact: true }).uncheck();
     await panel.getByLabel('Location', { exact: true }).check();
     await panel.getByRole('button', { name: 'Move Status up' }).click();
     let shown = await headers();
@@ -985,6 +988,83 @@ test('the Columns panel shows, hides and orders listing columns, and remembers t
     shown = await headers();
     assert.deepEqual(shown.slice(0, 3), ['Title', 'Price', 'Status']);
     assert.ok(shown.includes('Seller') && !shown.includes('Location'));
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('while selecting, a click anywhere on a row marks it instead of opening it', async () => {
+  const mockServer = createMockMarketplaceMonitorServer({ listingCount: 30 });
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  page.setDefaultTimeout(5_000);
+  try {
+    await page.goto(`${baseUrl}/?token=test-token#/listings`);
+    await page.locator('#listingsTable .tabulator-row').first().waitFor();
+    await page.locator('#toggleSelectModeButton').click();
+    const row = page.locator('#listingsTable .tabulator-row').nth(2);
+    const box = row.locator('.listing-row-checkbox');
+    const count = () => page.locator('#selectedListingsCount').textContent();
+
+    // the title cell, another cell, and the row's checkbox all mark the same way
+    await row.locator('.title-cell').click();
+    assert.equal(await box.isChecked(), true, 'title click marks the row');
+    assert.equal(await count(), '1 selected');
+    await row.locator('.tabulator-cell[tabulator-field="numeric_price"]').click();
+    assert.equal(await box.isChecked(), false, 'a second click on another cell unmarks it');
+    await box.click();
+    assert.equal(await box.isChecked(), true, 'the checkbox marks it too');
+    assert.equal(await count(), '1 selected');
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('#snapshotPanel').isHidden(), true, 'no row opened while selecting');
+
+    // done selecting: a click opens the listing again
+    await page.locator('#toggleSelectModeButton').click();
+    await row.locator('.title-cell').click();
+    await page.locator('#snapshotPanel:not([hidden])').waitFor();
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('moving columns keeps the Columns panel (and the phone drawer) open; a highlighted row stays opaque under its frozen title', async () => {
+  const mockServer = createMockMarketplaceMonitorServer({ listingCount: 30 });
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 390, height: 780 } });
+  page.setDefaultTimeout(5_000);
+  const headers = () => page.locator('#listingsTable .tabulator-col .tabulator-col-title').allTextContents();
+  try {
+    await page.goto(`${baseUrl}/?token=test-token#/listings`);
+    await page.locator('#listingsTable .tabulator-row').first().waitFor();
+    await page.locator('#resultsBulkHandle').click();
+    await page.locator('#columnsToggleButton').click();
+    const panel = page.locator('#columnsPopover');
+    await panel.getByRole('button', { name: 'Move Status down' }).click();
+    await panel.getByRole('button', { name: 'Move Status down' }).click();
+    assert.equal(await panel.isVisible(), true, 'the Columns panel stays open');
+    assert.equal(await page.locator('#resultsBulkBar').evaluate((el) => el.classList.contains('is-open')), true, 'the drawer stays open');
+    const order = await headers();
+    assert.ok(order.indexOf('Status') > order.indexOf('Source'), `Status moved down: ${order.join(',')}`);
+    await page.locator('#resultsBulkClose').click();
+
+    // open a listing, come back: its row is highlighted, with an opaque frozen title and no strip
+    await page.locator('#listingsTable .tabulator-row').nth(1).locator('.title-cell').click();
+    await page.locator('#snapshotPanel:not([hidden])').waitFor();
+    await page.locator('#snapshotPanel').getByRole('button', { name: 'Close' }).first().click();
+    const row = page.locator('#listingsTable .tabulator-row.is-last-opened');
+    await row.waitFor();
+    const look = await row.evaluate((el) => ({
+      strip: getComputedStyle(el).boxShadow,
+      frozenBg: getComputedStyle(el.querySelector('.tabulator-cell.tabulator-frozen')).backgroundImage,
+      frozenColor: getComputedStyle(el.querySelector('.tabulator-cell.tabulator-frozen')).backgroundColor,
+    }));
+    assert.equal(look.strip, 'none', 'no side strip');
+    assert.match(look.frozenBg, /gradient/, 'highlight laid over a solid colour');
+    assert.doesNotMatch(look.frozenColor, /rgba\(.*, 0(\.\d+)?\)$/, `frozen cell is opaque: ${look.frozenColor}`);
   } finally {
     await browser.close();
     await mockServer.close();
