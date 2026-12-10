@@ -5573,6 +5573,8 @@ function createServer(options) {
     listTaskEvents: (taskId) => (db.pool
       ? db.stores.workerEvents.listRunEvents(taskId, { limit: 1000 })
       : listRunEvents(db, taskId, { limit: 1000 })),
+    // a browser in this server's profiles folder is shown by its folder name
+    profileNames: () => localProfileNames(),
   });
   let localWorkersRef = null;
   async function profileReferenced(name, _dir, profileId) {

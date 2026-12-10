@@ -1,4 +1,5 @@
 const { randomUUID } = require('node:crypto');
+const { summarizeHostHealth, TASK_KINDS: HEALTH_TASK_KINDS } = require('./marketplace-host-health');
 
 const GOOFISH_SEARCH = { workerType: 'collector', strategy: 'goofish_search' };
 const GOOFISH_RESOLVE = { workerType: 'resolver', strategy: 'goofish_detail' };
@@ -27,6 +28,45 @@ function failureEvidence(value) {
     : null;
   if (!finalUrl && !pageTitle && !screenshot) return null;
   return { finalUrl, pageTitle, ...(screenshot && { screenshot }) };
+}
+
+// "Check now" on one browser: one small real task of each kind it runs, which only that
+// browser may take, copied from the last task of that kind that worked (its search, a
+// listing it resolved). The results show in its health like any other task. An explore
+// cycle is left out: a search tests the same pages at a fraction of the cost.
+const HEALTH_CHECK_ITEMS = 10;
+async function queueHealthCheck(store, body) {
+  const profileId = typeof body.profileId === 'string' ? body.profileId.trim() : '';
+  if (!/^[A-Za-z0-9._:-]{1,120}$/.test(profileId)) throw badRequest('A browser profile ID is required.');
+  const { hosts } = await store.healthInputs({ days: 2 });
+  // one report per site the browser signs in to
+  const reports = hosts.filter((entry) => entry.profileId === profileId && (!body.workerId || entry.workerId === body.workerId));
+  if (!reports.length) throw Object.assign(new Error('That browser has not reported in the last two days.'), { statusCode: 404 });
+  const host = { workerId: reports[0].workerId };
+  const strategies = [...new Set(reports.flatMap((entry) => [...entry.capabilities, ...entry.publicCapabilities]))]
+    .filter((strategy) => HEALTH_TASK_KINDS[strategy] && strategy !== 'facebook_explore');
+  const queued = [];
+  const skipped = [];
+  for (const strategy of strategies) {
+    const model = await store.latestSucceeded(strategy);
+    if (!model) { skipped.push({ strategy, reason: 'No recent task of this kind to copy.' }); continue; }
+    const { createdAt: _created, ...envelope } = model;
+    const payload = { ...envelope.payload };
+    for (const key of ['groupId', 'groupLabel', 'batch', 'manualTrigger', 'scheduledFor', 'requestedBy']) delete payload[key];
+    if (Number.isInteger(payload.maxItems)) payload.maxItems = Math.min(payload.maxItems, HEALTH_CHECK_ITEMS);
+    if (Array.isArray(payload.adapterArgs)) {
+      payload.adapterArgs = payload.adapterArgs.map((arg, index, args) => (args[index - 1] === '--max-items' ? String(Math.min(Number(arg) || HEALTH_CHECK_ITEMS, HEALTH_CHECK_ITEMS)) : arg));
+    }
+    payload.workflowLabel = `Health check: ${HEALTH_TASK_KINDS[strategy].label}`;
+    payload.origin = { kind: 'hook', hook: 'health-check', label: `Health check of ${profileId}` };
+    const task = await store.submit({ ...envelope, taskId: randomUUID(), payload }, {
+      maxAttempts: 1,
+      requiredProfile: profileId,
+      activeKey: `health-check:${profileId}:${strategy}`,
+    });
+    queued.push({ strategy, taskId: task.task.taskId, ref: task.ref });
+  }
+  return { profileId, workerId: host.workerId, queued, skipped };
 }
 
 function badRequest(message) {
@@ -216,7 +256,7 @@ function mergeReportedHosts(worker, capabilities, body = {}) {
 
 const TASK_STATUS_FILTERS = new Set(['active', 'queued', 'leased', 'running', 'syncing', 'succeeded', 'failed', 'cancelled']);
 
-function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson, writeJson, writeAuthError, buildTask, listTaskEvents = async () => [] }) {
+function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson, writeJson, writeAuthError, buildTask, listTaskEvents = async () => [], profileNames = () => new Map() }) {
   async function reportWorkerHealth(sessionId, body = {}) {
     const worker = await getWorker(sessionId);
     const capabilities = worker && JSON.parse(worker.capabilities_json || '{}');
@@ -241,7 +281,7 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
     const scheduleRun = pathname.match(/^\/api\/task-schedules\/([^/]+)\/run$/);
     const taskCancel = pathname.match(/^\/api\/tasks\/([^/]+)\/cancel$/);
     const taskRead = pathname.match(/^\/api\/tasks\/([^/]+)$/);
-    if (!workerHealthRoute && !workerRoute && !scheduleToggle && !scheduleRun && !taskCancel && !taskRead && !['/api/tasks', '/api/task-schedules', '/api/task-runs'].includes(pathname)) return false;
+    if (!workerHealthRoute && !workerRoute && !scheduleToggle && !scheduleRun && !taskCancel && !taskRead && !['/api/tasks', '/api/task-schedules', '/api/task-runs', '/api/browser-health', '/api/browser-health/check'].includes(pathname)) return false;
 
     const method = request.method;
     if (workerHealthRoute || workerRoute) {
@@ -384,6 +424,13 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
           page: params.get('page') || 1, size: params.get('size') || 25,
         });
         writeJson(response, 200, { ...result, canWrite: access.canWrite });
+      } else if (method === 'GET' && pathname === '/api/browser-health') {
+        // can each browser do each kind of task, from what its recent tasks did
+        const inputs = await (await getStore()).healthInputs();
+        const browsers = summarizeHostHealth(inputs, { profileNames: profileNames() });
+        writeJson(response, 200, { browsers, checkedAt: new Date().toISOString(), canWrite: access.canWrite });
+      } else if (method === 'POST' && pathname === '/api/browser-health/check') {
+        writeJson(response, 201, await queueHealthCheck(await getStore(), body));
       } else if (method === 'GET' && ['/api/tasks', '/api/task-schedules'].includes(pathname)) {
         const store = await getStore();
         const timelineFrom = url.searchParams.get('timelineFrom') || undefined;
@@ -465,4 +512,4 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
   return handler;
 }
 
-module.exports = { createMarketplaceTaskApi, normalizeTimeRule, failureEvidence };
+module.exports = { createMarketplaceTaskApi, normalizeTimeRule, failureEvidence, queueHealthCheck };

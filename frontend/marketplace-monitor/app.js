@@ -1,7 +1,8 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=resolve-gone-20261210';
+import { bindTaskQueue } from './task-queue.js?v=browser-health-20261210';
 import { auditFilterLabel, auditListParams, auditRouteHash, hasAuditListFilter, parseAuditRoute } from './audit-route.js?v=audit-links-20261208';
 import { bindLocalWorkers } from './local-workers.js?v=workers-unified-20261208';
+import { bindBrowserHealth } from './browser-health.js?v=browser-health-20261210';
 import { mergeWorkerRoster, rosterActions, rosterProfiles, rosterState, rosterType } from './workers-roster.js?v=worker-type-20261208';
 import { createListingsViewer } from './listings-viewer.js?v=cols-highlight-20261209';
 import { bindArrowNavigation, fetchListingDescription, isTopDialog, stepListItem, stepTableRow } from './modal-nav.js?v=arrow-nav-20261208';
@@ -418,6 +419,8 @@ const taskQueue = bindTaskQueue({
   fetchJson,
   Tabulator,
 });
+
+const browserHealth = bindBrowserHealth({ root: document.getElementById('browserHealth'), fetchJson });
 
 const localWorkers = bindLocalWorkers({
   root: document.getElementById('localWorkers'),
@@ -7268,6 +7271,7 @@ function activateRouteView(routePath, options = {}) {
   if (taskTarget && hasApiToken()) taskQueue.openRoute(taskTarget);
   else taskQueue.closeRoute();
   localWorkers.setActive(route.panel === 'workersPanel' && hasApiToken());
+  browserHealth.setActive(route.panel === 'workersPanel' && hasApiToken());
   if (route.panel === 'opsPanel') {
     scheduleWorkerLiveSync(0);
   } else {

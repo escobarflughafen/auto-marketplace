@@ -641,7 +641,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
 
   // Where a task came from (taskOrigin on the server), for the history list and task details.
   // -> { short, long, scheduleId (if the schedule still exists) }
-  const HOOK_LABELS = { 'sold-tracker': 'Sold tracker' };
+  const HOOK_LABELS = { 'sold-tracker': 'Sold tracker', 'health-check': 'Health check' };
   function taskOriginText(run) {
     // a server from before origins: a batch member still says which batch it came from
     const payload = run?.task?.payload || {};

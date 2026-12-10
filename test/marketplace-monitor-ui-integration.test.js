@@ -1468,3 +1468,48 @@ test('a failed resolve says what became of the listing and shows the page the br
     await mockServer.close();
   }
 });
+
+test('the Workers page shows what each browser can do, and Check now queues a check on that browser', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(5_000);
+  const now = Date.now();
+  const iso = (minutesAgo) => new Date(now - minutesAgo * 60_000).toISOString();
+  const health = {
+    canWrite: true,
+    browsers: [{
+      workerId: 'local-worker-01', profileId: '82bf6bde44ca8606', profileName: 'goofish-main', sites: ['goofish', 'facebook'], online: true, reportedAt: iso(0), browserState: 'idle',
+      cells: [
+        { strategy: 'facebook_search', label: 'Facebook search', status: 'ok', reason: '', lastAt: iso(5), lastOkAt: iso(5), counts: { ok: 3, degraded: 0, blocked: 0 } },
+        { strategy: 'facebook_detail', label: 'Facebook resolve', status: 'degraded', reason: 'Listing not shown', lastAt: iso(30), lastOkAt: iso(120), counts: { ok: 2, degraded: 1, blocked: 0 } },
+        { strategy: 'goofish_search', label: 'Goofish search', status: 'blocked', reason: 'Signed out', lastAt: iso(60), lastOkAt: '', counts: { ok: 0, degraded: 0, blocked: 1 } },
+        { strategy: 'goofish_detail', label: 'Goofish resolve', status: 'unknown', reason: 'Not run recently', lastAt: '', lastOkAt: '', counts: { ok: 0, degraded: 0, blocked: 0 } },
+      ],
+    }],
+  };
+  const posted = [];
+  try {
+    await page.route(/\/api\/browser-health(?:\?.*)?$/, (route) => route.fulfill({ json: health }));
+    await page.route(/\/api\/browser-health\/check(?:\?.*)?$/, (route) => {
+      posted.push(route.request().postDataJSON());
+      return route.fulfill({ status: 201, json: { profileId: 'goofish-main', queued: [{ strategy: 'goofish_search', ref: 'GS-AB12CD' }, { strategy: 'facebook_search', ref: 'FS-EF34GH' }], skipped: [] } });
+    });
+    await page.goto(`${baseUrl}/?token=test-token#/workers`);
+    const cells = page.getByRole('list', { name: 'What goofish-main can do' });
+    await cells.waitFor();
+    const text = (await cells.locator('li').allInnerTexts()).map((entry) => entry.replace(/\s+/g, ' ').trim());
+    assert.match(text[0], /^Facebook search OK 5 min ago$/i);
+    assert.match(text[1], /^Facebook resolve Trouble 30 min ago · Listing not shown$/i);
+    assert.match(text[2], /^Goofish search Blocked 1 h ago · Signed out$/i);
+    assert.match(text[3], /^Goofish resolve Not run lately Not run recently$/i);
+    await page.getByRole('button', { name: 'Check now' }).click();
+    await page.getByText('Queued on this browser: GS-AB12CD, FS-EF34GH.', { exact: false }).waitFor();
+    assert.deepEqual(posted, [{ profileId: '82bf6bde44ca8606', workerId: 'local-worker-01' }]);
+    await page.getByText('Goofish (闲鱼) + Facebook · local-worker-01 · idle').waitFor();
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
