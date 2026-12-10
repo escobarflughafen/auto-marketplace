@@ -1593,7 +1593,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         return rows;
       });
     },
-    finish(lease, { result = null, error = null, errorCode = '', retryable = false, observations = [], detail = null, worker } = {}) {
+    finish(lease, { result = null, error = null, errorCode = '', evidence = null, retryable = false, observations = [], detail = null, worker } = {}) {
       return withLease(lease, async (query, now, key, client) => {
         const success = error == null;
         const rows = await query(`
@@ -1611,9 +1611,15 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
             iso(now), success ? 'succeeded' : 'failed', error, failureCode, lease.leaseId);
           // a failed attempt is told where it happened too (a resolve: on the listing's timeline)
           if (!success && projectTaskFailure) {
-            await projectTaskFailure(client, taskFromRow(rows[0]), worker, {
-              error, errorCode: failureCode, attempt: Number(rows[0].attempt), willRetry: rows[0].status === 'queued',
+            const projected = await projectTaskFailure(client, taskFromRow(rows[0]), worker, {
+              error, errorCode: failureCode, evidence, attempt: Number(rows[0].attempt), willRetry: rows[0].status === 'queued',
             });
+            // what became of the listing, and the page the attempt ended on, for the task's details
+            if (projected?.failure) {
+              const failureResult = { ...(result && typeof result === 'object' ? result : {}), failure: projected.failure };
+              await query('UPDATE marketplace_tasks SET result_json = ? WHERE id = ?', JSON.stringify(failureResult), rows[0].id);
+              rows[0].result_json = JSON.stringify(failureResult);
+            }
           }
           const finishedEnvelope = JSON.parse(rows[0].envelope_json);
           if (rows[0].schedule_id != null && rows[0].worker_type === 'collector' && !finishedEnvelope?.payload?.manualTrigger) {

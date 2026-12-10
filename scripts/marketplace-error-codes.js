@@ -10,6 +10,7 @@ const ERROR_CODES = Object.freeze({
   login_wall: 'Login page shown',
   blocked: 'Blocked or verification',
   listing_unavailable: 'Listing unavailable',
+  detail_inaccessible: 'Listing not shown',
   no_results: 'No results',
   timeout: 'Timed out',
   network: 'Network error',
@@ -30,7 +31,9 @@ const RULES = [
   ['signed_out', /signed[_ ]?out|not signed in|sign-?in (is )?required|auth(entication)?[_ ]required|session (has )?expired|logged out/i],
   ['login_wall', /\/login\b|login page|log in to (continue|see)|\/checkpoint\b/i],
   ['blocked', /captcha|verify (that )?you('| a)re (a )?human|slide to verify|rate[- ]?limit|too many requests|\bblocked\b|punish|x5sec|security check/i],
-  ['listing_unavailable', /did not show this listing|no longer available|listing (is )?(unavailable|removed|deleted)|listing_unavailable|item (has been )?(sold|removed)|page (was )?not found|\b404\b/i],
+  // the page came up without the listing (deleted, or hidden from this browser): not proof it is gone
+  ['detail_inaccessible', /details are not accessible|did not show this listing|instead of the listing/i],
+  ['listing_unavailable', /no longer available|listing (is )?(unavailable|removed|deleted)|listing_unavailable|item (has been )?(sold|removed)|page (was )?not found|\b404\b/i],
   ['no_results', /no[_ ]results/i],
   ['timeout', /timeout \d+ ?ms exceeded|timed out|\btimeout\b|ETIMEDOUT/i],
   ['network', /net::ERR_|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up|network error/i],

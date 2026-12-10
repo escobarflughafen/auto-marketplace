@@ -1428,3 +1428,43 @@ test('a task and a resolve batch have their own address, and a batch task leads 
     await mockServer.close();
   }
 });
+
+test('a failed resolve says what became of the listing and shows the page the browser ended on', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(5_000);
+  const now = new Date().toISOString();
+  const failed = {
+    ref: 'FD-GONE01', label: 'Resolve Leica M6 Classic', status: 'failed', createdAt: now, workerId: 'local-worker-01',
+    lastError: 'Listing details are not accessible: Facebook showed /marketplace/toronto/ instead of the listing', lastErrorCode: 'detail_inaccessible',
+    task: { taskId: 'gone-1', taskType: 'resolve_backlog_listing', strategy: 'facebook_detail', entityId: '2165153150952040', payload: { listingTitle: 'Leica M6 Classic' } },
+    result: { failure: {
+      errorCode: 'detail_inaccessible', outcome: 'gone', daysOutOfSearch: 224.4, listedDays: 3.1,
+      finalUrl: 'https://www.facebook.com/marketplace/toronto/', pageTitle: 'Marketplace',
+      screenshot: '/files/artifacts/marketplace-homepage/task-screenshots/2165153150952040/lease.jpg',
+    } },
+  };
+  try {
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    await page.route(/\/api\/tasks(?:\?.*)?$/, (route) => route.fulfill({ json: { tasks: [], schedules: [], workers: [], timeline: { attempts: [] }, canWrite: true } }));
+    await page.route(/\/api\/task-runs(?:\?.*)?$/, (route) => route.fulfill({ json: { tasks: [failed], total: 1, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+    await page.route(/\/api\/tasks\/gone-1\?/, (route) => route.fulfill({ json: { task: failed, attempts: [], events: [] } }));
+    await page.route(/\/files\/artifacts\/.*\.jpg$/, (route) => route.fulfill({ contentType: 'image/jpeg', body: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) }));
+    const details = page.getByRole('dialog', { name: 'Task details' });
+
+    await page.goto(`${baseUrl}/?token=test-token#/tasks/gone-1`);
+    await details.getByText('FD-GONE01 Resolve Leica M6 Classic').waitFor();
+    await details.getByText('Gone, sold or withdrawn · no search has shown it for 224 days · in searches for 3 days').waitFor();
+    await details.getByText(/^Listing not shown — /).waitFor();
+    const shown = details.getByRole('link', { name: 'Marketplace' });
+    assert.equal(await shown.getAttribute('href'), 'https://www.facebook.com/marketplace/toronto/');
+    await details.getByText('· /marketplace/toronto/').waitFor();
+    const shot = details.getByRole('img', { name: 'The page the browser showed' });
+    assert.equal(await shot.getAttribute('src'), failed.result.failure.screenshot);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});

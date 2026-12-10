@@ -529,3 +529,17 @@ test('worker policy API validates, persists, exposes on /api/remote-workers, and
   assert.equal(cleared.body.policy.cooldownMinSeconds, 0);
   assert.equal(cleared.body.policy.timeRule, null);
 });
+
+test('the page a failed resolve ended on is kept to a web address, a title and a JPEG', () => {
+  const { failureEvidence } = require('../scripts/marketplace-task-api');
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64');
+  assert.deepEqual(
+    failureEvidence({ finalUrl: 'https://www.facebook.com/marketplace/toronto/', pageTitle: 'Marketplace', screenshot: { data: jpeg }, extra: 'dropped' }),
+    { finalUrl: 'https://www.facebook.com/marketplace/toronto/', pageTitle: 'Marketplace', screenshot: { contentType: 'image/jpeg', data: jpeg } },
+  );
+  assert.deepEqual(failureEvidence({ finalUrl: 'file:///etc/passwd', pageTitle: 'x' }), { finalUrl: '', pageTitle: 'x' });
+  assert.equal(failureEvidence({ screenshot: { data: '<script>' } }), null);
+  assert.equal(failureEvidence({ screenshot: { data: 'A'.repeat(700_001) } }), null, 'too large');
+  assert.equal(failureEvidence('text'), null);
+  assert.equal(failureEvidence(null), null);
+});

@@ -141,6 +141,34 @@ test('host rejects unsafe and unrelated listing URLs before launching Chromium',
   assert.equal(launches.length, 0);
 });
 
+test('a resolve that fails keeps the page it ended on: address, title and a small screenshot', async () => {
+  const { resolveListing } = require('../scripts/marketplace-browser-host');
+  const shots = [];
+  const page = {
+    isClosed: () => false,
+    url: () => 'https://www.facebook.com/marketplace/toronto/',
+    title: async () => 'Marketplace',
+    screenshot: async (options) => { shots.push(options); return Buffer.from([0xff, 0xd8, 0xff, 0xd9]); },
+    close: async () => {},
+  };
+  const context = { pages: () => [page], newPage: async () => page };
+  const capture = async () => {
+    throw Object.assign(new Error('Listing details are not accessible: Facebook showed /marketplace/toronto/ instead of the listing'), { code: 'DETAIL_INACCESSIBLE' });
+  };
+  const error = await resolveListing(context, { href: 'https://www.facebook.com/marketplace/item/1/' }, capture).catch((caught) => caught);
+  assert.equal(error.code, 'DETAIL_INACCESSIBLE');
+  assert.equal(error.evidence.finalUrl, 'https://www.facebook.com/marketplace/toronto/');
+  assert.equal(error.evidence.pageTitle, 'Marketplace');
+  assert.equal(error.evidence.screenshot.data, Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'));
+  assert.equal(shots[0].quality, 40, 'small');
+
+  // a page that has gone leaves no evidence, and the error is unchanged
+  page.isClosed = () => true;
+  const bare = await resolveListing(context, { href: 'https://www.facebook.com/marketplace/item/1/' }, capture).catch((caught) => caught);
+  assert.equal(bare.evidence, null);
+  assert.equal(bare.code, 'DETAIL_INACCESSIBLE');
+});
+
 test('closing a paused host rejects held work without opening Chrome', async (t) => {
   const { host, launches } = setup(t);
   host.pause();

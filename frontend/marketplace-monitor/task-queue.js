@@ -138,6 +138,7 @@ const ERROR_CODE_LABELS = {
   login_wall: 'Login page shown',
   blocked: 'Blocked or verification',
   listing_unavailable: 'Listing unavailable',
+  detail_inaccessible: 'Listing not shown',
   no_results: 'No results',
   timeout: 'Timed out',
   network: 'Network error',
@@ -146,6 +147,22 @@ const ERROR_CODE_LABELS = {
   worker_restarted: 'Worker restarted',
   cancelled: 'Cancelled',
 };
+
+// What a failed resolve decided about its listing (resolveFailureOutcome on the server).
+function failureVerdict(failure) {
+  const days = (value) => `${Math.floor(value)} day${Math.floor(value) === 1 ? '' : 's'}`;
+  const listed = Number.isFinite(failure.listedDays) ? ` · in searches for ${failure.listedDays < 1 ? 'under a day' : days(failure.listedDays)}` : '';
+  switch (failure.outcome) {
+    case 'gone':
+      return `Gone, sold or withdrawn${Number.isFinite(failure.daysOutOfSearch) ? ` · no search has shown it for ${days(failure.daysOutOfSearch)}` : ''}${listed}`;
+    case 'retry':
+      return `Not shown, but a search showed it recently: tried again${failure.retryAt ? ` at ${new Date(failure.retryAt).toLocaleString()}` : ' later'}`;
+    case 'error':
+      return 'Not shown on the second try either: left in the backlog as failed';
+    default:
+      return '';
+  }
+}
 
 function errorWithCode(code, message) {
   const label = ERROR_CODE_LABELS[code];
@@ -1906,6 +1923,30 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       ['Task ID', run.task.taskId],
     ];
     for (const [term, value] of facts) meta.append(el('dt', '', term), el('dd', '', value));
+    // a failed resolve: what it means for the listing, and the page the browser ended on
+    const failure = run.status === 'failed' ? run.result?.failure : null;
+    if (failure) {
+      const verdict = failureVerdict(failure);
+      if (verdict) meta.append(el('dt', '', 'Listing'), el('dd', 'task-failure-verdict', verdict));
+      if (failure.finalUrl || failure.pageTitle) {
+        const shown = el('dd', 'task-failure-page');
+        if (/^https?:\/\//i.test(failure.finalUrl || '')) {
+          const link = Object.assign(el('a', '', shorten(failure.pageTitle || failure.finalUrl, 80)), { href: failure.finalUrl, target: '_blank', rel: 'noopener noreferrer' });
+          shown.append(link);
+          if (failure.pageTitle) shown.append(el('span', 'muted', ` · ${shorten(new URL(failure.finalUrl).pathname, 60)}`));
+        } else {
+          shown.textContent = failure.pageTitle;
+        }
+        meta.append(el('dt', '', 'Page shown'), shown);
+      }
+      if (typeof failure.screenshot === 'string' && failure.screenshot.startsWith('/')) {
+        const shot = el('dd', 'task-failure-shot');
+        const link = Object.assign(el('a'), { href: failure.screenshot, target: '_blank', rel: 'noopener' });
+        link.append(Object.assign(el('img'), { src: failure.screenshot, alt: 'The page the browser showed', loading: 'lazy' }));
+        shot.append(link);
+        meta.append(el('dt', '', 'Screenshot'), shot);
+      }
+    }
     // where it came from, with a way to the schedule that made it
     const origin = taskOriginText(run);
     const originValue = el('dd', 'task-details-origin', origin.long);

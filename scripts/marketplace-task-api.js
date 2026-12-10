@@ -12,6 +12,23 @@ const TASK_KINDS = new Set(['goofish_search', 'facebook_homepage', 'facebook_sea
 // An idle worker's claim may wait this long for work (a long poll), so new work starts at once.
 const MAX_CLAIM_WAIT_MS = 25_000;
 
+// Why a resolve failed, as the worker's browser saw it (marketplace-error-codes.js)
+const FAILURE_CODES = new Set(['listing_unavailable', 'detail_inaccessible']);
+const MAX_EVIDENCE_SCREENSHOT_CHARS = 700_000;   // about 500 KB of JPEG
+
+// The page a failed resolve ended on, kept to its address, title and a small JPEG.
+function failureEvidence(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const finalUrl = typeof value.finalUrl === 'string' && /^https?:\/\//i.test(value.finalUrl) ? value.finalUrl.slice(0, 2048) : '';
+  const pageTitle = typeof value.pageTitle === 'string' ? value.pageTitle.slice(0, 300) : '';
+  const data = value.screenshot?.data;
+  const screenshot = typeof data === 'string' && data.length <= MAX_EVIDENCE_SCREENSHOT_CHARS && /^[A-Za-z0-9+/=]+$/.test(data)
+    ? { contentType: 'image/jpeg', data }
+    : null;
+  if (!finalUrl && !pageTitle && !screenshot) return null;
+  return { finalUrl, pageTitle, ...(screenshot && { screenshot }) };
+}
+
 function badRequest(message) {
   return Object.assign(new Error(message), { statusCode: 400, code: 'invalid_task_request' });
 }
@@ -325,6 +342,9 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
             ? await store.finish(lease, {
               result: body.result ?? null,
               error: body.error == null ? null : String(body.error).slice(0, 2048),
+              // a failure the site itself explained (gone, or not shown), and the page it ended on
+              ...(body.error != null && FAILURE_CODES.has(body.errorCode) && { errorCode: body.errorCode }),
+              ...(body.error != null && failureEvidence(body.evidence) && { evidence: failureEvidence(body.evidence) }),
               retryable: body.retryable === true,
               observations,
               detail: body.detail ?? null,
@@ -445,4 +465,4 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
   return handler;
 }
 
-module.exports = { createMarketplaceTaskApi, normalizeTimeRule };
+module.exports = { createMarketplaceTaskApi, normalizeTimeRule, failureEvidence };

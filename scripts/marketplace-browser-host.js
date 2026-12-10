@@ -280,12 +280,20 @@ async function resolveListing(context, listing, capture) {
   const page = context.pages().find((candidate) => !candidate.isClosed()) || await context.newPage();
   let activePage = page;
   try {
-    const result = await capture(context, page, listing, { taskCapture: true }, {
-      safeGoto: async (...args) => {
-        activePage = await safeGoto(...args);
-        return activePage;
-      },
-    });
+    let result;
+    try {
+      result = await capture(context, page, listing, { taskCapture: true }, {
+        safeGoto: async (...args) => {
+          activePage = await safeGoto(...args);
+          return activePage;
+        },
+      });
+    } catch (error) {
+      // what the browser was showing when the capture gave up, so a deleted listing can be
+      // told from a page that did not load (see projectTaskFailure)
+      if (!error.evidence) error.evidence = await failureEvidence(activePage);
+      throw error;
+    }
     activePage = result.page || activePage;
     // A capture now reads the listing before the page has finished loading: give the main
     // photo a moment to paint so the screenshot is not blank.
@@ -305,4 +313,17 @@ async function resolveListing(context, listing, capture) {
   }
 }
 
-module.exports = { createMarketplaceBrowserHost, resolveListing };
+// The page a failed resolve ended on: its address, title and a small JPEG. Never throws.
+async function failureEvidence(page) {
+  if (!page || page.isClosed?.()) return null;
+  const finalUrl = (() => { try { return String(page.url() || ''); } catch { return ''; } })();
+  const pageTitle = await Promise.resolve(page.title?.()).catch(() => '');
+  const shot = await Promise.resolve(page.screenshot?.({ type: 'jpeg', quality: 40, timeout: 5_000 })).catch(() => null);
+  return {
+    finalUrl: finalUrl.slice(0, 2048),
+    pageTitle: String(pageTitle || '').slice(0, 300),
+    ...(shot && { screenshot: { contentType: 'image/jpeg', data: shot.toString('base64') } }),
+  };
+}
+
+module.exports = { createMarketplaceBrowserHost, resolveListing, failureEvidence };

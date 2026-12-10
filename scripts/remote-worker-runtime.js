@@ -1615,6 +1615,9 @@ class RemoteWorkerRuntime {
           : {
             error: error.message || String(error),
             retryable: !['LISTING_UNAVAILABLE', 'DETAIL_INACCESSIBLE'].includes(error.code),
+            // the site's own verdict (gone, or not shown) and the page it ended on
+            ...(['LISTING_UNAVAILABLE', 'DETAIL_INACCESSIBLE'].includes(error.code) && { errorCode: error.code.toLowerCase() }),
+            ...(error.evidence && { evidence: error.evidence }),
           };
       }
       // a lease lost while the task ran (the host was unreachable when it was due for renewal)

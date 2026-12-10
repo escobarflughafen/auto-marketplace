@@ -711,6 +711,20 @@ function createMarketplaceHomepageListingsPostgresStore(options = {}) {
       await normalizeHomepageListingListedTime(pool, listingId);
       return this.getHomepageListing(listingId);
     },
+    // see markHomepageListingGone in marketplace-homepage-db.js
+    async markHomepageListingGone(listingId, { reason = '', screenshotPath = '', completedAt = nowIso() } = {}) {
+      await pool.query(`
+        UPDATE homepage_listings
+        SET
+          detail_status = 'removed',
+          detail_last_error = $1,
+          detail_completed_at = $2,
+          claimed_by = '',
+          screenshot_path = CASE WHEN screenshot_path = '' THEN $3 ELSE screenshot_path END
+        WHERE listing_id = $4
+      `, [String(reason || 'removed').trim(), completedAt, String(screenshotPath || ''), String(listingId)]);
+      return this.getHomepageListing(listingId);
+    },
     async markHomepageListingFailed(listingId, error, options = {}) {
       const completedAt = options.completedAt || options.completed_at || nowIso();
       await pool.query(`

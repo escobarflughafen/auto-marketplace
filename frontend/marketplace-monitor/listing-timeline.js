@@ -24,7 +24,7 @@ export const TIMELINE_LABELS = {
 
 export const TIMELINE_ERROR_LABELS = {
   server_error: 'Server error', signed_out: 'Signed out', login_wall: 'Login page shown',
-  blocked: 'Blocked or verification', listing_unavailable: 'Listing unavailable', no_results: 'No results',
+  blocked: 'Blocked or verification', listing_unavailable: 'Listing unavailable', detail_inaccessible: 'Listing not shown', no_results: 'No results',
   timeout: 'Timed out', network: 'Network error', browser_closed: 'Browser closed or crashed',
   lease_expired: 'Lease expired', worker_restarted: 'Worker restarted', profile_busy: 'Browser profile busy',
   cancelled: 'Cancelled',

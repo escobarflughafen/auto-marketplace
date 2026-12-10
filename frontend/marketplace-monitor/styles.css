@@ -6112,3 +6112,15 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   .task-group-children-table th:nth-child(4),
   .task-group-children-table td:nth-child(4) { display: none; }
 }
+
+/* a failed resolve: the page the browser ended on */
+.task-failure-shot img {
+  display: block;
+  max-width: min(100%, 22rem);
+  max-height: 14rem;
+  object-fit: contain;
+  object-position: left top;
+  border: 1px solid var(--line, rgba(127, 127, 127, 0.3));
+  border-radius: 6px;
+}
+.task-failure-page { overflow-wrap: anywhere; }

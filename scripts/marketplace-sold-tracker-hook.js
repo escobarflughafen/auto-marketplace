@@ -83,6 +83,44 @@ function extractSoldTransition({ previousListing = null, nextStatus = '', conten
   };
 }
 
+// What a failed resolve says about the listing. A site's own "no longer available" page
+// means gone. A page that came up without the listing (Facebook signed out, or a redirect
+// to the marketplace home) is weaker: a listing no search has shown for goneAfterDays is
+// taken as gone; one seen recently gets one more try later, and a second miss only counts
+// as a failed attempt. Gone means sold or withdrawn; the page cannot tell which.
+// -> { kind: 'gone' | 'retry' | 'error' | 'none', reason, daysOutOfSearch, listedDays, lastSeenAt }
+const RESOLVE_RETRY_DELAY_MS = 6 * HOUR_MS;
+function resolveFailureOutcome({ errorCode = '', willRetry = false, listing = null, isRetry = false, now = Date.now(), goneAfterDays = 14 } = {}) {
+  const code = String(errorCode || '').toLowerCase();
+  const status = String(listing?.detail_status || '').toLowerCase();
+  const none = { kind: 'none', reason: '', daysOutOfSearch: null, listedDays: null, lastSeenAt: '' };
+  if (willRetry || !listing || TERMINAL_STATUSES.has(status) || !['listing_unavailable', 'detail_inaccessible'].includes(code)) return none;
+  const firstMs = parseMs(listing.first_seen_at);
+  const lastMs = parseMs(listing.last_seen_at);
+  const seenMs = Number.isFinite(lastMs) ? lastMs : firstMs;
+  const round1 = (value) => Math.round(value * 10) / 10;
+  const facts = {
+    daysOutOfSearch: Number.isFinite(seenMs) ? round1(Math.max(0, (now - seenMs) / DAY_MS)) : null,
+    listedDays: Number.isFinite(firstMs) && Number.isFinite(lastMs) ? round1(Math.max(0, (lastMs - firstMs) / DAY_MS)) : null,
+    lastSeenAt: Number.isFinite(seenMs) ? new Date(seenMs).toISOString() : '',
+  };
+  const days = (value) => `${Math.floor(value)} day${Math.floor(value) === 1 ? '' : 's'}`;
+  if (code === 'listing_unavailable') {
+    return { kind: 'gone', reason: 'The site says this listing is no longer available', ...facts };
+  }
+  if (facts.daysOutOfSearch == null || facts.daysOutOfSearch >= goneAfterDays) {
+    return {
+      kind: 'gone',
+      reason: facts.daysOutOfSearch == null
+        ? 'The site did not show this listing'
+        : `The site did not show this listing, and no search has shown it for ${days(facts.daysOutOfSearch)}`,
+      ...facts,
+    };
+  }
+  if (!isRetry) return { kind: 'retry', reason: 'The site did not show this listing; it was in a search recently, so it is tried again later', ...facts };
+  return { kind: 'error', reason: 'The site did not show this listing twice, though a search showed it recently', ...facts };
+}
+
 // Pure absence detector: active listings previously seen for the same query that
 // did not appear in the fresh batch of observations.
 function detectAbsentListingIds({
@@ -362,8 +400,10 @@ function createSoldTrackerHook({
       previousListing = null,
       errorCode = '',
       willRetry = false,
+      outcome = null,   // resolveFailureOutcome, worked out when the failure was recorded
     }) {
-      if (willRetry || errorCode !== 'LISTING_UNAVAILABLE') return { handled: false };
+      const gone = outcome ? outcome.kind === 'gone' : /^listing_unavailable$/i.test(String(errorCode || ''));
+      if (willRetry || !gone) return { handled: false };
       const now = clock();
       const transition = extractSoldTransition({
         previousListing,
@@ -397,7 +437,10 @@ function createSoldTrackerHook({
               nextStatus: 'removed',
               lastActivePrice: transition.lastActivePrice,
               daysOnMarket: transition.daysOnMarket,
-              reason: 'listing_unavailable',
+              // how long searches showed it, and when last: the best clue to a quick sale
+              ...(outcome?.listedDays != null && { listedDays: outcome.listedDays }),
+              ...(outcome?.lastSeenAt && { lastSeenAt: outcome.lastSeenAt }),
+              reason: outcome?.reason || 'listing_unavailable',
             },
           },
         });
@@ -478,5 +521,7 @@ module.exports = {
   extractSoldTransition,
   detectAbsentListingIds,
   selectDueRecheckListingIds,
+  resolveFailureOutcome,
+  RESOLVE_RETRY_DELAY_MS,
   createSoldTrackerHook,
 };

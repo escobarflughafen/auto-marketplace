@@ -12,6 +12,7 @@ const {
   extractSoldTransition,
   detectAbsentListingIds,
   selectDueRecheckListingIds,
+  resolveFailureOutcome,
   createSoldTrackerHook,
 } = require('../scripts/marketplace-sold-tracker-hook');
 const {
@@ -259,4 +260,51 @@ test('sold-tracker hook integrates end-to-end with SQLite DB, removed status, ab
   assert.equal(after2.next_recheck_at, '');
   assert.equal(after2.sold_detected_at, '');
   assert.equal(after2.last_active_price, 'CA$ 1,200');
+  const removed = db.prepare("SELECT content_json FROM listing_events WHERE listing_id = '100002' AND event_type = 'listing_status_transition'").all();
+  assert.equal(removed.length, 1, 'the code is matched whatever its case');
+
+  // 5. a listing the site did not show: the recorded outcome decides, and says how long it was listed
+  const gonePrev = { ...getHomepageListing(db, '100003'), detail_status: 'pending' };   // as it was before the failure was recorded
+  await registry.run('afterListingResolveFailed', {
+    db, postgres: false, task: { taskId: 'task-3' }, attempt: { leaseId: 'lease-3' }, worker: { worker_id: 'w1' },
+    listingId: '100003', previousListing: gonePrev, errorCode: 'detail_inaccessible', willRetry: false,
+    outcome: { kind: 'gone', reason: 'The site did not show this listing, and no search has shown it for 20 days', listedDays: 2.5, lastSeenAt: '2026-11-18T00:00:00.000Z' },
+  });
+  const [goneEvent] = db.prepare("SELECT content_json FROM listing_events WHERE listing_id = '100003' AND event_type = 'listing_status_transition'").all();
+  const goneContent = JSON.parse(goneEvent.content_json);
+  assert.equal(goneContent.nextStatus, 'removed');
+  assert.equal(goneContent.listedDays, 2.5);
+  assert.match(goneContent.reason, /20 days/);
+  // one to be tried again is left alone
+  const [retried] = await registry.run('afterListingResolveFailed', {
+    db, postgres: false, task: { taskId: 'task-4' }, attempt: { leaseId: 'lease-4' }, worker: { worker_id: 'w1' },
+    listingId: '100001', previousListing: getHomepageListing(db, '100001'), errorCode: 'detail_inaccessible', willRetry: false,
+    outcome: { kind: 'retry' },
+  });
+  assert.equal(retried.value.handled, false);
+});
+
+test('resolveFailureOutcome: gone, try again, or a failed attempt', () => {
+  const now = Date.parse('2026-12-10T12:00:00.000Z');
+  const listing = (lastSeenDaysAgo, extra = {}) => ({
+    detail_status: 'pending',
+    first_seen_at: new Date(now - (lastSeenDaysAgo + 3) * DAY).toISOString(),
+    last_seen_at: new Date(now - lastSeenDaysAgo * DAY).toISOString(),
+    ...extra,
+  });
+  const gone = resolveFailureOutcome({ errorCode: 'detail_inaccessible', listing: listing(40), now });
+  assert.equal(gone.kind, 'gone');
+  assert.equal(gone.daysOutOfSearch, 40);
+  assert.equal(gone.listedDays, 3);
+  assert.match(gone.reason, /no search has shown it for 40 days/);
+  assert.equal(resolveFailureOutcome({ errorCode: 'detail_inaccessible', listing: listing(14), now }).kind, 'gone', 'two weeks is enough');
+  assert.equal(resolveFailureOutcome({ errorCode: 'detail_inaccessible', listing: listing(13.9), now }).kind, 'retry');
+  assert.equal(resolveFailureOutcome({ errorCode: 'detail_inaccessible', listing: listing(0.01), now, isRetry: true }).kind, 'error');
+  assert.equal(resolveFailureOutcome({ errorCode: 'listing_unavailable', listing: listing(0.01), now }).kind, 'gone', 'the site said so');
+  assert.equal(resolveFailureOutcome({ errorCode: 'LISTING_UNAVAILABLE', listing: listing(0.01), now }).kind, 'gone');
+  // nothing to decide
+  assert.equal(resolveFailureOutcome({ errorCode: 'detail_inaccessible', listing: listing(40), now, willRetry: true }).kind, 'none');
+  assert.equal(resolveFailureOutcome({ errorCode: 'timeout', listing: listing(40), now }).kind, 'none');
+  assert.equal(resolveFailureOutcome({ errorCode: 'detail_inaccessible', listing: null, now }).kind, 'none');
+  assert.equal(resolveFailureOutcome({ errorCode: 'detail_inaccessible', listing: listing(40, { detail_status: 'sold' }), now }).kind, 'none', 'a sold listing stays sold');
 });
