@@ -371,6 +371,8 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         writeJson(response, 200, { ...await store.list({ timelineFrom, timelineTo }), canWrite: access.canWrite });
       } else if (method === 'POST' && pathname === '/api/tasks') {
         const task = buildTask(requestId(body.id), normalizeWorkflow(body));
+        // queued by a person (Tasks page) or a script calling the API
+        task.payload.origin = { kind: body.requestedBy === 'web-ui' || task.payload.requestedBy === 'web-ui' ? 'tasks_page' : 'api' };
         const readyAt = scheduledTime(body.runAt);
         if (readyAt) task.payload.scheduledFor = readyAt;
         writeJson(response, 201, { task: await (await getStore()).submit(task, { readyAt }) });

@@ -1167,3 +1167,264 @@ test('Task History supports preset pills, grouped RG- rows, and Resolve Group mo
     await mockServer.close();
   }
 });
+
+test('editing a schedule on a wide screen opens a dialog with its next run, marks its row, shows the load, and sends only what changed', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(5_000);
+  const nextRunAt = new Date(Date.now() + 2 * 3_600_000);
+  nextRunAt.setSeconds(0, 0);
+  const schedules = [{
+    id: 's-van', ref: 'FE-VANC01', label: 'pentax 67, mamiya 7',
+    task: { strategy: 'facebook_explore', payload: { query: 'pentax 67, mamiya 7', seedQueries: ['pentax 67', 'mamiya 7'], area: 'vancouver', randomWalksBetweenSeeds: 1 } },
+    intervalMs: 900_000, nextRunAt: nextRunAt.toISOString(), enabled: true, latestTask: { status: 'succeeded' },
+  }];
+  const patches = [];
+  try {
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [], schedules, timeline: { attempts: [] }, workers: [], canWrite: true } }));
+    await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [], total: 0, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+    await page.route(/\/api\/task-schedules(?:\/[^?]+)?\?/, (route) => {
+      patches.push(route.request().postDataJSON());
+      return route.fulfill({ json: { updated: true } });
+    });
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    const row = page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'FE-VANC01' });
+    await row.getByRole('button', { name: 'Edit' }).click();
+
+    const dialog = page.locator('[data-schedule-dialog]');
+    await dialog.getByRole('heading', { name: /Edit schedule FE-VANC01/ }).waitFor();
+    assert.equal(await dialog.locator('form.task-queue-form').count(), 1, 'the form moved into the dialog');
+    assert.equal(await row.evaluate((el) => el.classList.contains('is-editing')), true, 'the edited row is marked');
+    const shown = await dialog.getByLabel('Next run', { exact: true }).inputValue();
+    assert.equal(shown, await page.evaluate((iso) => {
+      const d = new Date(iso); const p = (v) => String(v).padStart(2, '0');
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+    }, nextRunAt.toISOString()), 'the next run is filled in');
+
+    const load = dialog.locator('[data-task-load]');
+    assert.match(await load.textContent(), /About 4 searches per run · about 384 a day/);
+    await dialog.getByLabel('Random walks / seed').fill('0');
+    assert.match(await load.textContent(), /About 2 searches per run · about 192 a day/);
+    assert.equal(await load.evaluate((el) => el.classList.contains('is-heavy')), false);
+    await dialog.getByLabel('Schedule', { exact: true }).selectOption('300');
+    assert.equal(await load.evaluate((el) => el.classList.contains('is-heavy')), true, 'heavy Facebook load is flagged');
+    await dialog.getByLabel('Schedule', { exact: true }).selectOption('3600');
+
+    await dialog.getByRole('button', { name: 'Save changes' }).click();
+    await page.waitForFunction(() => !document.querySelector('[data-schedule-dialog]').open);
+    assert.equal(patches.length, 1);
+    assert.equal(patches[0].intervalSeconds, 3600);
+    assert.equal(patches[0].randomWalksBetweenSeeds, 0);
+    assert.equal('runAt' in patches[0], false, 'an untouched next run is not sent');
+    assert.equal(await page.locator('#taskQueue > div [data-task-form-title]').isVisible(), true);
+    assert.equal(await page.locator('[data-schedule-dialog] form').count(), 0, 'the form went back');
+
+    // Esc ends an edit without saving
+    await row.getByRole('button', { name: 'Edit' }).click();
+    await dialog.getByRole('heading', { name: /Edit schedule FE-VANC01/ }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('[data-schedule-dialog]').open);
+    assert.equal(patches.length, 1);
+    assert.equal(await row.evaluate((el) => el.classList.contains('is-editing')), false);
+    assert.equal(await page.getByRole('button', { name: 'Queue task' }).isVisible(), true, 'back to a new-task form');
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('a task shows where it came from, and leads back to the schedule that made it', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(5_000);
+  const schedule = {
+    id: 'sched-van', ref: 'S-VAN001', label: 'pentax 67, mamiya 7',
+    task: { strategy: 'facebook_explore', payload: { query: 'pentax 67, mamiya 7', area: 'vancouver' } },
+    intervalMs: 900_000, nextRunAt: new Date(Date.now() + 600_000).toISOString(), enabled: true, latestTask: { status: 'succeeded' },
+  };
+  const run = (taskId, label, origin, extra = {}) => ({
+    ref: `T-${taskId.toUpperCase()}`, label, status: 'succeeded', createdAt: '2026-12-09T08:00:00Z', origin,
+    task: { taskId, taskType: 'collect_search_results', strategy: 'facebook_explore', payload: { query: label } }, ...extra,
+  });
+  const tasks = [
+    run('auto1', 'Scheduled pentax run', { kind: 'schedule', scheduleId: 'sched-van', scheduleRef: 'S-VAN001', label: 'pentax 67, mamiya 7' }, { scheduleId: 'sched-van' }),
+    run('hand1', 'Run now pentax', { kind: 'schedule_run_now', scheduleId: 'sched-van', scheduleRef: 'S-VAN001' }, { scheduleId: 'sched-van' }),
+    run('hook1', 'Resolve sold camera', { kind: 'hook', hook: 'sold-tracker', groupId: 'RG-SOLD01', groupLabel: 'Sold check (absent): pentax 67' }),
+    run('page1', 'Queued leica', { kind: 'tasks_page' }),
+    run('gone1', 'Old schedule run', { kind: 'schedule', scheduleId: 'sched-gone', scheduleRef: 'S-GONE01', derived: true }, { scheduleId: 'sched-gone' }),
+  ];
+  try {
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [], schedules: [schedule], timeline: { attempts: [] }, workers: [], canWrite: true } }));
+    await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks, total: tasks.length, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+    await page.route(/\/api\/tasks\/auto1\?/, (route) => route.fulfill({ json: { task: tasks[0], attempts: [], events: [] } }));
+    await page.route(/\/api\/tasks\/gone1\?/, (route) => route.fulfill({ json: { task: tasks[4], attempts: [], events: [] } }));
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'S-VAN001' }).waitFor();
+    await page.getByRole('tab', { name: 'Task History' }).click();
+
+    const history = page.getByRole('table', { name: 'Tasks' });
+    const originOf = (text) => history.getByRole('row').filter({ hasText: text }).locator('.task-origin').textContent();
+    await history.getByRole('row').filter({ hasText: 'Scheduled pentax run' }).waitFor();
+    assert.equal(await originOf('Scheduled pentax run'), 'Schedule S-VAN001');
+    assert.equal(await originOf('Run now pentax'), 'Run now · S-VAN001');
+    assert.equal(await originOf('Resolve sold camera'), 'Hook · Sold tracker');
+    assert.equal(await originOf('Queued leica'), 'Tasks page');
+    assert.match(await history.getByRole('row').filter({ hasText: 'Scheduled pentax run' }).locator('.task-origin').getAttribute('title'), /S-VAN001 · “pentax 67, mamiya 7” · every 15 min/);
+
+    // a deleted schedule is named, with nothing to jump to
+    await history.getByRole('row').filter({ hasText: 'Old schedule run' }).getByText('Old schedule run').click();
+    const details = page.getByRole('dialog', { name: 'Task details' });
+    await details.getByText(/Schedule S-GONE01 · schedule deleted/).waitFor();
+    assert.equal(await details.getByRole('button', { name: 'Show schedule' }).count(), 0);
+    await page.keyboard.press('Escape');
+    await details.waitFor({ state: 'hidden' });
+
+    // from a scheduled run to its schedule
+    await history.getByRole('row').filter({ hasText: 'Scheduled pentax run' }).getByText('Scheduled pentax run').click();
+    await details.getByText(/Schedule S-VAN001 · “pentax 67, mamiya 7” · every 15 min/).waitFor();
+    await details.getByRole('button', { name: 'Show schedule' }).click();
+    await details.waitFor({ state: 'hidden' });
+    const scheduleRow = page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'S-VAN001' });
+    await scheduleRow.waitFor();
+    assert.equal(await scheduleRow.evaluate((element) => element.classList.contains('is-flash')), true, 'the schedule is marked');
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('a collect report shows new, updated and same as tiles and chips that narrow its events', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  try {
+    const run = {
+      ref: 'FE-7Q2K1D', label: 'pentax 67', status: 'succeeded', createdAt: '2026-12-10T06:13:00Z', endedAt: '2026-12-10T06:16:40Z',
+      task: { taskId: 'collect-task', taskType: 'collect_search_results', strategy: 'facebook_search', payload: { query: 'pentax 67' } },
+      result: { count: 6, newCount: 2, updatedCount: 1, unchangedCount: 3, stopReason: 'max_items' },
+    };
+    const events = ['new', 'new', 'existing_updated', 'existing_same', 'existing_same', 'existing_same'].map((outcome, n) => ({
+      event_type: 'listing_observed', outcome, listing_id: `55${n}`, card_title: `Pentax lens ${n}`, event_at: '2026-12-10T06:15:00Z',
+    }));
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [run], schedules: [], timeline: { attempts: [] }, workers: [], canWrite: true } }));
+    await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [run], total: 1, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+    await page.route(/\/api\/tasks\/collect-task\?/, (route) => route.fulfill({ json: { task: run, attempts: [], events } }));
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.getByRole('tab', { name: 'Task History' }).click();
+    const row = page.getByRole('table', { name: 'Tasks' }).getByRole('row').filter({ hasText: 'FE-7Q2K1D' });
+
+    // the Result cell's chip opens the task with its events narrowed to that outcome
+    await row.getByRole('button', { name: '1 updated' }).click();
+    const details = page.getByRole('dialog', { name: 'Task details' });
+    const tiles = details.getByRole('group', { name: 'Listings found' });
+    await tiles.waitFor();
+    assert.equal(await tiles.getByRole('button', { name: /^updated\s*1$/i }).getAttribute('aria-pressed'), 'true');
+    const outcomes = details.getByRole('group', { name: 'Listing outcome' });
+    assert.equal(await outcomes.getByRole('button', { name: 'Updated 1' }).getAttribute('aria-pressed'), 'true');
+    await details.getByText('1–1 of 1 · page 1 of 1').waitFor();
+    // the counts sit in the tiles, not repeated in the facts; the stop reason stays
+    await details.getByText('max items', { exact: true }).waitFor();
+
+    // a tile narrows the events, and the pills follow
+    await tiles.getByRole('button', { name: /^same\s*3$/i }).click();
+    await details.getByText('1–3 of 3 · page 1 of 1').waitFor();
+    assert.equal(await outcomes.getByRole('button', { name: 'Same 3' }).getAttribute('aria-pressed'), 'true');
+    // and a pill moves the tiles
+    await outcomes.getByRole('button', { name: 'All 6' }).click();
+    await details.getByText('1–6 of 6 · page 1 of 1').waitFor();
+    assert.equal(await tiles.getByRole('button', { name: /^listings\s*6$/i }).getAttribute('aria-pressed'), 'true');
+
+    // search, event type and page size share one row instead of stacking
+    const boxes = await Promise.all([details.getByLabel('Find a listing'), details.getByLabel('Event type'), details.getByLabel('Events per page')]
+      .map((control) => control.boundingBox()));
+    assert.ok(boxes.every((box) => Math.abs(box.y - boxes[0].y) < 4), `filters on one row: ${JSON.stringify(boxes.map((box) => box.y))}`);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('a task and a resolve batch have their own address, and a batch task leads back to its batch', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(5_000);
+  const now = new Date().toISOString();
+  const groupRow = {
+    isGroup: true, groupId: 'RG-6PR9OR', ref: 'RG-6PR9OR', label: 'Filtered (2)', status: 'succeeded', createdAt: now,
+    task: { taskId: 'group:RG-6PR9OR', taskType: 'resolve_backlog_listing', strategy: 'facebook_detail', payload: { groupId: 'RG-6PR9OR', groupLabel: 'Filtered (2)' } },
+    groupSummary: { groupId: 'RG-6PR9OR', label: 'Filtered (2)', total: 2, queued: 0, running: 0, succeeded: 2, failed: 0, cancelled: 0 },
+  };
+  const child = (n, title) => ({
+    ref: `FD-QZ000${n}`, label: `Resolve ${title}`, status: 'succeeded', createdAt: now, workerId: 'generic-staging-remote-worker-01',
+    task: { taskId: `child-${n}`, taskType: 'resolve_backlog_listing', strategy: 'facebook_detail', entityId: `18${n}`, payload: { listingTitle: title, groupId: 'RG-6PR9OR', groupLabel: 'Filtered (2)' } },
+    result: { availability: 'unknown', detailRecord: { listingContent: { price: 'CA$ 75' } } },
+  });
+  const children = [child(1, 'Mamiya ZE-2 Quartz'), child(2, 'Vintage Olympus OM-1 35mm Film SLR Camera with a very long title that wraps')];
+  try {
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    await page.route(/\/api\/tasks(?:\?.*)?$/, (route) => route.fulfill({ json: { tasks: [], schedules: [], workers: [], timeline: { attempts: [] }, canWrite: true } }));
+    await page.route(/\/api\/task-runs(?:\?.*)?$/, (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.get('groupId') === 'RG-6PR9OR') return route.fulfill({ json: { tasks: children, total: 2, page: 1, lastPage: 1, size: 200, canWrite: true } });
+      if (params.get('q') === 'fd-qz0001') return route.fulfill({ json: { tasks: [children[0]], total: 1, page: 1, lastPage: 1, size: 25, canWrite: true } });
+      return route.fulfill({ json: { tasks: [groupRow], total: 1, page: 1, lastPage: 1, size: 25, grouped: true, canWrite: true } });
+    });
+    await page.route(/\/api\/tasks\/child-\d\?/, (route) => {
+      const found = children.find((entry) => route.request().url().includes(`/api/tasks/${entry.task.taskId}?`));
+      return route.fulfill({ json: { task: found, attempts: [], events: [] } });
+    });
+    const hash = () => page.evaluate(() => decodeURIComponent(location.hash));
+    const details = page.getByRole('dialog', { name: 'Task details' });
+
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.getByRole('tab', { name: 'Task History' }).click();
+    await page.getByRole('table', { name: 'Tasks' }).getByText('Filtered (2)').first().click();
+    await details.getByText('RG-6PR9OR Filtered (2)').waitFor();
+    assert.equal(await hash(), '#/tasks/batches/RG-6PR9OR');
+    // the ref keeps its own column: nothing spills into the task title
+    const ref = details.locator('.task-group-children-table tbody tr td:first-child').first();
+    assert.ok(await ref.evaluate((cell) => cell.scrollWidth <= cell.clientWidth), 'ref fits its column');
+    await details.locator('.task-group-children-table').getByText('Captured · CA$ 75').first().waitFor();
+
+    // a task of the batch: its own address, and a way back to the batch
+    await details.getByText('FD-QZ0001').click();
+    await details.getByText('FD-QZ0001 Resolve Mamiya ZE-2 Quartz').waitFor();
+    assert.equal(await hash(), '#/tasks/FD-QZ0001');
+    await details.getByText('Resolve batch RG-6PR9OR · Filtered (2) (from Listings)').waitFor();
+    await details.getByRole('button', { name: 'Back to resolve batch RG-6PR9OR' }).click();
+    await details.getByText('RG-6PR9OR Filtered (2)').waitFor();
+    assert.equal(await hash(), '#/tasks/batches/RG-6PR9OR');
+
+    // the browser's Back does the same
+    await details.getByText('FD-QZ0002').click();
+    await details.getByText(/^FD-QZ0002 Resolve Vintage Olympus/).waitFor();
+    await page.goBack();
+    await details.getByText('RG-6PR9OR Filtered (2)').waitFor();
+    // closing leaves the address where it was before the batch
+    await details.getByRole('button', { name: 'Close' }).click();
+    await page.waitForFunction(() => location.hash === '#/tasks');
+    assert.equal(await details.isVisible(), false);
+
+    // the addresses open on their own: a task by its ref, and a batch
+    await page.goto(`${baseUrl}/?token=test-token#/tasks/FD-QZ0001`);
+    await details.getByText('FD-QZ0001 Resolve Mamiya ZE-2 Quartz').waitFor();
+    await details.getByRole('button', { name: 'Close' }).click();
+    await page.waitForFunction(() => location.hash === '#/tasks');
+    await page.goto(`${baseUrl}/?token=test-token#/tasks/batches/RG-6PR9OR`);
+    await details.getByText('RG-6PR9OR').first().waitFor();
+    assert.equal(await details.locator('.task-group-children-table tbody tr').count(), 2);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});

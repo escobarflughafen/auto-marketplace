@@ -1,5 +1,5 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=task-history-groups-20261209';
+import { bindTaskQueue } from './task-queue.js?v=task-routes-20261210';
 import { auditFilterLabel, auditListParams, auditRouteHash, hasAuditListFilter, parseAuditRoute } from './audit-route.js?v=audit-links-20261208';
 import { bindLocalWorkers } from './local-workers.js?v=workers-unified-20261208';
 import { mergeWorkerRoster, rosterActions, rosterProfiles, rosterState, rosterType } from './workers-roster.js?v=worker-type-20261208';
@@ -5453,7 +5453,7 @@ function formatSinglePolicy(policy) {
   const rule = policy.timeRule;
   if (rule?.windows?.length) {
     const label = rule.mode === 'working' ? 'working' : 'blackout';
-    const windowsText = rule.windows.map((w) => `${w.start}–${w.end}`).join(', ');
+    const windowsText = `${rule.windows.map((w) => `${w.start}–${w.end}`).join(', ')} ${utcOffsetLabel(rule.utcOffsetMinutes)}`;
     const state = policy.activeTimeBlock ? (rule.mode === 'working' ? ' (outside hours)' : ' (active)') : '';
     parts.push(`${label} ${windowsText}${state}`);
   }
@@ -5720,6 +5720,7 @@ function renderRemoteWorkerHealthCard() {
     + '<label class="settings-field"><span>Cooldown min (s)</span><input type="number" name="cooldownMinSeconds" min="0" max="86400" step="1" placeholder="0"></label>'
     + '<label class="settings-field"><span>Cooldown max (s)</span><input type="number" name="cooldownMaxSeconds" min="0" max="86400" step="1" placeholder="0"></label>'
     + '<label class="settings-field"><span>Time rule</span><select name="timeRuleMode"><option value="working">Working hours (only run during)</option><option value="blackout">Blackout windows (pause during)</option></select></label>'
+    + '<label class="settings-field"><span>Times are in</span><select name="utcOffsetMinutes"></select></label>'
     + '</div>'
     + '<div class="worker-policy-windows" id="remoteWorkerPolicyWindows"></div>'
     + '<div class="worker-policy-actions">'
@@ -5732,6 +5733,32 @@ function renderRemoteWorkerHealthCard() {
     + '</div>'
     + '</div>'
     + '</div>';
+}
+
+// A policy's windows are clock times at a fixed UTC offset (China has no daylight saving;
+// a zone that has it keeps the offset it was saved with).
+function browserUtcOffsetMinutes() {
+  return -new Date().getTimezoneOffset();
+}
+
+function utcOffsetLabel(minutes) {
+  const value = Number(minutes) || 0;
+  const sign = value < 0 ? '−' : '+';
+  const abs = Math.abs(value);
+  const hours = Math.floor(abs / 60);
+  const mins = abs % 60;
+  return `UTC${sign}${hours}${mins ? `:${String(mins).padStart(2, '0')}` : ''}`;
+}
+
+function fillTimeZoneOptions(select, saved = null) {
+  const browser = browserUtcOffsetMinutes();
+  const options = new Map([
+    [browser, `This browser (${utcOffsetLabel(browser)})`],
+    [480, 'Beijing / Xianyu (UTC+8)'],
+    [0, 'UTC'],
+  ]);
+  if (saved != null && !options.has(saved)) options.set(saved, `As saved (${utcOffsetLabel(saved)})`);
+  select.replaceChildren(...[...options].map(([value, label]) => new Option(label, String(value))));
 }
 
 function renderWorkerPolicyWindowRow(start = '', end = '') {
@@ -5772,6 +5799,13 @@ function syncRemoteWorkerPolicyForm(selected, { force = false } = {}) {
   if (minEl) minEl.value = policy?.cooldownMinSeconds ? String(policy.cooldownMinSeconds) : '';
   if (maxEl) maxEl.value = policy?.cooldownMaxSeconds ? String(policy.cooldownMaxSeconds) : '';
   if (modeEl) modeEl.value = policy?.timeRule?.mode || 'working';
+  // the windows' clock: a saved rule keeps its own (e.g. Beijing time for Goofish), a new one starts in this browser's
+  const zoneEl = form.elements.namedItem('utcOffsetMinutes');
+  if (zoneEl) {
+    const saved = Number.isFinite(Number(policy?.timeRule?.utcOffsetMinutes)) && policy?.timeRule ? Number(policy.timeRule.utcOffsetMinutes) : null;
+    fillTimeZoneOptions(zoneEl, saved);
+    zoneEl.value = String(saved ?? browserUtcOffsetMinutes());
+  }
   if (windowsEl) {
     windowsEl.replaceChildren();
     const list = policy?.timeRule?.windows?.length ? policy.timeRule.windows : [{ start: '', end: '' }];
@@ -6142,7 +6176,7 @@ function renderWorkerFleet() {
         site,
         cooldownMinSeconds,
         cooldownMaxSeconds,
-        timeRule: windows.length ? { mode, windows, utcOffsetMinutes: -new Date().getTimezoneOffset() } : null,
+        timeRule: windows.length ? { mode, windows, utcOffsetMinutes: Number(policyForm.elements.namedItem('utcOffsetMinutes')?.value ?? browserUtcOffsetMinutes()) } : null,
       });
       syncRemoteWorkerPolicyForm(selectedRemoteWorker(), { force: true });
       if (policyStatus) policyStatus.textContent = `Worker policy saved (${site}).`;
@@ -7128,6 +7162,17 @@ function extractListingDetailId(value = window.location.hash) {
   return '';
 }
 
+// A task or a resolve batch in the address: #/tasks/<task ID or ref>, #/tasks/batches/<RG-…>.
+// -> { kind: 'task' | 'batch', id } or null
+function taskRouteTarget(value = window.location.hash) {
+  const path = String(value || '').replace(/^#/, '').split('?')[0].replace(/\/+$/, '');
+  const match = path.match(/^\/tasks\/(?:(batches)\/)?([^/]+)$/);
+  if (!match || (!match[1] && match[2] === 'batches')) return null;
+  let id = match[2];
+  try { id = decodeURIComponent(id); } catch { /* keep it as written */ }
+  return { kind: match[1] ? 'batch' : 'task', id };
+}
+
 function normalizeRoute(value = window.location.hash) {
   const raw = String(value || '').replace(/^#/, '').trim();
   const pathOnly = raw.split('?')[0].replace(/\/+$/, '') || DEFAULT_ROUTE;
@@ -7136,6 +7181,7 @@ function normalizeRoute(value = window.location.hash) {
   if (/^\/listings\/[^/]+$/.test(pathOnly) && !RESERVED_LISTING_SEGMENTS.has(pathOnly.slice('/listings/'.length))) {
     return pathOnly;
   }
+  if (taskRouteTarget(pathOnly)) return pathOnly;
   return ROUTES[pathOnly] ? pathOnly : DEFAULT_ROUTE;
 }
 
@@ -7182,7 +7228,8 @@ function updateLocationRoute(routePath, options = {}) {
 function activateRouteView(routePath, options = {}) {
   const listingDetailId = extractListingDetailId(routePath);
   const normalized = normalizeRoute(routePath);
-  const route = ROUTES[normalized] || (listingDetailId ? ROUTES['/listings'] : ROUTES[DEFAULT_ROUTE]);
+  const taskTarget = taskRouteTarget(normalized);
+  const route = ROUTES[normalized] || (listingDetailId ? ROUTES['/listings'] : taskTarget ? ROUTES['/tasks'] : ROUTES[DEFAULT_ROUTE]);
   for (const item of document.querySelectorAll('.tab')) {
     item.classList.toggle('active', item.dataset.panel === route.panel);
   }
@@ -7217,6 +7264,9 @@ function activateRouteView(routePath, options = {}) {
     updateLocationRoute(normalized, options);
   }
   taskQueue.setActive(route.panel === 'opsPanel' && hasApiToken());
+  // a task or batch named in the address opens over the Tasks page; any other route closes it
+  if (taskTarget && hasApiToken()) taskQueue.openRoute(taskTarget);
+  else taskQueue.closeRoute();
   localWorkers.setActive(route.panel === 'workersPanel' && hasApiToken());
   if (route.panel === 'opsPanel') {
     scheduleWorkerLiveSync(0);
@@ -7228,7 +7278,7 @@ function activateRouteView(routePath, options = {}) {
 
 async function runRouteLoader(routePath) {
   if (!hasApiToken()) return;
-  const route = ROUTES[routePath] || ROUTES[DEFAULT_ROUTE];
+  const route = ROUTES[routePath] || (taskRouteTarget(routePath) ? ROUTES['/tasks'] : ROUTES[DEFAULT_ROUTE]);
   if (route.listingView === 'backlogQueueView') {
     await listingsViewer.setListingView('backlogQueueView', { notify: false });
   } else if (route.listingView === 'resolveQueueView' || route.listingView === 'resolveQueueAuditView') {
@@ -7957,7 +8007,7 @@ function scheduleHeroWorkStatusSync() {
   const poll = async () => {
     if (heroWorkStatusInFlight || document.visibilityState === 'hidden' || !hasApiToken()) return;
     // the Tasks page polls /api/tasks itself (task-queue.js) and dispatches marketplace:tasks-updated
-    if (normalizeRoute(window.location.hash) === '/tasks') return;
+    if (isPanelActive('opsPanel')) return;
     heroWorkStatusInFlight = true;
     try {
       const payload = await fetchJson('/api/tasks');
@@ -8002,7 +8052,7 @@ if (hasApiToken()) {
   }
   await runRouteLoader(initialRoute);
   scheduleSummarySync();
-  if (initialRoute !== '/workers' && initialRoute !== '/tasks') {
+  if (initialRoute !== '/workers' && initialRoute !== '/tasks' && !taskRouteTarget(initialRoute)) {
     scheduleWorkflowSync();
   }
 } else {

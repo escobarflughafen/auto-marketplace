@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { isBlockedByTimeRule, openMarketplaceTaskStore } = require('../scripts/marketplace-task-store');
+const { isBlockedByTimeRule, openMarketplaceTaskStore, taskOrigin } = require('../scripts/marketplace-task-store');
 
 const capability = { workerType: 'collector', strategy: 'goofish_search' };
 function envelope(taskId, query = 'Pentax 67') {
@@ -660,4 +660,39 @@ test('queryTasks supports grouped RG- batches, presets (collections/sold_checks/
 
   const children = await store.queryTasks({ groupId: 'RG-SOLD01' });
   assert.equal(children.total, 2);
+});
+
+test('a task says where it came from: stamped when created, worked out for older tasks', async (t) => {
+  // older tasks, from what they kept
+  const resolve = (payload) => ({ taskType: 'resolve_backlog_listing', payload });
+  assert.deepEqual(taskOrigin(envelope('a'), 'leica'), { kind: 'schedule', scheduleId: 'leica', scheduleRef: taskOrigin({}, 'leica').scheduleRef, derived: true });
+  assert.match(taskOrigin({}, 'leica').scheduleRef, /^S-[0-9A-Z]{6}$/);
+  assert.equal(taskOrigin({ payload: { manualTrigger: true } }, 'leica').kind, 'schedule_run_now');
+  assert.equal(taskOrigin(resolve({ groupId: 'RG-ABC123', groupLabel: 'Pentax lenses' })).kind, 'resolve_batch');
+  assert.equal(taskOrigin(resolve({ groupId: 'RG-ABC123', groupLabel: 'Pentax lenses' })).groupLabel, 'Pentax lenses');
+  assert.deepEqual(taskOrigin(resolve({ groupId: 'RG-1', groupLabel: 'Sold check (absent): pentax 67' })).hook, 'sold-tracker');
+  assert.equal(taskOrigin(resolve({ batch: 'Added 2026-12-09 08:00' })).kind, 'add_links');
+  assert.equal(taskOrigin(resolve({})).kind, 'resolve');
+  assert.equal(taskOrigin({ payload: { requestedBy: 'web-ui' } }).kind, 'tasks_page');
+  assert.equal(taskOrigin({ payload: {} }).kind, 'unknown');
+  // a stamped origin wins, and still gets its schedule and group links
+  const stamped = taskOrigin({ payload: { origin: { kind: 'hook', hook: 'sold-tracker' }, groupId: 'RG-9' } }, null);
+  assert.deepEqual(stamped, { kind: 'hook', hook: 'sold-tracker', groupId: 'RG-9', groupLabel: 'RG-9' });
+  assert.equal(taskOrigin({ payload: { origin: { kind: 'made-up' } } }).kind, 'unknown', 'an unknown stamp is ignored');
+
+  // a schedule's runs are stamped: on its own, then by Run now, with the schedule's name
+  const env = setup(t);
+  const store = await env.open();
+  await store.createSchedule({ id: 'leica', task: envelope('leica', 'Leica M3'), intervalMs: 3_600_000 });
+  const first = await store.claim(worker('one'));
+  assert.equal(first.origin.kind, 'schedule');
+  assert.equal(first.origin.label, 'Leica M3');
+  assert.equal(first.origin.scheduleId, 'leica');
+  assert.equal(first.origin.derived, undefined, 'stamped, not worked out');
+  await store.cancel(first.task.taskId);
+  const now = await store.runScheduleNow('leica');
+  assert.equal(now.origin.kind, 'schedule_run_now');
+  assert.equal((await store.get(now.task.taskId)).origin.kind, 'schedule_run_now');
+  const listed = (await store.list()).tasks.find((entry) => entry.task.taskId === now.task.taskId);
+  assert.equal(listed?.origin?.kind, 'schedule_run_now', 'the task list carries it too');
 });

@@ -238,6 +238,31 @@ function taskLabel(task) {
   return payload.workflowLabel || task?.strategy || 'Task';
 }
 
+// Where a task came from: a schedule (on its own or by "Run now"), a resolve batch, the
+// Tasks page, Add Links & Groups, a hook, or a listing's Resolve. Tasks created since this
+// was added carry payload.origin; older ones are worked out from what they kept
+// (schedule id, manualTrigger, group, batch, requestedBy), marked derived: true.
+//   { kind, label?, scheduleId?, scheduleRef?, groupId?, groupLabel?, hook?, derived? }
+const ORIGIN_KINDS = new Set(['schedule', 'schedule_run_now', 'resolve_batch', 'resolve', 'tasks_page', 'add_links', 'hook', 'api', 'unknown']);
+function taskOrigin(task = {}, scheduleId = null) {
+  const payload = task?.payload || {};
+  const stamped = payload.origin && typeof payload.origin === 'object' && ORIGIN_KINDS.has(payload.origin.kind) ? payload.origin : null;
+  const links = {
+    ...(scheduleId != null && scheduleId !== '' ? { scheduleId: String(scheduleId), scheduleRef: scheduleRef(scheduleId) } : {}),
+    ...(payload.groupId ? { groupId: String(payload.groupId), groupLabel: String(payload.groupLabel || payload.batch || payload.groupId).slice(0, 120) } : {}),
+  };
+  if (stamped) return { ...stamped, ...links };
+  const batch = String(payload.groupLabel || payload.batch || '');
+  let kind = 'unknown';
+  if (links.scheduleId) kind = payload.manualTrigger ? 'schedule_run_now' : 'schedule';
+  else if (/^sold check/i.test(batch)) kind = 'hook';
+  else if (payload.groupId) kind = 'resolve_batch';
+  else if (/^Added /.test(String(payload.batch || ''))) kind = 'add_links';
+  else if (task?.taskType === 'resolve_backlog_listing') kind = 'resolve';
+  else if (payload.requestedBy === 'web-ui') kind = 'tasks_page';
+  return { kind, ...links, ...(kind === 'hook' ? { hook: 'sold-tracker' } : {}), derived: true };
+}
+
 function taskFromRow(row) {
   if (!row) return null;
   const task = JSON.parse(row.envelope_json);
@@ -249,6 +274,7 @@ function taskFromRow(row) {
     createdAt: row.created_at,
     task,
     scheduleId: row.schedule_id,
+    origin: taskOrigin(task, row.schedule_id),
     startedAt: row.latest_started_at || null,
     endedAt: row.latest_ended_at || null,
     status: row.status,
@@ -498,6 +524,10 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
 
   async function materializeScheduleTask(query, sched, now, extraPayload = {}) {
     const parsed = JSON.parse(sched.envelope_json);
+    extraPayload = {
+      ...extraPayload,
+      origin: { kind: extraPayload.manualTrigger ? 'schedule_run_now' : 'schedule', label: taskLabel(parsed).slice(0, 120) },
+    };
     if (parsed.strategy !== 'facebook_explore') {
       return {
         ...parsed,
@@ -1143,6 +1173,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
             querySource: String(payload.querySource || ''),
             roundNumber: Number.isInteger(payload.roundNumber) ? payload.roundNumber : null,
             scheduleRef: row.schedule_id == null ? '' : scheduleRef(row.schedule_id),
+            origin: taskOrigin(task, row.schedule_id),
             status: row.status,
           }];
         }));
@@ -1848,4 +1879,5 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
   };
 }
 
-module.exports = { isBlockedByTimeRule, openMarketplaceTaskStore, scheduleRef, taskLabel, taskRef };
+module.exports = {
+  taskOrigin, isBlockedByTimeRule, openMarketplaceTaskStore, scheduleRef, taskLabel, taskRef };

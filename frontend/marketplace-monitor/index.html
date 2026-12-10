@@ -31,7 +31,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=task-history-groups-20261209">
+  <link rel="stylesheet" href="/app/styles.css?v=task-routes-20261210">
   <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
 </head>
 <body>
@@ -554,7 +554,17 @@
             </label>
             <button type="submit" disabled>{{t:index.queueTask}}</button>
             <button type="button" class="secondary" data-task-cancel-edit hidden>{{t:index.cancelEdit}}</button>
+            <p class="process-meta task-load-hint" data-task-load role="note"></p>
           </form>
+          <!-- wide screens edit a schedule here, over the list; the form above moves in while editing -->
+          <dialog class="schedule-edit-dialog" data-schedule-dialog aria-labelledby="scheduleEditDialogTitle">
+            <div class="schedule-edit-dialog-head">
+              <h2 id="scheduleEditDialogTitle" data-schedule-dialog-title>{{t:index.editSchedule}}</h2>
+              <button type="button" class="secondary" data-schedule-dialog-close aria-label="{{t:index.close}}">×</button>
+            </div>
+            <p class="process-meta schedule-edit-dialog-status" data-schedule-dialog-status role="status"></p>
+            <div data-schedule-dialog-body></div>
+          </dialog>
           <p class="process-meta" data-task-readiness>{{t:index.checkingWorkerAvailability}}</p>
           <p class="process-meta" data-facebook-readiness>{{t:index.checkingFacebookWorkerAvailability}}</p>
 
@@ -992,6 +1002,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=task-history-groups-20261209"></script>
+  <script type="module" src="/app/app.js?v=task-routes-20261210"></script>
 </body>
 </html>

@@ -269,7 +269,8 @@
     "bulkSelectTitle": "Select rows",
     "bulkTableTitle": "Table",
     "scheduleRepeat": "Repeat on a schedule…",
-    "columnsButton": "Show and order columns…"
+    "columnsButton": "Show and order columns…",
+    "editSchedule": "Edit schedule"
   },
   "common": {
     "m": "M",
