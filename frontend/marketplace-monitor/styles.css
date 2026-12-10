@@ -3986,14 +3986,111 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .task-details-pager {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 8px 12px;
   align-items: center;
   margin: 6px 0;
 }
+/* search, type and page size share one row; the global select { width: 100% } would stack them */
+.task-details-pager-filters {
+  display: flex;
+  flex: 1 1 100%;
+  gap: 8px;
+  min-width: 0;
+}
 .task-details-pager input,
-.task-details-pager select { min-height: 32px; }
-.task-details-pager .task-details-search { flex: 1 1 12rem; }
+.task-details-pager select { min-height: 32px; padding: 4px 8px; font-size: 13px; }
+.task-details-pager select { width: auto; flex: 0 1 auto; max-width: 14rem; }
+.task-details-pager .task-details-search { flex: 1 1 10rem; width: auto; }
 .task-details-pager button { min-height: 32px; padding: 4px 10px; }
+.task-details-pager-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.task-event-outcomes .task-event-outcome-pill {
+  min-height: 32px;
+  background: var(--panel);
+  color: var(--ink);
+  border-color: var(--line);
+  font-weight: 700;
+}
+.task-event-outcomes .task-event-outcome-pill-new { color: var(--good); }
+.task-event-outcomes .task-event-outcome-pill-updated { color: var(--accent); }
+.task-event-outcomes .task-event-outcome-pill-same { color: var(--muted); }
+.task-event-outcomes .task-event-outcome-pill.is-active { background: var(--ink); border-color: var(--ink); color: var(--panel); }
+.task-event-outcomes .task-event-outcome-pill-new.is-active { background: var(--good); border-color: var(--good); color: #fff; }
+.task-event-outcomes .task-event-outcome-pill-updated.is-active { background: var(--accent); border-color: var(--accent); color: #fff; }
+@media (max-width: 560px) {
+  .task-details-pager-filters { flex-wrap: wrap; }
+  .task-details-pager .task-details-search { flex-basis: 100%; }
+  .task-details-pager select { flex: 1 1 0; max-width: none; }
+  .task-event-outcomes { flex: 1 1 100%; }
+  .task-event-outcomes .task-event-outcome-pill { flex: 1 1 0; }
+  .task-details-pager-nav { flex: 1 1 100%; justify-content: space-between; }
+}
+
+/* what a collect run found, laid out like the summary quick filters: one joined row of
+   cells, label over the count, the outcome's key colour on the count; each narrows the events */
+.task-outcome-tiles {
+  display: flex;
+  margin: 12px 0 4px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  overflow-x: auto;
+}
+.task-outcome-tile {
+  flex: 1 1 0;
+  display: grid;
+  align-content: center;
+  gap: 4px;
+  min-width: 6.5rem;
+  min-height: 66px;
+  padding: 9px 12px 9px 13px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--panel);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.task-outcome-tile:last-child { border-right: 0; }
+.task-outcome-tile .label { text-transform: uppercase; }
+.task-outcome-tile .value { font-variant-numeric: tabular-nums; }
+.task-outcome-tile:hover,
+.task-outcome-tile:focus-visible { background: var(--fill); outline: 0; }
+.task-outcome-tile-new .value { color: var(--good); }
+.task-outcome-tile-updated .value { color: var(--accent); }
+.task-outcome-tile.is-zero .value { color: var(--muted); }
+/* the one in force: tinted with its key colour and underlined in it */
+.task-outcome-tile[aria-pressed="true"] { --tile-key: var(--ink); background: color-mix(in srgb, var(--tile-key) 9%, var(--panel)); box-shadow: inset 0 -3px 0 var(--tile-key); }
+.task-outcome-tile-new[aria-pressed="true"] { --tile-key: var(--good); }
+.task-outcome-tile-updated[aria-pressed="true"] { --tile-key: var(--accent); }
+.task-outcome-tile-same[aria-pressed="true"] { --tile-key: var(--muted); }
+
+/* the same counts in the Task History Result cell */
+.task-result-cell { white-space: normal; }
+.task-result-count { margin-right: 2px; }
+.task-outcome-chip {
+  display: inline-block;
+  min-height: 0;
+  margin: 1px 0;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.task-outcome-chip-new { color: var(--good); border-color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
+.task-outcome-chip-updated { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.task-outcome-chip.is-zero { color: var(--muted); border-color: var(--line-soft); background: transparent; font-weight: 400; }
+.task-outcome-chip:hover { text-decoration: underline; }
 .local-worker-form {
   display: flex;
   flex-wrap: wrap;
@@ -5994,3 +6091,24 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   transition: background-color 0.4s ease;
 }
 .tabulator .tabulator-row.is-flash { box-shadow: inset 0 0 0 2px var(--accent); }
+.task-details-pager-nav button { white-space: nowrap; }
+@media (max-width: 560px) {
+  .task-outcome-tile { min-width: 0; padding: 8px 9px; }
+  .task-outcome-tile .label { font-size: 11px; }
+}
+
+/* a resolve batch's tasks: the ref keeps its own column instead of the 2em counter width */
+.task-group-children-table th:first-child,
+.task-group-children-table td:first-child { width: 7.5em; white-space: nowrap; font-family: var(--mono); font-size: 11px; }
+.task-group-children-table th:nth-child(3),
+.task-group-children-table td:nth-child(3) { width: 6.5em; }
+.task-group-children-table th:nth-child(4),
+.task-group-children-table td:nth-child(4) { width: 22%; overflow-wrap: anywhere; }
+.task-group-children-table th:nth-child(5),
+.task-group-children-table td:nth-child(5) { width: 18%; }
+.task-group-children-table tbody tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.task-back-to-batch { font-family: var(--mono); white-space: nowrap; }
+@media (max-width: 560px) {
+  .task-group-children-table th:nth-child(4),
+  .task-group-children-table td:nth-child(4) { display: none; }
+}

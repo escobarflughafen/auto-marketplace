@@ -1,5 +1,5 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=task-origin-20261209';
+import { bindTaskQueue } from './task-queue.js?v=task-routes-20261210';
 import { auditFilterLabel, auditListParams, auditRouteHash, hasAuditListFilter, parseAuditRoute } from './audit-route.js?v=audit-links-20261208';
 import { bindLocalWorkers } from './local-workers.js?v=workers-unified-20261208';
 import { mergeWorkerRoster, rosterActions, rosterProfiles, rosterState, rosterType } from './workers-roster.js?v=worker-type-20261208';
@@ -7162,6 +7162,17 @@ function extractListingDetailId(value = window.location.hash) {
   return '';
 }
 
+// A task or a resolve batch in the address: #/tasks/<task ID or ref>, #/tasks/batches/<RG-…>.
+// -> { kind: 'task' | 'batch', id } or null
+function taskRouteTarget(value = window.location.hash) {
+  const path = String(value || '').replace(/^#/, '').split('?')[0].replace(/\/+$/, '');
+  const match = path.match(/^\/tasks\/(?:(batches)\/)?([^/]+)$/);
+  if (!match || (!match[1] && match[2] === 'batches')) return null;
+  let id = match[2];
+  try { id = decodeURIComponent(id); } catch { /* keep it as written */ }
+  return { kind: match[1] ? 'batch' : 'task', id };
+}
+
 function normalizeRoute(value = window.location.hash) {
   const raw = String(value || '').replace(/^#/, '').trim();
   const pathOnly = raw.split('?')[0].replace(/\/+$/, '') || DEFAULT_ROUTE;
@@ -7170,6 +7181,7 @@ function normalizeRoute(value = window.location.hash) {
   if (/^\/listings\/[^/]+$/.test(pathOnly) && !RESERVED_LISTING_SEGMENTS.has(pathOnly.slice('/listings/'.length))) {
     return pathOnly;
   }
+  if (taskRouteTarget(pathOnly)) return pathOnly;
   return ROUTES[pathOnly] ? pathOnly : DEFAULT_ROUTE;
 }
 
@@ -7216,7 +7228,8 @@ function updateLocationRoute(routePath, options = {}) {
 function activateRouteView(routePath, options = {}) {
   const listingDetailId = extractListingDetailId(routePath);
   const normalized = normalizeRoute(routePath);
-  const route = ROUTES[normalized] || (listingDetailId ? ROUTES['/listings'] : ROUTES[DEFAULT_ROUTE]);
+  const taskTarget = taskRouteTarget(normalized);
+  const route = ROUTES[normalized] || (listingDetailId ? ROUTES['/listings'] : taskTarget ? ROUTES['/tasks'] : ROUTES[DEFAULT_ROUTE]);
   for (const item of document.querySelectorAll('.tab')) {
     item.classList.toggle('active', item.dataset.panel === route.panel);
   }
@@ -7251,6 +7264,9 @@ function activateRouteView(routePath, options = {}) {
     updateLocationRoute(normalized, options);
   }
   taskQueue.setActive(route.panel === 'opsPanel' && hasApiToken());
+  // a task or batch named in the address opens over the Tasks page; any other route closes it
+  if (taskTarget && hasApiToken()) taskQueue.openRoute(taskTarget);
+  else taskQueue.closeRoute();
   localWorkers.setActive(route.panel === 'workersPanel' && hasApiToken());
   if (route.panel === 'opsPanel') {
     scheduleWorkerLiveSync(0);
@@ -7262,7 +7278,7 @@ function activateRouteView(routePath, options = {}) {
 
 async function runRouteLoader(routePath) {
   if (!hasApiToken()) return;
-  const route = ROUTES[routePath] || ROUTES[DEFAULT_ROUTE];
+  const route = ROUTES[routePath] || (taskRouteTarget(routePath) ? ROUTES['/tasks'] : ROUTES[DEFAULT_ROUTE]);
   if (route.listingView === 'backlogQueueView') {
     await listingsViewer.setListingView('backlogQueueView', { notify: false });
   } else if (route.listingView === 'resolveQueueView' || route.listingView === 'resolveQueueAuditView') {
@@ -7991,7 +8007,7 @@ function scheduleHeroWorkStatusSync() {
   const poll = async () => {
     if (heroWorkStatusInFlight || document.visibilityState === 'hidden' || !hasApiToken()) return;
     // the Tasks page polls /api/tasks itself (task-queue.js) and dispatches marketplace:tasks-updated
-    if (normalizeRoute(window.location.hash) === '/tasks') return;
+    if (isPanelActive('opsPanel')) return;
     heroWorkStatusInFlight = true;
     try {
       const payload = await fetchJson('/api/tasks');
@@ -8036,7 +8052,7 @@ if (hasApiToken()) {
   }
   await runRouteLoader(initialRoute);
   scheduleSummarySync();
-  if (initialRoute !== '/workers' && initialRoute !== '/tasks') {
+  if (initialRoute !== '/workers' && initialRoute !== '/tasks' && !taskRouteTarget(initialRoute)) {
     scheduleWorkflowSync();
   }
 } else {

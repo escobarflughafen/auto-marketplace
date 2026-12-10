@@ -1298,3 +1298,133 @@ test('a task shows where it came from, and leads back to the schedule that made 
     await mockServer.close();
   }
 });
+
+test('a collect report shows new, updated and same as tiles and chips that narrow its events', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  try {
+    const run = {
+      ref: 'FE-7Q2K1D', label: 'pentax 67', status: 'succeeded', createdAt: '2026-12-10T06:13:00Z', endedAt: '2026-12-10T06:16:40Z',
+      task: { taskId: 'collect-task', taskType: 'collect_search_results', strategy: 'facebook_search', payload: { query: 'pentax 67' } },
+      result: { count: 6, newCount: 2, updatedCount: 1, unchangedCount: 3, stopReason: 'max_items' },
+    };
+    const events = ['new', 'new', 'existing_updated', 'existing_same', 'existing_same', 'existing_same'].map((outcome, n) => ({
+      event_type: 'listing_observed', outcome, listing_id: `55${n}`, card_title: `Pentax lens ${n}`, event_at: '2026-12-10T06:15:00Z',
+    }));
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [run], schedules: [], timeline: { attempts: [] }, workers: [], canWrite: true } }));
+    await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [run], total: 1, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+    await page.route(/\/api\/tasks\/collect-task\?/, (route) => route.fulfill({ json: { task: run, attempts: [], events } }));
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.getByRole('tab', { name: 'Task History' }).click();
+    const row = page.getByRole('table', { name: 'Tasks' }).getByRole('row').filter({ hasText: 'FE-7Q2K1D' });
+
+    // the Result cell's chip opens the task with its events narrowed to that outcome
+    await row.getByRole('button', { name: '1 updated' }).click();
+    const details = page.getByRole('dialog', { name: 'Task details' });
+    const tiles = details.getByRole('group', { name: 'Listings found' });
+    await tiles.waitFor();
+    assert.equal(await tiles.getByRole('button', { name: /^updated\s*1$/i }).getAttribute('aria-pressed'), 'true');
+    const outcomes = details.getByRole('group', { name: 'Listing outcome' });
+    assert.equal(await outcomes.getByRole('button', { name: 'Updated 1' }).getAttribute('aria-pressed'), 'true');
+    await details.getByText('1–1 of 1 · page 1 of 1').waitFor();
+    // the counts sit in the tiles, not repeated in the facts; the stop reason stays
+    await details.getByText('max items', { exact: true }).waitFor();
+
+    // a tile narrows the events, and the pills follow
+    await tiles.getByRole('button', { name: /^same\s*3$/i }).click();
+    await details.getByText('1–3 of 3 · page 1 of 1').waitFor();
+    assert.equal(await outcomes.getByRole('button', { name: 'Same 3' }).getAttribute('aria-pressed'), 'true');
+    // and a pill moves the tiles
+    await outcomes.getByRole('button', { name: 'All 6' }).click();
+    await details.getByText('1–6 of 6 · page 1 of 1').waitFor();
+    assert.equal(await tiles.getByRole('button', { name: /^listings\s*6$/i }).getAttribute('aria-pressed'), 'true');
+
+    // search, event type and page size share one row instead of stacking
+    const boxes = await Promise.all([details.getByLabel('Find a listing'), details.getByLabel('Event type'), details.getByLabel('Events per page')]
+      .map((control) => control.boundingBox()));
+    assert.ok(boxes.every((box) => Math.abs(box.y - boxes[0].y) < 4), `filters on one row: ${JSON.stringify(boxes.map((box) => box.y))}`);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('a task and a resolve batch have their own address, and a batch task leads back to its batch', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(5_000);
+  const now = new Date().toISOString();
+  const groupRow = {
+    isGroup: true, groupId: 'RG-6PR9OR', ref: 'RG-6PR9OR', label: 'Filtered (2)', status: 'succeeded', createdAt: now,
+    task: { taskId: 'group:RG-6PR9OR', taskType: 'resolve_backlog_listing', strategy: 'facebook_detail', payload: { groupId: 'RG-6PR9OR', groupLabel: 'Filtered (2)' } },
+    groupSummary: { groupId: 'RG-6PR9OR', label: 'Filtered (2)', total: 2, queued: 0, running: 0, succeeded: 2, failed: 0, cancelled: 0 },
+  };
+  const child = (n, title) => ({
+    ref: `FD-QZ000${n}`, label: `Resolve ${title}`, status: 'succeeded', createdAt: now, workerId: 'generic-staging-remote-worker-01',
+    task: { taskId: `child-${n}`, taskType: 'resolve_backlog_listing', strategy: 'facebook_detail', entityId: `18${n}`, payload: { listingTitle: title, groupId: 'RG-6PR9OR', groupLabel: 'Filtered (2)' } },
+    result: { availability: 'unknown', detailRecord: { listingContent: { price: 'CA$ 75' } } },
+  });
+  const children = [child(1, 'Mamiya ZE-2 Quartz'), child(2, 'Vintage Olympus OM-1 35mm Film SLR Camera with a very long title that wraps')];
+  try {
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    await page.route(/\/api\/tasks(?:\?.*)?$/, (route) => route.fulfill({ json: { tasks: [], schedules: [], workers: [], timeline: { attempts: [] }, canWrite: true } }));
+    await page.route(/\/api\/task-runs(?:\?.*)?$/, (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.get('groupId') === 'RG-6PR9OR') return route.fulfill({ json: { tasks: children, total: 2, page: 1, lastPage: 1, size: 200, canWrite: true } });
+      if (params.get('q') === 'fd-qz0001') return route.fulfill({ json: { tasks: [children[0]], total: 1, page: 1, lastPage: 1, size: 25, canWrite: true } });
+      return route.fulfill({ json: { tasks: [groupRow], total: 1, page: 1, lastPage: 1, size: 25, grouped: true, canWrite: true } });
+    });
+    await page.route(/\/api\/tasks\/child-\d\?/, (route) => {
+      const found = children.find((entry) => route.request().url().includes(`/api/tasks/${entry.task.taskId}?`));
+      return route.fulfill({ json: { task: found, attempts: [], events: [] } });
+    });
+    const hash = () => page.evaluate(() => decodeURIComponent(location.hash));
+    const details = page.getByRole('dialog', { name: 'Task details' });
+
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.getByRole('tab', { name: 'Task History' }).click();
+    await page.getByRole('table', { name: 'Tasks' }).getByText('Filtered (2)').first().click();
+    await details.getByText('RG-6PR9OR Filtered (2)').waitFor();
+    assert.equal(await hash(), '#/tasks/batches/RG-6PR9OR');
+    // the ref keeps its own column: nothing spills into the task title
+    const ref = details.locator('.task-group-children-table tbody tr td:first-child').first();
+    assert.ok(await ref.evaluate((cell) => cell.scrollWidth <= cell.clientWidth), 'ref fits its column');
+    await details.locator('.task-group-children-table').getByText('Captured · CA$ 75').first().waitFor();
+
+    // a task of the batch: its own address, and a way back to the batch
+    await details.getByText('FD-QZ0001').click();
+    await details.getByText('FD-QZ0001 Resolve Mamiya ZE-2 Quartz').waitFor();
+    assert.equal(await hash(), '#/tasks/FD-QZ0001');
+    await details.getByText('Resolve batch RG-6PR9OR · Filtered (2) (from Listings)').waitFor();
+    await details.getByRole('button', { name: 'Back to resolve batch RG-6PR9OR' }).click();
+    await details.getByText('RG-6PR9OR Filtered (2)').waitFor();
+    assert.equal(await hash(), '#/tasks/batches/RG-6PR9OR');
+
+    // the browser's Back does the same
+    await details.getByText('FD-QZ0002').click();
+    await details.getByText(/^FD-QZ0002 Resolve Vintage Olympus/).waitFor();
+    await page.goBack();
+    await details.getByText('RG-6PR9OR Filtered (2)').waitFor();
+    // closing leaves the address where it was before the batch
+    await details.getByRole('button', { name: 'Close' }).click();
+    await page.waitForFunction(() => location.hash === '#/tasks');
+    assert.equal(await details.isVisible(), false);
+
+    // the addresses open on their own: a task by its ref, and a batch
+    await page.goto(`${baseUrl}/?token=test-token#/tasks/FD-QZ0001`);
+    await details.getByText('FD-QZ0001 Resolve Mamiya ZE-2 Quartz').waitFor();
+    await details.getByRole('button', { name: 'Close' }).click();
+    await page.waitForFunction(() => location.hash === '#/tasks');
+    await page.goto(`${baseUrl}/?token=test-token#/tasks/batches/RG-6PR9OR`);
+    await details.getByText('RG-6PR9OR').first().waitFor();
+    assert.equal(await details.locator('.task-group-children-table tbody tr').count(), 2);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});

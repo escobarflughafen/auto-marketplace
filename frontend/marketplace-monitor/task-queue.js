@@ -180,7 +180,41 @@ function taskResultLabel(run, { detailed = false } = {}) {
     if (detailed && res.stopReason) parts.push(`stop: ${res.stopReason}`);
     return detailed ? parts.join(' · ') : parts.join(' ');
   }
-  return res?.availability || '—';
+  if (res?.availability) {
+    // a resolve: what the listing page said, and the price it showed
+    const price = res.detailRecord?.listingContent?.price || res.detailRecord?.price || '';
+    return [AVAILABILITY_WORDS[res.availability] || res.availability, price].filter(Boolean).join(' · ');
+  }
+  return '—';
+}
+const AVAILABILITY_WORDS = { available: 'Available', unknown: 'Captured', sold: 'Sold', pending: 'Pending sale', pending_sale: 'Pending sale', unavailable: 'Unavailable', removed: 'Removed' };
+
+// A collect run's listings split into new, updated and same. -> [{ key, n, label }] or []
+const OUTCOME_WORDS = { new: 'new', updated: 'updated', same: 'same' };
+function resultOutcomes(res) {
+  if (!Number.isInteger(res?.count)) return [];
+  return [['new', res.newCount], ['updated', res.updatedCount], ['same', res.unchangedCount]]
+    .filter(([, n]) => Number.isInteger(n))
+    .map(([key, n]) => ({ key, n, label: OUTCOME_WORDS[key] }));
+}
+
+const escapeHtml = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+// The Result cell: the listing count with new / updated / same as chips that open the task
+// with its events narrowed to that outcome; anything else as plain text.
+function taskResultCell(cell) {
+  const data = cell.getData();
+  const outcomes = data.outcomes || [];
+  if (!outcomes.length) return escapeHtml(data.result);
+  return `<span class="task-result-count">${escapeHtml(data.count)} listings</span> `
+    + outcomes.map(({ key, n, label }) => `<button type="button" class="task-outcome-chip task-outcome-chip-${key}${n ? '' : ' is-zero'}" data-outcome="${key}" title="Show the ${label} listings">${n} ${label}</button>`).join(' ');
+}
+
+// a table cell with the same result chips as the Task History Result column
+function resultTd(run) {
+  const td = el('td', 'task-result-cell');
+  td.innerHTML = taskResultCell({ getData: () => ({ result: taskResultLabel(run), count: run.result?.count, outcomes: resultOutcomes(run.result) }) });
+  return td;
 }
 
 function taskLiveLink(profileId, label = 'Go to Live View') {
@@ -534,7 +568,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     { title: 'Started', field: 'startedAt', minWidth: 175, formatter: (cell) => dateLabel(cell.getValue()) },
     { title: 'Ended', field: 'endedAt', minWidth: 175, formatter: (cell) => dateLabel(cell.getValue()) },
     { title: 'Worker', field: 'worker', minWidth: 150, formatter: 'textarea', headerSort: false },
-    { title: 'Result', field: 'result', minWidth: 140, widthGrow: 2, formatter: 'textarea', headerSort: false },
+    { title: 'Result', field: 'result', minWidth: 140, widthGrow: 2, formatter: taskResultCell, headerSort: false, cssClass: 'task-result-cell' },
     { ...actionColumn, widthGrow: 1, minWidth: 120 },
   ];
 
@@ -592,7 +626,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   // -> { short, long, scheduleId (if the schedule still exists) }
   const HOOK_LABELS = { 'sold-tracker': 'Sold tracker' };
   function taskOriginText(run) {
-    const origin = run?.origin || {};
+    // a server from before origins: a batch member still says which batch it came from
+    const payload = run?.task?.payload || {};
+    const origin = run?.origin || (payload.groupId ? { kind: 'resolve_batch', groupId: payload.groupId, groupLabel: payload.groupLabel || payload.batch } : {});
     const schedule = origin.scheduleId ? (lastPayload?.schedules || []).find((entry) => entry.id === origin.scheduleId) : null;
     const scheduleName = schedule ? (schedule.label || queryLabel(schedule.task)) : (origin.label || '');
     const scheduleBits = (ref) => [ref, scheduleName && `“${shorten(scheduleName, 60)}”`, schedule ? intervalLabel(schedule.intervalMs).toLowerCase() : 'schedule deleted'].filter(Boolean).join(' · ');
@@ -707,10 +743,10 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
         columnHeaderSortMulti: false,
         initialSort: [{ column: 'createdAt', dir: 'desc' }],
       });
-      table.on('rowClick', (_event, row) => {
+      table.on('rowClick', (event, row) => {
         const data = row.getData();
         if (data.isGroup && data.groupId) void openGroupDetails(data);
-        else void openDetails(data.id);
+        else void openDetails(data.id, { outcome: event.target.closest?.('[data-outcome]')?.dataset.outcome || '' });
       });
       table.on('tableBuilt', () => { built = true; taskElement.setAttribute('role', 'table'); });
     }
@@ -852,6 +888,8 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
           : Date.parse(run.readyAt) > Date.now() ? `Scheduled for ${dateLabel(run.readyAt)}` : `Next available ${marketplace} worker`)
         : (worker?.workerId || run.workerId || (run.attempt ? `Attempt ${run.attempt}` : '—')),
       result: taskResultLabel(run),
+      count: run.result?.count,
+      outcomes: run.isGroup ? [] : resultOutcomes(run.result),
       actions: [
         ...(run.browserProfileId ? [{ profileId: run.browserProfileId }] : []),
         ...(canWrite && isCollectionTask(run) && run.status === 'succeeded' && (run.result?.count == null || run.result.count > 0)
@@ -1542,6 +1580,41 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   });
   root.append(dialog);
 
+  // The open task or batch is in the address (#/tasks/<ref>, #/tasks/batches/<RG-…>), so it
+  // can be linked, reloaded and left with Back. Each dialog opened by a click pushes one entry;
+  // closing goes back over all of them, so the page is where it was before the first.
+  let routePushes = 0;
+  let batchShown = null;   // the batch last shown, and how many entries deep it sits
+  const TASK_ROUTE = /^#\/tasks\/.+/;
+  function showRoute(path) {
+    dialog.dataset.route = path;
+    if (location.hash === `#${path}`) return;
+    history.pushState(null, '', `#${path}`);
+    routePushes += 1;
+  }
+  const taskRoutePath = (run) => `/tasks/${encodeURIComponent(run?.ref || run?.task?.taskId || '')}`;
+  const batchRoutePath = (groupId) => `/tasks/batches/${encodeURIComponent(groupId)}`;
+  dialog.addEventListener('close', () => {
+    delete dialog.dataset.route;
+    batchShown = null;
+    if (!TASK_ROUTE.test(location.hash)) { routePushes = 0; return; }
+    if (routePushes > 0) {
+      const steps = routePushes;
+      routePushes = 0;
+      history.go(-steps);
+    } else {
+      history.replaceState(null, '', '#/tasks');
+    }
+  });
+
+  // a task named by its ref (FD-1DMVF2) is looked up first; an ID opens as it is
+  async function taskIdForRoute(id) {
+    if (!/^[a-z]{1,2}-[0-9a-z]{6}$/i.test(id)) return id;
+    const found = await fetchJson(`/api/task-runs?q=${encodeURIComponent(id.toLowerCase())}&size=25`);
+    const run = (found?.tasks || []).find((entry) => String(entry.ref || '').toLowerCase() === id.toLowerCase());
+    return run?.task?.taskId || id;
+  }
+
   const QUERY_SOURCE_WORDS = { seed: 'seed', seed_round_robin: 'seed', round_random_walk: 'random walk', round_random_walk_bag_fallback: 'random walk' };
 
   // What the task does, in a sentence: what it searches or resolves, where, how much,
@@ -1601,9 +1674,12 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     return table;
   }
 
-  async function openGroupDetails(groupRow) {
+  async function openGroupDetails(groupRow, { route = true } = {}) {
     const groupId = String(groupRow?.groupId || '').trim();
     if (!groupId) return;
+    if (route) showRoute(batchRoutePath(groupId));
+    else dialog.dataset.route = batchRoutePath(groupId);
+    batchShown = { groupId, depth: routePushes };
     dialog.replaceChildren(el('p', 'process-meta', `Loading resolve group ${groupId}…`));
     if (!dialog.open) dialog.showModal();
     let payload;
@@ -1614,9 +1690,12 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       return;
     }
     const children = Array.isArray(payload?.tasks) ? payload.tasks : [];
+    // opened from its address, the batch knows only its ID: its tasks carry its name
+    const childPayload = children.find((c) => c.task?.payload?.groupLabel || c.task?.payload?.batch)?.task?.payload || {};
+    const groupLabel = (groupRow.label && groupRow.label !== groupId ? groupRow.label : '') || childPayload.groupLabel || childPayload.batch || groupId;
     const summary = groupRow.groupSummary || {
       groupId,
-      label: groupRow.label || groupId,
+      label: groupLabel,
       total: children.length,
       queued: children.filter((c) => c.status === 'queued').length,
       running: children.filter((c) => ['leased', 'running', 'syncing'].includes(c.status)).length,
@@ -1710,9 +1789,11 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
           el('td', '', shorten(child.label || queryLabel(child.task), 70)),
           el('td', '', TASK_STATES[child.status] || child.status),
           el('td', '', child.workerId || '—'),
-          el('td', '', taskResultLabel(child)),
+          resultTd(child),
         );
-        tr.addEventListener('click', () => void openDetails(child.task.taskId));
+        tr.addEventListener('click', (event) => void openDetails(child.task.taskId, { outcome: event.target.closest?.('[data-outcome]')?.dataset.outcome || '' }));
+        tr.tabIndex = 0;
+        tr.addEventListener('keydown', (event) => { if (event.key === 'Enter') tr.click(); });
         tbody.append(tr);
       }
     }
@@ -1725,7 +1806,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     dialog.replaceChildren(stickyHead, filterBar, table);
   }
 
-  async function openDetails(taskId) {
+  async function openDetails(taskId, { outcome = '', route = true } = {}) {
     dialog.replaceChildren(el('p', 'process-meta', 'Loading task…'));
     if (!dialog.open) dialog.showModal();
     let details;
@@ -1736,8 +1817,29 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       return;
     }
     const { task: run, attempts = [], events = [] } = details;
+    if (route) showRoute(taskRoutePath(run));
+    else dialog.dataset.route = taskRoutePath(run);
     const head = el('div', 'task-details-head');
     const headActions = el('div', 'task-details-head-actions');
+    // a task from a resolve batch leads back to the batch
+    const groupId = String(run.origin?.groupId || run.task?.payload?.groupId || '').trim();
+    if (groupId) {
+      const back = el('button', 'secondary task-back-to-batch', `‹ ${groupId}`);
+      back.type = 'button';
+      back.title = `Back to resolve batch ${groupId}`;
+      back.setAttribute('aria-label', `Back to resolve batch ${groupId}`);
+      back.addEventListener('click', () => {
+        // came from the batch: step back to it, as Back would; otherwise open it on top
+        if (batchShown?.groupId === groupId && routePushes > batchShown.depth) {
+          const steps = routePushes - batchShown.depth;
+          routePushes = batchShown.depth;
+          history.go(-steps);   // the route change reopens the batch
+        } else {
+          void openGroupDetails({ groupId, label: run.origin?.groupLabel || run.task?.payload?.groupLabel || groupId });
+        }
+      });
+      headActions.append(back);
+    }
     const statusBanner = el('div', 'view-progress-banner');
     statusBanner.setAttribute('role', 'status');
     const bannerTone = run.status === 'succeeded' ? 'done'
@@ -1797,7 +1899,10 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       ...(run.status === 'queued' && Date.parse(run.readyAt) > Date.parse(run.createdAt) ? [['Available at', dateLabel(run.readyAt)]] : []),
       ['Started', dateLabel(run.startedAt)],
       ['Ended', dateLabel(run.endedAt)],
-      ['Result', taskResultLabel(run, { detailed: true })],
+      // the tiles above carry the counts; only what they do not say stays here
+      ...(resultOutcomes(run.result).length
+        ? (run.result.stopReason ? [['Stopped', String(run.result.stopReason).replace(/_/g, ' ')]] : [])
+        : [['Result', taskResultLabel(run, { detailed: true })]]),
       ['Task ID', run.task.taskId],
     ];
     for (const [term, value] of facts) meta.append(el('dt', '', term), el('dd', '', value));
@@ -1836,8 +1941,37 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     stickyHead.append(head, statusBanner);
     const rounds = Array.isArray(run.result?.rounds) ? run.result.rounds : [];
     const searches = rounds.length ? [el('h4', '', `Searches (${rounds.length})`), exploreSearchesTable(rounds)] : [];
-    dialog.replaceChildren(stickyHead, meta, ...searches, el('h4', '', `Attempts (${attempts.length})`), attemptList,
-      el('h4', '', `Events (${events.length}${events.length >= 1000 ? ', the latest 1000' : ''})`), ...pagedEvents(events));
+    const eventsHeading = el('h4', '', `Events (${events.length}${events.length >= 1000 ? ', the latest 1000' : ''})`);
+    const eventsView = pagedEvents(events, { outcome });
+    // what the run found, big enough to read at a glance; each tile narrows the events to it
+    const outcomes = resultOutcomes(run.result);
+    const tiles = outcomes.length ? outcomeTiles(run.result.count, outcomes, eventsView, eventsHeading) : null;
+    dialog.replaceChildren(stickyHead, ...(tiles ? [tiles] : []), meta, ...searches, el('h4', '', `Attempts (${attempts.length})`), attemptList,
+      eventsHeading, ...eventsView.nodes);
+    if (outcome) requestAnimationFrame(() => eventsHeading.scrollIntoView({ block: 'start' }));
+  }
+
+  // [All n] [New n] [Updated n] [Same n]: pressed shows the outcome the events are narrowed to
+  function outcomeTiles(total, outcomes, eventsView, eventsHeading) {
+    const group = el('div', 'task-outcome-tiles');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Listings found');
+    const tiles = [{ key: '', n: total, label: 'listings' }, ...outcomes].map(({ key, n, label }) => {
+      const tile = el('button', `task-outcome-tile task-outcome-tile-${key || 'all'}${n ? '' : ' is-zero'}`);
+      tile.type = 'button';
+      tile.dataset.outcome = key;
+      tile.append(el('span', 'label', label), el('span', 'value', String(n)));
+      tile.title = key ? `Show the ${label} listings` : 'Show every listing event';
+      tile.addEventListener('click', () => {
+        eventsView.setOutcome(key);
+        eventsHeading.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      });
+      group.append(tile);
+      return tile;
+    });
+    const sync = (value) => { for (const tile of tiles) tile.setAttribute('aria-pressed', String(tile.dataset.outcome === value)); };
+    eventsView.onOutcome(sync);
+    return group;
   }
 
   function eventOutcomeKey(event) {
@@ -1850,11 +1984,12 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
 
   // The events of one task, a page at a time, narrowed by type, outcome, or words in the listing.
   const EVENT_PAGE_SIZES = [25, 50, 100];
-  function pagedEvents(events) {
+  function pagedEvents(events, { outcome: initialOutcome = '' } = {}) {
     const list = el('ul', 'task-details-events');
+    const listeners = [];
     if (!events.length) {
       list.append(el('li', 'process-meta', 'No events yet.'));
-      return [list];
+      return { nodes: [list], setOutcome() {}, onOutcome() {} };
     }
     const bar = el('div', 'task-details-pager');
     const search = Object.assign(el('input', 'task-details-search'), { type: 'search', placeholder: 'Find a listing', ariaLabel: 'Find a listing' });
@@ -1870,12 +2005,20 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     }
     for (const [name, n] of [...counts].sort()) type.append(new Option(`${name.replace(/_/g, ' ')} (${n})`, name));
     const hasOutcomes = outcomeCounts.new + outcomeCounts.updated + outcomeCounts.same > 0;
-    const outcomeFilter = el('select');
+    // outcome as a row of pills, like the task presets: one click, and the counts stay in view
+    const outcomeFilter = el('div', 'task-preset-group task-event-outcomes');
+    outcomeFilter.setAttribute('role', 'group');
     outcomeFilter.setAttribute('aria-label', 'Listing outcome');
-    outcomeFilter.append(new Option('All outcomes', ''));
-    if (outcomeCounts.new) outcomeFilter.append(new Option(`New (${outcomeCounts.new})`, 'new'));
-    if (outcomeCounts.updated) outcomeFilter.append(new Option(`Updated (${outcomeCounts.updated})`, 'updated'));
-    if (outcomeCounts.same) outcomeFilter.append(new Option(`Same (${outcomeCounts.same})`, 'same'));
+    let outcomeValue = '';
+    const outcomePills = [['', 'All', events.length], ['new', 'New', outcomeCounts.new], ['updated', 'Updated', outcomeCounts.updated], ['same', 'Same', outcomeCounts.same]]
+      .filter(([key, , n]) => !key || n)
+      .map(([key, label, n]) => {
+        const pill = Object.assign(el('button', `task-preset-pill task-event-outcome-pill${key ? ` task-event-outcome-pill-${key}` : ''}`, `${label} ${n}`), { type: 'button' });
+        pill.dataset.outcome = key;
+        pill.addEventListener('click', () => setOutcome(key));
+        outcomeFilter.append(pill);
+        return pill;
+      });
     outcomeFilter.hidden = !hasOutcomes;
     const size = el('select');
     size.setAttribute('aria-label', 'Events per page');
@@ -1884,13 +2027,28 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const next = Object.assign(el('button', 'secondary', 'Next ›'), { type: 'button' });
     const where = el('span', 'process-meta');
     where.setAttribute('role', 'status');
-    bar.append(search, type, outcomeFilter, size, previous, where, next);
+    const filters = el('div', 'task-details-pager-filters');
+    filters.append(search, type, size);
+    const nav = el('div', 'task-details-pager-nav');
+    nav.append(previous, where, next);
+    bar.append(filters, outcomeFilter, nav);
     let page = 1;
+    function setOutcome(value) {
+      outcomeValue = outcomePills.some((pill) => pill.dataset.outcome === value) ? value : '';
+      for (const pill of outcomePills) {
+        const on = pill.dataset.outcome === outcomeValue;
+        pill.classList.toggle('is-active', on);
+        pill.setAttribute('aria-pressed', String(on));
+      }
+      for (const listener of listeners) listener(outcomeValue);
+      page = 1;
+      draw();
+    }
 
     function matching() {
       const words = search.value.trim().toLowerCase();
       return events.filter((event) => (!type.value || event.event_type === type.value)
-        && (!outcomeFilter.value || eventOutcomeKey(event) === outcomeFilter.value)
+        && (!outcomeValue || eventOutcomeKey(event) === outcomeValue)
         && (!words || [event.detail_title, event.card_title, event.listing_id, event.detail_price]
           .some((value) => String(value || '').toLowerCase().includes(words))));
     }
@@ -1914,16 +2072,19 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       where.textContent = `${first}–${Math.min(page * per, rows.length)} of ${rows.length} · page ${page} of ${pages}`;
       previous.disabled = page <= 1;
       next.disabled = page >= pages;
-      bar.hidden = events.length <= EVENT_PAGE_SIZES[0] && !hasOutcomes && !search.value && !type.value && !outcomeFilter.value;
+      bar.hidden = events.length <= EVENT_PAGE_SIZES[0] && !hasOutcomes && !search.value && !type.value && !outcomeValue;
     }
     previous.addEventListener('click', () => { page -= 1; draw(); list.scrollIntoView({ block: 'nearest' }); });
     next.addEventListener('click', () => { page += 1; draw(); list.scrollIntoView({ block: 'nearest' }); });
     search.addEventListener('input', () => { page = 1; draw(); });
     type.addEventListener('change', () => { page = 1; draw(); });
-    outcomeFilter.addEventListener('change', () => { page = 1; draw(); });
     size.addEventListener('change', () => { page = 1; draw(); });
-    draw();
-    return [bar, list];
+    setOutcome(initialOutcome);
+    return {
+      nodes: [bar, list],
+      setOutcome,
+      onOutcome(listener) { listeners.push(listener); listener(outcomeValue); },
+    };
   }
 
   function closeButton() {
@@ -2026,6 +2187,26 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   syncForm();
 
   return {
+    // #/tasks/<ref or ID> or #/tasks/batches/<RG-…> in the address (a link, a reload, Back)
+    async openRoute({ kind, id } = {}) {
+      const path = kind === 'batch' ? batchRoutePath(id) : `/tasks/${encodeURIComponent(id)}`;
+      if (dialog.open && dialog.dataset.route === path) return;
+      // Back from a task to its batch (or similar) leaves one entry fewer to undo on close
+      if (dialog.open && routePushes > 0) routePushes -= 1;
+      if (kind === 'batch') {
+        await openGroupDetails({ groupId: id, label: id }, { route: false });
+      } else {
+        try {
+          await openDetails(await taskIdForRoute(id), { route: false });
+        } catch (error) {
+          dialog.replaceChildren(el('p', 'process-meta', `Could not find task ${id}. ${error.message}`), closeButton());
+          if (!dialog.open) dialog.showModal();
+        }
+      }
+    },
+    closeRoute() {
+      if (dialog.open && dialog.dataset.route) dialog.close();
+    },
     setActive(active) {
       clearInterval(timer);
       if (active) {
