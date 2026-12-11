@@ -271,6 +271,13 @@ body.worker-inspector-open {
   color: #ffffff;
   background: var(--brand-bg);
 }
+/* the M turned in space: its left side toward the viewer, its right side away, and set a
+   little right of centre (the near side reads larger, so it would otherwise look off to the left) */
+.route-badge-letter {
+  display: inline-block;
+  transform: translateX(var(--badge-letter-shift, 0.2em)) perspective(var(--badge-letter-depth, 1.2em)) rotateY(var(--badge-letter-turn, 36deg)) scale(var(--badge-letter-wide, 1.45), var(--badge-letter-tall, 1.1));
+  transform-origin: 50% 55%;
+}
 h1 {
   margin: 0 0 3px;
   font-size: 42px;

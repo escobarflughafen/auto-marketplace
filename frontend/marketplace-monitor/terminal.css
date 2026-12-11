@@ -105,6 +105,8 @@
   height: 22px;
   font-size: 11px;
 }
+/* the monospace M is narrow: widen it further so it fills the badge like the default one */
+:root[data-theme="terminal"] .route-badge-letter { --badge-letter-wide: 1.8; }
 
 /* tighter rows, aligned figures */
 :root[data-theme="terminal"] .tabulator-row .tabulator-cell {
