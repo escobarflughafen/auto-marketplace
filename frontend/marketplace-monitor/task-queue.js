@@ -1,6 +1,8 @@
 // Tasks page: queue or schedule work for the task workers (Goofish search, Facebook
 // homepage and search), manage the schedules, see each worker's runs on a timeline, and
 // open any task to see its attempts and the events it produced.
+import { refreshLocalRows, refreshRemotePage } from './stable-table.js?v=stable-refresh-20261210';
+
 const ACTIVE_STATES = new Set(['queued', 'leased', 'running', 'syncing']);
 const TASK_STATES = {
   queued: 'Queued',
@@ -594,19 +596,12 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     let built = false;
     let data;
     let lastSig = '';
+    // only the rows that changed are redrawn, and the reader's place is kept (stable-table.js)
     const replacePreservingScroll = (rows) => {
       const sig = JSON.stringify(rows);
       if (sig === lastSig) return Promise.resolve();
       lastSig = sig;
-      const holder = element.querySelector('.tabulator-tableholder');
-      const scrollTop = holder?.scrollTop || 0;
-      const scrollLeft = holder?.scrollLeft || 0;
-      const winX = window.scrollX;
-      const winY = window.scrollY;
-      return Promise.resolve(table.replaceData(rows)).then(() => {
-        if (holder) { holder.scrollTop = scrollTop; holder.scrollLeft = scrollLeft; }
-        if (window.scrollX !== winX || window.scrollY !== winY) window.scrollTo(winX, winY);
-      });
+      return refreshLocalRows(table, element, rows);
     };
     return {
       update(rows) {
@@ -831,8 +826,19 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     });
     syncPresetButtons();
 
+    // a poll: the page in view again, redrawing only the rows that changed (a filter or page
+    // change still loads the page afresh through reload)
+    function refreshInPlace() {
+      if (!built) return Promise.resolve();
+      if (reloading) return reloading;
+      reloading = refreshRemotePage(table, taskElement, request)
+        .catch(() => {})
+        .finally(() => { reloading = null; });
+      return reloading;
+    }
+
     return {
-      update() { if (!table) build(); else void reload(); },
+      update() { if (!table) build(); else void refreshInPlace(); },
       redraw() { if (built) table.redraw(); },
     };
   }

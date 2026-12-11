@@ -1513,3 +1513,49 @@ test('the Workers page shows what each browser can do, and Check now queues a ch
     await mockServer.close();
   }
 });
+
+test('task history polls without redrawing rows that did not change, and new tasks do not move the row being read', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 700 } });
+  const run = (n, status = 'succeeded') => ({
+    ref: `T-${String(n).padStart(5, '0')}`, label: `pentax run ${n}`, status, createdAt: new Date(Date.UTC(2026, 11, 10, 0, n)).toISOString(), origin: { kind: 'tasks_page' },
+    task: { taskId: `task-${n}`, taskType: 'collect_search_results', strategy: 'facebook_search', payload: { query: `pentax ${n}` } },
+  });
+  let tasks = Array.from({ length: 25 }, (_, i) => run(100 - i));
+  try {
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    // the history reloads when the tasks summary moves, as it does while tasks run
+    let polls = 0;
+    await page.route(/\/api\/tasks(?:\?.*)?$/, (route) => route.fulfill({ json: { tasks: [], schedules: [], timeline: { attempts: [] }, workers: [], canWrite: true, poll: polls++ } }));
+    await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks, total: 200 + Number(tasks[0].ref.slice(2)) - 75, page: 1, lastPage: 9, size: 25, canWrite: true } }));
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.getByRole('tab', { name: 'Task History' }).click();
+    const history = page.getByRole('table', { name: 'Tasks' });
+    await history.getByRole('row').filter({ hasText: 'pentax run 100' }).waitFor();
+
+    // read from the middle of the list
+    const reading = history.getByRole('row').filter({ hasText: 'pentax run 85' });
+    await reading.evaluate((row) => row.scrollIntoView({ block: 'center' }));
+    const before = await reading.evaluate((row) => { window.__readRow = row; window.__otherRow = row.nextElementSibling; return row.getBoundingClientRect().top; });
+
+    // a poll with one status changed: only that row is redrawn
+    tasks = tasks.map((task) => (task.ref === 'T-00090' ? { ...task, status: 'failed' } : task));
+    await history.getByRole('row').filter({ hasText: 'pentax run 90' }).filter({ hasText: 'Failed' }).waitFor({ timeout: 12_000 });
+    assert.equal(await reading.evaluate((row) => row === window.__readRow && window.__otherRow.isConnected), true, 'unchanged rows are kept');
+
+    // two new tasks on top: the row being read stays where it was on screen
+    tasks = [run(102, 'queued'), run(101, 'queued'), ...tasks.slice(0, 23)];
+    await history.getByRole('row').filter({ hasText: 'pentax run 102' }).waitFor({ state: 'attached', timeout: 12_000 });
+    await page.waitForTimeout(100);
+    const after = await reading.evaluate((row) => row.getBoundingClientRect().top);
+    assert.ok(Math.abs(after - before) < 2, `the row being read moved ${after - before}px`);
+    assert.equal(await reading.evaluate((row) => row === window.__readRow), true, 'the row being read is the same element');
+    assert.equal(await history.getByRole('row').filter({ hasText: 'pentax run 77' }).count(), 0, 'rows pushed off the page are gone');
+    assert.match(await page.locator('[data-task-runs] .tabulator-page-counter').textContent(), /227/);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});

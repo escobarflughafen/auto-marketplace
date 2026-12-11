@@ -4,6 +4,7 @@
 // kind on that browser only; the cells update as they finish.
 
 import { t } from './i18n.js';
+import { patchKeyedHtml } from './stable-table.js?v=stable-refresh-20261210';
 
 const h = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 
@@ -34,38 +35,45 @@ function cellHtml(cell) {
 export function bindBrowserHealth({ root, fetchJson }) {
   root.className = 'browser-health';
   let timer;
-  let lastSig = '';
   let data = { browsers: [], canWrite: false };
   const notes = new Map();   // profileId -> what the last "Check now" queued
 
+  // the heading is drawn once; each browser's row is replaced only when what it shows changes,
+  // so a poll does not redraw the list (or take focus off a Check now button)
+  root.innerHTML = '<div class="process-header"><div>'
+    + `<div class="label">${h(t('browserHealth.title'))}</div>`
+    + `<div class="process-meta">${h(t('browserHealth.intro'))}</div></div></div>`
+    + '<div class="browser-health-list"></div>';
+  const list = root.querySelector('.browser-health-list');
+
+  function rowHtml(browser) {
+    const site = (browser.sites || []).map((entry) => (entry === 'goofish' ? t('browserHealth.siteGoofish') : t('browserHealth.siteFacebook'))).join(' + ');
+    const name = browser.profileName || t('browserHealth.profileShort', { id: String(browser.profileId).slice(0, 8) });
+    const state = browser.online ? (browser.browserState || t('browserHealth.online')) : t('browserHealth.offline', { when: ago(browser.reportedAt) });
+    const check = data.canWrite && browser.online
+      ? `<button type="button" class="secondary" data-health-check="${h(browser.profileId)}" data-worker="${h(browser.workerId)}" data-focus-key="check">${h(t('browserHealth.checkNow'))}</button>`
+      : '';
+    const note = notes.get(browser.profileId);
+    return '<section class="browser-health-row">'
+      + '<div class="browser-health-head">'
+      + `<div><strong title="${h(browser.profileId)}">${h(name)}</strong> <span class="process-meta">${h(site)} · ${h(browser.workerId)} · ${h(state)}</span></div>`
+      + check
+      + '</div>'
+      + (browser.cells.length
+        ? `<ul class="browser-health-cells" aria-label="${h(t('browserHealth.cellsLabel', { profile: name }))}">${browser.cells.map(cellHtml).join('')}</ul>`
+        : `<p class="process-meta">${h(t('browserHealth.noKinds'))}</p>`)
+      + (note ? `<p class="process-meta" role="status">${h(note)}</p>` : '')
+      + '</section>';
+  }
+
   function render() {
     const browsers = data.browsers || [];
-    const sig = JSON.stringify([browsers, data.canWrite, [...notes]]);
-    if (sig === lastSig) return;
-    lastSig = sig;
-    const rows = browsers.map((browser) => {
-      const site = (browser.sites || []).map((entry) => (entry === 'goofish' ? t('browserHealth.siteGoofish') : t('browserHealth.siteFacebook'))).join(' + ');
-      const name = browser.profileName || t('browserHealth.profileShort', { id: String(browser.profileId).slice(0, 8) });
-      const state = browser.online ? (browser.browserState || t('browserHealth.online')) : t('browserHealth.offline', { when: ago(browser.reportedAt) });
-      const check = data.canWrite && browser.online
-        ? `<button type="button" class="secondary" data-health-check="${h(browser.profileId)}" data-worker="${h(browser.workerId)}">${h(t('browserHealth.checkNow'))}</button>`
-        : '';
-      const note = notes.get(browser.profileId);
-      return '<section class="browser-health-row">'
-        + '<div class="browser-health-head">'
-        + `<div><strong title="${h(browser.profileId)}">${h(name)}</strong> <span class="process-meta">${h(site)} · ${h(browser.workerId)} · ${h(state)}</span></div>`
-        + check
-        + '</div>'
-        + (browser.cells.length
-          ? `<ul class="browser-health-cells" aria-label="${h(t('browserHealth.cellsLabel', { profile: name }))}">${browser.cells.map(cellHtml).join('')}</ul>`
-          : `<p class="process-meta">${h(t('browserHealth.noKinds'))}</p>`)
-        + (note ? `<p class="process-meta" role="status">${h(note)}</p>` : '')
-        + '</section>';
-    });
-    root.innerHTML = '<div class="process-header"><div>'
-      + `<div class="label">${h(t('browserHealth.title'))}</div>`
-      + `<div class="process-meta">${h(t('browserHealth.intro'))}</div></div></div>`
-      + (rows.length ? rows.join('') : `<p class="process-meta">${h(t('browserHealth.none'))}</p>`);
+    if (!browsers.length) {
+      list.innerHTML = `<p class="process-meta">${h(t('browserHealth.none'))}</p>`;
+      return;
+    }
+    if (list.querySelector(':scope > :not([data-key])')) list.replaceChildren();
+    patchKeyedHtml(list, browsers.map((browser) => ({ key: `${browser.workerId}\u0000${browser.profileId}`, html: rowHtml(browser) })));
   }
 
   async function refresh() {
@@ -95,7 +103,6 @@ export function bindBrowserHealth({ root, fetchJson }) {
     } catch (error) {
       notes.set(profileId, error.message);
     }
-    lastSig = '';
     render();
     void refresh();
   });

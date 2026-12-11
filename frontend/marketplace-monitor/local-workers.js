@@ -81,8 +81,14 @@ export function bindLocalWorkers({ root, fetchJson, onChange = () => {} }) {
     try {
       const { log } = await fetchJson(`/api/local-workers/${encodeURIComponent(id)}/log`);
       if (logFor !== id) return;
-      logText.textContent = log || t('localWorkers.nothingYet');
-      logText.scrollTop = logText.scrollHeight;
+      const next = log || t('localWorkers.nothingYet');
+      if (logText.textContent === next) return;
+      // follow new output only when the reader is at the end; leave them where they scrolled to
+      const following = logText.scrollHeight - logText.scrollTop - logText.clientHeight < 24 || logText.dataset.for !== id;
+      const top = logText.scrollTop;
+      logText.textContent = next;
+      logText.dataset.for = id;
+      logText.scrollTop = following ? logText.scrollHeight : top;
     } catch (error) {
       logText.textContent = error.message;
     }
