@@ -448,6 +448,8 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         active_key: 'TEXT', preferred_profile: 'TEXT', preferred_worker: 'TEXT',
         deferred_attempts: 'INTEGER NOT NULL DEFAULT 0', lease_profile: 'TEXT',
         group_id: 'TEXT',
+        // only this browser may run it (a health check of that browser); preferred_profile is a wish
+        required_profile: 'TEXT',
       })) {
         if (postgres) await query(`ALTER TABLE marketplace_tasks ADD COLUMN IF NOT EXISTS ${name} ${type}`);
         else if (!columns.some((column) => column.name === name)) await query(`ALTER TABLE marketplace_tasks ADD COLUMN ${name} ${type}`);
@@ -460,6 +462,11 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       if (postgres) await query('ALTER TABLE marketplace_task_attempts ADD COLUMN IF NOT EXISTS error_code TEXT');
       else if (!(await query('PRAGMA table_info(marketplace_task_attempts)')).some((column) => column.name === 'error_code')) {
         await query('ALTER TABLE marketplace_task_attempts ADD COLUMN error_code TEXT');
+      }
+      // the browser an attempt ran in, for each browser's health (marketplace-host-health.js)
+      if (postgres) await query('ALTER TABLE marketplace_task_attempts ADD COLUMN IF NOT EXISTS profile_id TEXT');
+      else if (!(await query('PRAGMA table_info(marketplace_task_attempts)')).some((column) => column.name === 'profile_id')) {
+        await query('ALTER TABLE marketplace_task_attempts ADD COLUMN profile_id TEXT');
       }
       if (postgres) await query('ALTER TABLE marketplace_task_schedules ADD COLUMN IF NOT EXISTS state_json TEXT');
       else if (!(await query('PRAGMA table_info(marketplace_task_schedules)')).some((column) => column.name === 'state_json')) {
@@ -480,7 +487,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     throw error;
   }
 
-  async function insertTask(query, task, { scheduleId = null, maxAttempts = 3, readyAt, activeKey = null, preferredProfile = null, preferredWorker = null }, now) {
+  async function insertTask(query, task, { scheduleId = null, maxAttempts = 3, readyAt, activeKey = null, preferredProfile = null, preferredWorker = null, requiredProfile = null }, now) {
     if (activeKey) {
       if (postgres) await query('SELECT pg_advisory_xact_lock(hashtext(?))', activeKey);
       const [active] = await query(`SELECT * FROM marketplace_tasks WHERE active_key = ? AND status IN (${ACTIVE})`, activeKey);
@@ -490,11 +497,11 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
     const envelope = JSON.stringify(task);
     const groupId = task?.payload?.groupId ? String(task.payload.groupId).slice(0, 80) : null;
     const [inserted] = await query(`
-      INSERT INTO marketplace_tasks (id, envelope_json, schedule_id, active_key, preferred_profile, preferred_worker, group_id, status,
+      INSERT INTO marketplace_tasks (id, envelope_json, schedule_id, active_key, preferred_profile, preferred_worker, required_profile, group_id, status,
         worker_type, strategy, created_at, ready_at, max_attempts)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO NOTHING RETURNING *
-    `, task.taskId, envelope, scheduleId, activeKey, preferredProfile, preferredWorker, groupId,
+    `, task.taskId, envelope, scheduleId, activeKey, requiredProfile || preferredProfile, preferredWorker, requiredProfile, groupId,
       task.workerType, task.strategy, now, readyAt || now, maxAttempts);
     if (inserted) return taskFromRow(inserted);
     const [previous] = await query('SELECT * FROM marketplace_tasks WHERE id = ?', task.taskId);
@@ -592,6 +599,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
   }
 
   function chooseHostForTask(candidates, row) {
+    if (row.required_profile) return candidates.find((host) => host.profileId === row.required_profile) || null;
     if (candidates.length <= 1) return candidates[0] || null;
     const rank = (host) => [
       row.preferred_profile && host.profileId === row.preferred_profile ? 0 : 1,
@@ -849,6 +857,13 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       const ownProfileClause = eligibleProfiles.length
         ? `task.preferred_profile IN (${eligibleProfiles.map(() => '?').join(', ')})`
         : '0 = 1';
+      // a task only one browser may run: that browser must be among this worker's free hosts
+      // and able to run the task (checked again when the host is chosen)
+      const requiredProfileHosts = eligibleHosts.filter((host) => host.profileId && host.claimable.length);
+      const requiredProfileClause = requiredProfileHosts.length
+        ? `(${requiredProfileHosts.map((host) => `(task.required_profile = ? AND task.strategy IN (${host.claimable.map(() => '?').join(', ')}))`).join(' OR ')})`
+        : '0 = 1';
+      const requiredProfileValues = requiredProfileHosts.flatMap((host) => [host.profileId, ...host.claimable.map((cap) => cap.strategy)]);
       let pacingClause = '';
       if (allSitesBlocked) {
         pacingClause = `AND (task.schedule_id IS NULL OR task.worker_type <> 'collector' OR task.envelope_json LIKE '%"manualTrigger":true%')`;
@@ -858,10 +873,11 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       }
       const lock = postgres ? 'FOR UPDATE SKIP LOCKED' : '';
       const [row] = await query(`
-        SELECT task.id, task.worker_type, task.strategy, task.preferred_profile FROM marketplace_tasks AS task
+        SELECT task.id, task.worker_type, task.strategy, task.preferred_profile, task.required_profile FROM marketplace_tasks AS task
         WHERE task.status = 'queued' AND task.ready_at <= ?
           AND (${terms})
           ${pacingClause}
+          AND (task.required_profile IS NULL OR ${requiredProfileClause})
           AND (
             ${ownProfileClause}
             OR (task.preferred_profile IS NULL AND task.preferred_worker = ?)
@@ -901,7 +917,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         ORDER BY CASE WHEN (${ownProfileClause}) OR
           (task.preferred_profile IS NULL AND task.preferred_worker = ?) THEN 0 ELSE 1 END,
           ready_at, created_at, id LIMIT 1 ${lock}
-      `, now, ...values, ...eligibleProfiles, workerId,
+      `, now, ...values, ...requiredProfileValues, ...eligibleProfiles, workerId,
         sessionId, now, sessionId, now, ...eligibleProfiles, workerId);
       if (!row) {
         // Phase 1 JIT blueprint materialization: only materialize a due schedule when an
@@ -959,9 +975,9 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
             now, now, sched.max_attempts, leaseId, sessionId, leaseProfile, iso(nowMs + leaseMs));
           if (!leased) continue;
           await query(`
-            INSERT INTO marketplace_task_attempts (task_id, attempt, lease_id, session_id, started_at)
-            VALUES (?, 1, ?, ?, ?)
-          `, task.taskId, leaseId, sessionId, now);
+            INSERT INTO marketplace_task_attempts (task_id, attempt, lease_id, session_id, started_at, profile_id)
+            VALUES (?, 1, ?, ?, ?, ?)
+          `, task.taskId, leaseId, sessionId, now, leaseProfile);
           return taskFromRow(leased);
         }
         return null;
@@ -970,6 +986,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         (cap) => cap.workerType === row.worker_type && cap.strategy === row.strategy,
       ));
       const chosenHost = chooseHostForTask(matchingHosts, row);
+      if (row.required_profile && !chosenHost) return null;
       const leaseProfile = chosenHost?.profileId || null;
       const leaseId = randomUUID();
       const [leased] = await query(`
@@ -979,9 +996,9 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
       `, leaseId, sessionId, leaseProfile, iso(nowMs + leaseMs), row.id);
       if (!leased) return null;
       await query(`
-        INSERT INTO marketplace_task_attempts (task_id, attempt, lease_id, session_id, started_at)
-        VALUES (?, ?, ?, ?, ?)
-      `, row.id, leased.attempt, leaseId, sessionId, now);
+        INSERT INTO marketplace_task_attempts (task_id, attempt, lease_id, session_id, started_at, profile_id)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `, row.id, leased.attempt, leaseId, sessionId, now, leaseProfile);
       return taskFromRow(leased);
     }).then(async (result) => {
       if (result?.__resolveQuerySchedule && typeof onResolveQuerySchedule === 'function') {
@@ -1075,10 +1092,10 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
   }
 
   return {
-    submit(task, { scheduleId = null, maxAttempts, readyAt, activeKey, preferredProfile, preferredWorker } = {}) {
+    submit(task, { scheduleId = null, maxAttempts, readyAt, activeKey, preferredProfile, preferredWorker, requiredProfile } = {}) {
       const envelope = normalizeTaskEnvelope(task);
       if (readyAt != null) readyAt = iso(Date.parse(readyAt));
-      return transaction((query) => insertTask(query, envelope, { scheduleId, maxAttempts, readyAt, activeKey, preferredProfile, preferredWorker }, iso(clock())))
+      return transaction((query) => insertTask(query, envelope, { scheduleId, maxAttempts, readyAt, activeKey, preferredProfile, preferredWorker, requiredProfile }, iso(clock())))
         .then(announceWork);
     },
     waitForWork,
@@ -1149,6 +1166,87 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
           LEFT JOIN marketplace_task_attempts AS latest_attempt ON latest_attempt.task_id = task.id AND latest_attempt.attempt = task.attempt
         WHERE task.id = ?
       `, taskId))[0]));
+    },
+    // The most recent task of this kind that worked, to copy for a health check.
+    // -> task envelope or null
+    latestSucceeded(strategy, { days = 14 } = {}) {
+      return transaction(async (query) => {
+        const [row] = await query(`
+          SELECT envelope_json FROM marketplace_tasks
+          WHERE strategy = ? AND status = 'succeeded' AND created_at >= ?
+          ORDER BY created_at DESC LIMIT 1
+        `, String(strategy), iso(clock() - days * 86_400_000));
+        return row ? JSON.parse(row.envelope_json) : null;
+      });
+    },
+    // What each browser's health is worked out from (marketplace-host-health.js): every
+    // browser a worker reported in the last `hostDays`, the latest report of each, and the
+    // finished attempts since, newest first, with the browser that ran them. Attempts from
+    // before profile_id was recorded fall back to the worker's main browser.
+    // -> { hosts: [...], attempts: [...] }
+    healthInputs({ days = 7, hostDays = 2, perStrategy = 12 } = {}) {
+      const since = iso(clock() - days * 86_400_000);
+      const hostsSince = iso(clock() - hostDays * 86_400_000);
+      const now = iso(clock());
+      return transaction(async (query) => {
+        const reported = await query(`
+          SELECT * FROM marketplace_task_hosts WHERE reported_at >= ?
+          ORDER BY reported_at DESC, seen_until DESC
+        `, hostsSince);
+        // the latest report of each browser on each worker, per site it signs in to (a worker
+        // that restarted has a new session)
+        const seenHosts = new Set();
+        const hostRows = reported.filter((row) => {
+          const key = `${row.worker_id}\u0000${row.profile_id}\u0000${row.site}`;
+          if (seenHosts.has(key)) return false;
+          seenHosts.add(key);
+          return true;
+        }).sort((a, b) => String(a.worker_id).localeCompare(String(b.worker_id)) || (a.position - b.position) || String(a.profile_id).localeCompare(String(b.profile_id)));
+        const parse = (text) => { try { return JSON.parse(text || 'null'); } catch { return null; } };
+        const hosts = hostRows.map((row) => ({
+          workerId: row.worker_id,
+          profileId: row.profile_id,
+          site: row.site,
+          readiness: row.readiness,
+          online: row.seen_until > now,
+          reportedAt: row.reported_at,
+          capabilities: (parse(row.capabilities_json) || []).map((cap) => cap?.strategy).filter(Boolean),
+          publicCapabilities: (parse(row.public_capabilities_json) || []).map((cap) => cap?.strategy).filter(Boolean),
+          health: parse(row.health_json) || {},
+        }));
+        const attemptRows = await query(`
+          SELECT * FROM (
+            SELECT attempt.started_at, attempt.ended_at, attempt.outcome, attempt.error, attempt.error_code,
+              COALESCE(attempt.profile_id, owner.profile_id) AS profile_id,
+              COALESCE(owner.worker_id, (SELECT h.worker_id FROM marketplace_task_hosts AS h WHERE h.session_id = attempt.session_id LIMIT 1)) AS worker_id,
+              task.strategy, task.status, task.result_json, task.id AS task_id,
+              ROW_NUMBER() OVER (
+                PARTITION BY COALESCE(attempt.profile_id, owner.profile_id), task.strategy
+                ORDER BY attempt.started_at DESC
+              ) AS recent_rank
+            FROM marketplace_task_attempts AS attempt
+            JOIN marketplace_tasks AS task ON task.id = attempt.task_id
+            LEFT JOIN marketplace_task_workers AS owner ON owner.session_id = attempt.session_id
+            WHERE attempt.started_at >= ? AND attempt.ended_at IS NOT NULL
+          ) AS recent
+          WHERE recent_rank <= ?
+          ORDER BY started_at DESC
+        `, since, perStrategy);
+        const attempts = attemptRows.map((row) => ({
+          taskId: row.task_id,
+          profileId: row.profile_id || '',
+          workerId: row.worker_id || '',
+          strategy: row.strategy,
+          outcome: row.outcome,
+          error: row.error || '',
+          errorCode: row.error_code || '',
+          startedAt: row.started_at,
+          endedAt: row.ended_at,
+          // a succeeded attempt is the task's last one, so the task's result is its result
+          result: row.outcome === 'succeeded' ? parse(row.result_json) : null,
+        }));
+        return { hosts, attempts };
+      });
     },
     // What a listing's timeline says about the tasks that touched it: the kind, the
     // query and, for an explore round, whether it was a seed or a random walk.
@@ -1593,7 +1691,7 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         return rows;
       });
     },
-    finish(lease, { result = null, error = null, errorCode = '', retryable = false, observations = [], detail = null, worker } = {}) {
+    finish(lease, { result = null, error = null, errorCode = '', evidence = null, retryable = false, observations = [], detail = null, worker } = {}) {
       return withLease(lease, async (query, now, key, client) => {
         const success = error == null;
         const rows = await query(`
@@ -1611,9 +1709,15 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
             iso(now), success ? 'succeeded' : 'failed', error, failureCode, lease.leaseId);
           // a failed attempt is told where it happened too (a resolve: on the listing's timeline)
           if (!success && projectTaskFailure) {
-            await projectTaskFailure(client, taskFromRow(rows[0]), worker, {
-              error, errorCode: failureCode, attempt: Number(rows[0].attempt), willRetry: rows[0].status === 'queued',
+            const projected = await projectTaskFailure(client, taskFromRow(rows[0]), worker, {
+              error, errorCode: failureCode, evidence, attempt: Number(rows[0].attempt), willRetry: rows[0].status === 'queued',
             });
+            // what became of the listing, and the page the attempt ended on, for the task's details
+            if (projected?.failure) {
+              const failureResult = { ...(result && typeof result === 'object' ? result : {}), failure: projected.failure };
+              await query('UPDATE marketplace_tasks SET result_json = ? WHERE id = ?', JSON.stringify(failureResult), rows[0].id);
+              rows[0].result_json = JSON.stringify(failureResult);
+            }
           }
           const finishedEnvelope = JSON.parse(rows[0].envelope_json);
           if (rows[0].schedule_id != null && rows[0].worker_type === 'collector' && !finishedEnvelope?.payload?.manualTrigger) {

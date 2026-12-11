@@ -1829,6 +1829,23 @@ function markHomepageListingFailed(db, listingId, error) {
   return getHomepageListing(db, listingId);
 }
 
+// A listing the site no longer shows: out of the backlog as 'removed' (sold or withdrawn;
+// the page cannot say which). Its captured details, if any, are kept; a screenshot of the
+// page the resolve ended on fills in only when it has none.
+function markHomepageListingGone(db, listingId, { reason = '', screenshotPath = '', completedAt = new Date().toISOString() } = {}) {
+  db.prepare(`
+    UPDATE homepage_listings
+    SET
+      detail_status = 'removed',
+      detail_last_error = ?,
+      detail_completed_at = ?,
+      claimed_by = '',
+      screenshot_path = CASE WHEN screenshot_path = '' THEN ? ELSE screenshot_path END
+    WHERE listing_id = ?
+  `).run(String(reason || 'removed').trim(), completedAt, String(screenshotPath || ''), listingId);
+  return getHomepageListing(db, listingId);
+}
+
 function releaseHomepageListingClaim(db, listingId, options = {}) {
   const completedAt = options.completedAt || new Date().toISOString();
   const workerId = String(options.workerId || '').trim();
@@ -5636,6 +5653,7 @@ module.exports = {
   listStaleProcessingHomepageListings,
   recoverStaleProcessingHomepageListings,
   markHomepageListingInactive,
+  markHomepageListingGone,
   getHomepageListingCounts,
   createPurchaseHistoryDocument,
   listPurchaseHistoryDocuments,

@@ -50,6 +50,7 @@ const COVERED_POSTGRES_EXPORTS = new Set([
   'recoverStaleProcessingHomepageListings',
   'markHomepageListingProcessed',
   'markHomepageListingInactive',
+  'markHomepageListingGone',
   'createPurchaseHistoryDocument',
   'listPurchaseHistoryDocuments',
   'getPurchaseHistoryDocument',

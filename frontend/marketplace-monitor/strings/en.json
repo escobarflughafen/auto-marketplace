@@ -531,5 +531,31 @@
     "theWorker": "The worker",
     "startedNew": "{id} started. It shows as starting until it registers.",
     "elsewhere": "A worker on another machine runs remote-worker-runtime.js there with this dashboard's address and a worker token; it shows in the list once it registers."
+  },
+  "browserHealth": {
+    "title": "Browser health",
+    "intro": "Can each browser do each kind of task? Worked out from its last tasks of each kind, over the past week. Server errors and worker restarts are left out. “Check now” runs one small search and one resolve of each kind on that browser only.",
+    "none": "No browser has reported in the past week.",
+    "noKinds": "This browser runs no kind of task yet.",
+    "cellsLabel": "What {profile} can do",
+    "profileShort": "profile {id}",
+    "checkNow": "Check now",
+    "queued": "Queued on this browser: {tasks}. The cells update as they finish.",
+    "nothingQueued": "Nothing to queue: no recent task of these kinds to copy.",
+    "siteFacebook": "Facebook",
+    "siteGoofish": "Goofish (闲鱼)",
+    "online": "online",
+    "offline": "offline, last seen {when}",
+    "lastWorked": "last worked {when}",
+    "justNow": "just now",
+    "minutesAgo": "{n} min ago",
+    "hoursAgo": "{n} h ago",
+    "daysAgo": "{n} days ago",
+    "status": {
+      "ok": "OK",
+      "degraded": "Trouble",
+      "blocked": "Blocked",
+      "unknown": "Not run lately"
+    }
   }
 }

@@ -1428,3 +1428,134 @@ test('a task and a resolve batch have their own address, and a batch task leads 
     await mockServer.close();
   }
 });
+
+test('a failed resolve says what became of the listing and shows the page the browser ended on', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(5_000);
+  const now = new Date().toISOString();
+  const failed = {
+    ref: 'FD-GONE01', label: 'Resolve Leica M6 Classic', status: 'failed', createdAt: now, workerId: 'local-worker-01',
+    lastError: 'Listing details are not accessible: Facebook showed /marketplace/toronto/ instead of the listing', lastErrorCode: 'detail_inaccessible',
+    task: { taskId: 'gone-1', taskType: 'resolve_backlog_listing', strategy: 'facebook_detail', entityId: '2165153150952040', payload: { listingTitle: 'Leica M6 Classic' } },
+    result: { failure: {
+      errorCode: 'detail_inaccessible', outcome: 'gone', daysOutOfSearch: 224.4, listedDays: 3.1,
+      finalUrl: 'https://www.facebook.com/marketplace/toronto/', pageTitle: 'Marketplace',
+      screenshot: '/files/artifacts/marketplace-homepage/task-screenshots/2165153150952040/lease.jpg',
+    } },
+  };
+  try {
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    await page.route(/\/api\/tasks(?:\?.*)?$/, (route) => route.fulfill({ json: { tasks: [], schedules: [], workers: [], timeline: { attempts: [] }, canWrite: true } }));
+    await page.route(/\/api\/task-runs(?:\?.*)?$/, (route) => route.fulfill({ json: { tasks: [failed], total: 1, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+    await page.route(/\/api\/tasks\/gone-1\?/, (route) => route.fulfill({ json: { task: failed, attempts: [], events: [] } }));
+    await page.route(/\/files\/artifacts\/.*\.jpg$/, (route) => route.fulfill({ contentType: 'image/jpeg', body: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) }));
+    const details = page.getByRole('dialog', { name: 'Task details' });
+
+    await page.goto(`${baseUrl}/?token=test-token#/tasks/gone-1`);
+    await details.getByText('FD-GONE01 Resolve Leica M6 Classic').waitFor();
+    await details.getByText('Gone, sold or withdrawn · no search has shown it for 224 days · in searches for 3 days').waitFor();
+    await details.getByText(/^Listing not shown — /).waitFor();
+    const shown = details.getByRole('link', { name: 'Marketplace' });
+    assert.equal(await shown.getAttribute('href'), 'https://www.facebook.com/marketplace/toronto/');
+    await details.getByText('· /marketplace/toronto/').waitFor();
+    const shot = details.getByRole('img', { name: 'The page the browser showed' });
+    assert.equal(await shot.getAttribute('src'), failed.result.failure.screenshot);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('the Workers page shows what each browser can do, and Check now queues a check on that browser', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(5_000);
+  const now = Date.now();
+  const iso = (minutesAgo) => new Date(now - minutesAgo * 60_000).toISOString();
+  const health = {
+    canWrite: true,
+    browsers: [{
+      workerId: 'local-worker-01', profileId: '82bf6bde44ca8606', profileName: 'goofish-main', sites: ['goofish', 'facebook'], online: true, reportedAt: iso(0), browserState: 'idle',
+      cells: [
+        { strategy: 'facebook_search', label: 'Facebook search', status: 'ok', reason: '', lastAt: iso(5), lastOkAt: iso(5), counts: { ok: 3, degraded: 0, blocked: 0 } },
+        { strategy: 'facebook_detail', label: 'Facebook resolve', status: 'degraded', reason: 'Listing not shown', lastAt: iso(30), lastOkAt: iso(120), counts: { ok: 2, degraded: 1, blocked: 0 } },
+        { strategy: 'goofish_search', label: 'Goofish search', status: 'blocked', reason: 'Signed out', lastAt: iso(60), lastOkAt: '', counts: { ok: 0, degraded: 0, blocked: 1 } },
+        { strategy: 'goofish_detail', label: 'Goofish resolve', status: 'unknown', reason: 'Not run recently', lastAt: '', lastOkAt: '', counts: { ok: 0, degraded: 0, blocked: 0 } },
+      ],
+    }],
+  };
+  const posted = [];
+  try {
+    await page.route(/\/api\/browser-health(?:\?.*)?$/, (route) => route.fulfill({ json: health }));
+    await page.route(/\/api\/browser-health\/check(?:\?.*)?$/, (route) => {
+      posted.push(route.request().postDataJSON());
+      return route.fulfill({ status: 201, json: { profileId: 'goofish-main', queued: [{ strategy: 'goofish_search', ref: 'GS-AB12CD' }, { strategy: 'facebook_search', ref: 'FS-EF34GH' }], skipped: [] } });
+    });
+    await page.goto(`${baseUrl}/?token=test-token#/workers`);
+    const cells = page.getByRole('list', { name: 'What goofish-main can do' });
+    await cells.waitFor();
+    const text = (await cells.locator('li').allInnerTexts()).map((entry) => entry.replace(/\s+/g, ' ').trim());
+    assert.match(text[0], /^Facebook search OK 5 min ago$/i);
+    assert.match(text[1], /^Facebook resolve Trouble 30 min ago · Listing not shown$/i);
+    assert.match(text[2], /^Goofish search Blocked 1 h ago · Signed out$/i);
+    assert.match(text[3], /^Goofish resolve Not run lately Not run recently$/i);
+    await page.getByRole('button', { name: 'Check now' }).click();
+    await page.getByText('Queued on this browser: GS-AB12CD, FS-EF34GH.', { exact: false }).waitFor();
+    assert.deepEqual(posted, [{ profileId: '82bf6bde44ca8606', workerId: 'local-worker-01' }]);
+    await page.getByText('Goofish (闲鱼) + Facebook · local-worker-01 · idle').waitFor();
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('task history polls without redrawing rows that did not change, and new tasks do not move the row being read', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 700 } });
+  const run = (n, status = 'succeeded') => ({
+    ref: `T-${String(n).padStart(5, '0')}`, label: `pentax run ${n}`, status, createdAt: new Date(Date.UTC(2026, 11, 10, 0, n)).toISOString(), origin: { kind: 'tasks_page' },
+    task: { taskId: `task-${n}`, taskType: 'collect_search_results', strategy: 'facebook_search', payload: { query: `pentax ${n}` } },
+  });
+  let tasks = Array.from({ length: 25 }, (_, i) => run(100 - i));
+  try {
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    // the history reloads when the tasks summary moves, as it does while tasks run
+    let polls = 0;
+    await page.route(/\/api\/tasks(?:\?.*)?$/, (route) => route.fulfill({ json: { tasks: [], schedules: [], timeline: { attempts: [] }, workers: [], canWrite: true, poll: polls++ } }));
+    await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks, total: 200 + Number(tasks[0].ref.slice(2)) - 75, page: 1, lastPage: 9, size: 25, canWrite: true } }));
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.getByRole('tab', { name: 'Task History' }).click();
+    const history = page.getByRole('table', { name: 'Tasks' });
+    await history.getByRole('row').filter({ hasText: 'pentax run 100' }).waitFor();
+
+    // read from the middle of the list
+    const reading = history.getByRole('row').filter({ hasText: 'pentax run 85' });
+    await reading.evaluate((row) => row.scrollIntoView({ block: 'center' }));
+    const before = await reading.evaluate((row) => { window.__readRow = row; window.__otherRow = row.nextElementSibling; return row.getBoundingClientRect().top; });
+
+    // a poll with one status changed: only that row is redrawn
+    tasks = tasks.map((task) => (task.ref === 'T-00090' ? { ...task, status: 'failed' } : task));
+    await history.getByRole('row').filter({ hasText: 'pentax run 90' }).filter({ hasText: 'Failed' }).waitFor({ timeout: 12_000 });
+    assert.equal(await reading.evaluate((row) => row === window.__readRow && window.__otherRow.isConnected), true, 'unchanged rows are kept');
+
+    // two new tasks on top: the row being read stays where it was on screen
+    tasks = [run(102, 'queued'), run(101, 'queued'), ...tasks.slice(0, 23)];
+    await history.getByRole('row').filter({ hasText: 'pentax run 102' }).waitFor({ state: 'attached', timeout: 12_000 });
+    await page.waitForTimeout(100);
+    const after = await reading.evaluate((row) => row.getBoundingClientRect().top);
+    assert.ok(Math.abs(after - before) < 2, `the row being read moved ${after - before}px`);
+    assert.equal(await reading.evaluate((row) => row === window.__readRow), true, 'the row being read is the same element');
+    assert.equal(await history.getByRole('row').filter({ hasText: 'pentax run 77' }).count(), 0, 'rows pushed off the page are gone');
+    assert.match(await page.locator('[data-task-runs] .tabulator-page-counter').textContent(), /227/);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});

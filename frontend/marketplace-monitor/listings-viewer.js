@@ -23,6 +23,7 @@ import {
 } from './modal-nav.js?v=arrow-nav-20261208';
 import { foldTimeline, timelineLineHtml } from './listing-timeline.js?v=audit-links-20261208';
 import { auditRouteHash } from './audit-route.js?v=audit-links-20261208';
+import { patchKeyedHtml, refreshRemotePage } from './stable-table.js?v=stable-refresh-20261210';
 import { priceHistogram, typicalPriceRange } from './price-histogram.mjs?v=price-bins-20261208';
 import {
   applyColumnPrefs,
@@ -63,7 +64,7 @@ const LOCAL_QUERY_SCHEMA = {
     label: 'Listings',
     fields: [
       { name: 'id', label: 'Listing ID', type: 'text', aliases: ['listing_id'], operators: TEXT_OPERATORS },
-      { name: 'status', label: 'Status', type: 'enum', aliases: ['detail_status', 'outcome'], values: ['pending', 'processing', 'done', 'error', 'sold', 'pending_sale'], operators: ENUM_OPERATORS },
+      { name: 'status', label: 'Status', type: 'enum', aliases: ['detail_status', 'outcome'], values: ['pending', 'processing', 'done', 'error', 'sold', 'pending_sale', 'removed'], operators: ENUM_OPERATORS },
       { name: 'source', label: 'Source', type: 'enum', values: ['homepage', 'search', 'manual', 'ebay'], operators: ENUM_OPERATORS },
       { name: 'keyword', label: 'Source keyword', type: 'text', aliases: ['source_keyword'], operators: TEXT_OPERATORS },
       { name: 'title', label: 'Title', type: 'text', aliases: ['card_title', 'detail_title'], operators: TEXT_OPERATORS },
@@ -1710,21 +1711,59 @@ export function createListingsViewer(config = {}) {
     }
   }
 
+  // redrawn every few seconds: only groups that changed are replaced (stable-table.js), so the
+  // list does not flicker and a button keeps focus; the buttons work through one listener
+  let resolveGroupsBound = false;
+  function bindResolveGroupButtons() {
+    if (resolveGroupsBound) return;
+    resolveGroupsBound = true;
+    els.resolveGroupsList.addEventListener('click', async (event) => {
+      const btn = event.target.closest('[data-group-cancel], [data-group-retry]');
+      if (!btn || btn.disabled) return;
+      if (btn.dataset.groupCancel) {
+        const groupId = btn.dataset.groupCancel;
+        btn.disabled = true;
+        try {
+          await fetchJson(`/api/resolve-groups/${encodeURIComponent(groupId)}/cancel`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+          await loadResolveGroups();
+          await reloadResolveTasks();
+        } catch (error) {
+          alert(error.message || 'Could not cancel group.');
+          btn.disabled = false;
+        }
+      } else {
+        const groupId = btn.dataset.groupRetry;
+        btn.disabled = true;
+        try {
+          await fetchJson(`/api/resolve-groups/${encodeURIComponent(groupId)}/retry-failed`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+          await loadResolveGroups();
+          await reloadResolveTasks({ first: true });
+        } catch (error) {
+          alert(error.message || 'Could not retry failed items.');
+          btn.disabled = false;
+        }
+      }
+    });
+  }
+
   function renderResolveGroups() {
     if (!els.resolveGroupsList) return;
     const groups = state.resolveGroups || [];
     if (!groups.length) {
-      els.resolveGroupsList.innerHTML = '<div class="process-meta">No resolve groups yet. Select listings or click "Resolve filtered" on the Listings tab to start a group.</div>';
+      const empty = '<div class="process-meta">No resolve groups yet. Select listings or click "Resolve filtered" on the Listings tab to start a group.</div>';
+      if (els.resolveGroupsList.innerHTML !== empty) els.resolveGroupsList.innerHTML = empty;
       return;
     }
-    els.resolveGroupsList.innerHTML = groups.map((group) => {
+    bindResolveGroupButtons();
+    if (els.resolveGroupsList.querySelector(':scope > :not([data-key])')) els.resolveGroupsList.replaceChildren();
+    const items = groups.map((group) => {
       const total = Math.max(1, Number(group.total || 0));
       const donePct = Math.round((group.succeeded / total) * 100);
       const runPct = Math.round((group.running / total) * 100);
       const failPct = Math.round((group.failed / total) * 100);
       const activeCount = (group.queued || 0) + (group.running || 0);
       const canWrite = state.resolveGroupsCanWrite;
-      return '<div class="resolve-group-row">'
+      return { key: group.groupId, html: '<div class="resolve-group-row">'
         + '<div class="resolve-group-head">'
           + `<div class="resolve-group-title"><span class="resolve-group-ref">${escapeHtml(group.groupId)}</span><span>${escapeHtml(group.label || group.groupId)}</span></div>`
           + '<div class="resolve-group-actions">'
@@ -1737,37 +1776,9 @@ export function createListingsViewer(config = {}) {
           + `<span><strong>${group.succeeded}</strong>/${group.total} done · <strong>${group.running}</strong> running · <strong>${group.queued}</strong> queued${group.failed ? ` · <strong>${group.failed}</strong> failed` : ''}${group.cancelled ? ` · ${group.cancelled} cancelled` : ''}</span>`
           + `<span>${escapeHtml(formatDate(group.updatedAt || group.createdAt))}</span>`
         + '</div>'
-        + '</div>';
-    }).join('');
-
-    for (const btn of els.resolveGroupsList.querySelectorAll('[data-group-cancel]')) {
-      btn.addEventListener('click', async () => {
-        const groupId = btn.dataset.groupCancel;
-        btn.disabled = true;
-        try {
-          await fetchJson(`/api/resolve-groups/${encodeURIComponent(groupId)}/cancel`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
-          await loadResolveGroups();
-          await reloadResolveTasks();
-        } catch (error) {
-          alert(error.message || 'Could not cancel group.');
-          btn.disabled = false;
-        }
-      });
-    }
-    for (const btn of els.resolveGroupsList.querySelectorAll('[data-group-retry]')) {
-      btn.addEventListener('click', async () => {
-        const groupId = btn.dataset.groupRetry;
-        btn.disabled = true;
-        try {
-          await fetchJson(`/api/resolve-groups/${encodeURIComponent(groupId)}/retry-failed`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
-          await loadResolveGroups();
-          await reloadResolveTasks({ first: true });
-        } catch (error) {
-          alert(error.message || 'Could not retry failed items.');
-          btn.disabled = false;
-        }
-      });
-    }
+        + '</div>' };
+    });
+    patchKeyedHtml(els.resolveGroupsList, items);
   }
 
   async function refreshQueryResultStats() {
@@ -2431,6 +2442,7 @@ export function createListingsViewer(config = {}) {
   const resolveTaskFilter = { q: '', status: '', site: '' };
   let resolveTaskTable = null;
   let resolveTaskTableBuilt = false;
+  let resolveTaskRefreshing = false;
   let resolveTaskTimer = null;
   let resolveTaskCanWrite = false;
 
@@ -2573,6 +2585,19 @@ export function createListingsViewer(config = {}) {
 
   async function reloadResolveTasks({ first = false } = {}) {
     if (!resolveTaskTableBuilt) return;
+    // a poll redraws only the rows that changed and keeps the reader's place (stable-table.js)
+    if (!first) {
+      if (resolveTaskRefreshing) return;
+      resolveTaskRefreshing = true;
+      try {
+        await refreshRemotePage(resolveTaskTable, document.getElementById('resolveTasksTable'), requestResolveTasks);
+      } catch {
+        // the next poll tries again
+      } finally {
+        resolveTaskRefreshing = false;
+      }
+      return;
+    }
     const winY = window.scrollY;
     await Promise.resolve(resolveTaskTable.setPage(first ? 1 : resolveTaskTable.getPage() || 1)).catch(() => {});
     if (window.scrollY !== winY) window.scrollTo(window.scrollX, winY);

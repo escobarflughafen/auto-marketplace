@@ -529,3 +529,55 @@ test('worker policy API validates, persists, exposes on /api/remote-workers, and
   assert.equal(cleared.body.policy.cooldownMinSeconds, 0);
   assert.equal(cleared.body.policy.timeRule, null);
 });
+
+test('the page a failed resolve ended on is kept to a web address, a title and a JPEG', () => {
+  const { failureEvidence } = require('../scripts/marketplace-task-api');
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64');
+  assert.deepEqual(
+    failureEvidence({ finalUrl: 'https://www.facebook.com/marketplace/toronto/', pageTitle: 'Marketplace', screenshot: { data: jpeg }, extra: 'dropped' }),
+    { finalUrl: 'https://www.facebook.com/marketplace/toronto/', pageTitle: 'Marketplace', screenshot: { contentType: 'image/jpeg', data: jpeg } },
+  );
+  assert.deepEqual(failureEvidence({ finalUrl: 'file:///etc/passwd', pageTitle: 'x' }), { finalUrl: '', pageTitle: 'x' });
+  assert.equal(failureEvidence({ screenshot: { data: '<script>' } }), null);
+  assert.equal(failureEvidence({ screenshot: { data: 'A'.repeat(700_001) } }), null, 'too large');
+  assert.equal(failureEvidence('text'), null);
+  assert.equal(failureEvidence(null), null);
+});
+
+test('"Check now" queues one small copy of each kind of task on that browser only', async (t) => {
+  const { queueHealthCheck } = require('../scripts/marketplace-task-api');
+  const { openMarketplaceTaskStore } = require('../scripts/marketplace-task-store');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'health-check-'));
+  const store = await openMarketplaceTaskStore({ dbPath: path.join(dir, 'tasks.db') });
+  t.after(async () => { await store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const searchCap = { workerType: 'collector', strategy: 'goofish_search' };
+  const resolveCap = { workerType: 'resolver', strategy: 'goofish_detail' };
+  const hosts = [{ profileId: 'gf-main', site: 'goofish', readiness: 'ready', capabilities: [searchCap, resolveCap], publicCapabilities: [], resolving: true }];
+  // a search that worked, to copy
+  await store.submit({
+    taskId: 'search-1', taskSource: 'operator', taskType: 'collect_search_results', ...searchCap,
+    payload: { workflowLabel: 'Goofish Search Explorer', adapterArgs: ['--query', 'pentax 67', '--max-items', '120'], groupId: 'RG-1', requestedBy: 'web-ui' },
+  });
+  const claimed = await store.claim({ sessionId: 's1', worker: { id: 'local-worker-01' }, hosts });
+  const lease = { taskId: claimed.task.taskId, sessionId: 's1', leaseId: claimed.leaseId };
+  await store.start(lease);
+  await store.sync(lease);
+  await store.finish(lease, { result: { count: 20 } });
+
+  await assert.rejects(queueHealthCheck(store, { profileId: 'nobody' }), { statusCode: 404 });
+  await assert.rejects(queueHealthCheck(store, { profileId: '../x y' }), { statusCode: 400 });
+  const first = await queueHealthCheck(store, { profileId: 'gf-main' });
+  assert.equal(first.queued.length, 1);
+  assert.deepEqual(first.skipped, [{ strategy: 'goofish_detail', reason: 'No recent task of this kind to copy.' }]);
+  const check = await store.get(first.queued[0].taskId);
+  assert.deepEqual(check.task.payload.adapterArgs, ['--query', 'pentax 67', '--max-items', '10'], 'small');
+  assert.equal(check.task.payload.groupId, undefined);
+  assert.equal(check.task.payload.workflowLabel, 'Health check: Goofish search');
+  assert.deepEqual(check.origin, { kind: 'hook', hook: 'health-check', label: 'Health check of gf-main' });
+  // pressing again while it waits does not queue another
+  const again = await queueHealthCheck(store, { profileId: 'gf-main' });
+  assert.equal(again.queued[0].taskId, first.queued[0].taskId);
+  // only that browser takes it
+  const elsewhere = await store.claim({ sessionId: 's2', worker: { id: 'other' }, hosts: [{ ...hosts[0], profileId: 'gf-other' }] });
+  assert.equal(elsewhere, null);
+});

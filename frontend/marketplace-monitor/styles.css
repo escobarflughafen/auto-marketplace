@@ -6112,3 +6112,52 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   .task-group-children-table th:nth-child(4),
   .task-group-children-table td:nth-child(4) { display: none; }
 }
+
+/* a failed resolve: the page the browser ended on */
+.task-failure-shot img {
+  display: block;
+  max-width: min(100%, 22rem);
+  max-height: 14rem;
+  object-fit: contain;
+  object-position: left top;
+  border: 1px solid var(--line, rgba(127, 127, 127, 0.3));
+  border-radius: 6px;
+}
+.task-failure-page { overflow-wrap: anywhere; }
+
+/* Workers page: can each browser do each kind of task (browser-health.js) */
+.browser-health { margin-top: 18px; display: grid; gap: 12px; }
+.browser-health-row { display: grid; gap: 8px; }
+.browser-health-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.browser-health-cells {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.browser-health-cell {
+  flex: 1 1 9rem;
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-right: 1px solid var(--line);
+  box-shadow: inset 0 -3px 0 var(--cell-key, transparent);
+  background: color-mix(in srgb, var(--cell-key, transparent) 8%, var(--panel));
+}
+.browser-health-cell:last-child { border-right: 0; }
+.browser-health-cell .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+.browser-health-cell .value { font-size: 17px; font-weight: 700; color: var(--cell-key, var(--muted)); }
+.browser-health-note { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.browser-health-cell.is-ok { --cell-key: var(--good); }
+.browser-health-cell.is-degraded { --cell-key: var(--warm); }
+.browser-health-cell.is-blocked { --cell-key: var(--bad); }
+.browser-health-cell.is-unknown .value { color: var(--muted); font-weight: 600; }
+.browser-health-cell.is-stale .value::after { content: ' ·'; color: var(--muted); }
+@media (max-width: 560px) {
+  .browser-health-cell { flex-basis: 45%; border-bottom: 1px solid var(--line); }
+}

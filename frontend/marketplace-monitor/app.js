@@ -1,9 +1,11 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=task-routes-20261210';
+import { bindTaskQueue } from './task-queue.js?v=stable-refresh-20261210';
 import { auditFilterLabel, auditListParams, auditRouteHash, hasAuditListFilter, parseAuditRoute } from './audit-route.js?v=audit-links-20261208';
-import { bindLocalWorkers } from './local-workers.js?v=workers-unified-20261208';
+import { bindLocalWorkers } from './local-workers.js?v=stable-refresh-20261210';
+import { bindBrowserHealth } from './browser-health.js?v=stable-refresh-20261210';
+import { refreshLocalRows } from './stable-table.js?v=stable-refresh-20261210';
 import { mergeWorkerRoster, rosterActions, rosterProfiles, rosterState, rosterType } from './workers-roster.js?v=worker-type-20261208';
-import { createListingsViewer } from './listings-viewer.js?v=cols-highlight-20261209';
+import { createListingsViewer } from './listings-viewer.js?v=stable-refresh-20261210';
 import { bindArrowNavigation, fetchListingDescription, isTopDialog, stepListItem, stepTableRow } from './modal-nav.js?v=arrow-nav-20261208';
 import {
   listingDisplayTitle,
@@ -418,6 +420,8 @@ const taskQueue = bindTaskQueue({
   fetchJson,
   Tabulator,
 });
+
+const browserHealth = bindBrowserHealth({ root: document.getElementById('browserHealth'), fetchJson });
 
 const localWorkers = bindLocalWorkers({
   root: document.getElementById('localWorkers'),
@@ -5520,19 +5524,12 @@ function selectedRemoteWorker() {
   return selectedWorkerEntry()?.session || null;
 }
 
-function replaceTabulatorDataPreservingScroll(table, tableEl, rows, sigKey) {
+// a poll: only the rows that changed are redrawn, and the reader's place is kept (stable-table.js)
+function replaceTabulatorDataPreservingScroll(table, tableEl, rows, sigKey, key = 'id') {
   const nextSig = JSON.stringify(rows);
   if (store[sigKey] === nextSig) return;
   store[sigKey] = nextSig;
-  const holder = tableEl?.querySelector?.('.tabulator-tableholder');
-  const scrollTop = holder?.scrollTop || 0;
-  const scrollLeft = holder?.scrollLeft || 0;
-  const winX = window.scrollX;
-  const winY = window.scrollY;
-  Promise.resolve(table.replaceData(rows)).then(() => {
-    if (holder) { holder.scrollTop = scrollTop; holder.scrollLeft = scrollLeft; }
-    if (window.scrollX !== winX || window.scrollY !== winY) window.scrollTo(winX, winY);
-  }).catch(() => {});
+  refreshLocalRows(table, tableEl, rows, { key }).catch(() => {});
 }
 
 
@@ -5575,7 +5572,7 @@ function renderRemoteWorkerHealthTable(rows) {
       renderWorkerFleet();
     });
   } else {
-    replaceTabulatorDataPreservingScroll(store.remoteWorkerTable, tableEl, rows, 'remoteWorkerTableSig');
+    replaceTabulatorDataPreservingScroll(store.remoteWorkerTable, tableEl, rows, 'remoteWorkerTableSig', 'workerId');
   }
 }
 
@@ -7268,6 +7265,7 @@ function activateRouteView(routePath, options = {}) {
   if (taskTarget && hasApiToken()) taskQueue.openRoute(taskTarget);
   else taskQueue.closeRoute();
   localWorkers.setActive(route.panel === 'workersPanel' && hasApiToken());
+  browserHealth.setActive(route.panel === 'workersPanel' && hasApiToken());
   if (route.panel === 'opsPanel') {
     scheduleWorkerLiveSync(0);
   } else {

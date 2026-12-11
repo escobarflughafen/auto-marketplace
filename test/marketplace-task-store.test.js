@@ -696,3 +696,36 @@ test('a task says where it came from: stamped when created, worked out for older
   const listed = (await store.list()).tasks.find((entry) => entry.task.taskId === now.task.taskId);
   assert.equal(listed?.origin?.kind, 'schedule_run_now', 'the task list carries it too');
 });
+
+test('a task for one browser waits for that browser, and every attempt records the browser it ran in', async (t) => {
+  const env = setup(t);
+  const store = await env.open();
+  const resolveCap = { workerType: 'resolver', strategy: 'goofish_detail' };
+  const searchCap = { workerType: 'collector', strategy: 'goofish_search' };
+  const host = (profileId, capabilities, readiness = 'ready') => ({ profileId, site: 'goofish', readiness, capabilities, publicCapabilities: [], resolving: true });
+  await store.submit({ ...envelope('only-gf-2'), workerType: 'resolver', strategy: 'goofish_detail', taskType: 'resolve_backlog_listing' }, { requiredProfile: 'gf-2' });
+
+  // another worker's browser, or this worker's other browser, never takes it
+  assert.equal(await store.claim({ sessionId: 'other', worker: { id: 'other-worker' }, hosts: [host('gf-1', [resolveCap])] }), null);
+  // its browser cannot run this kind of task: not taken, and not in the way of other work
+  await store.submit({ ...envelope('anyone') , workerType: 'collector', strategy: 'goofish_search' });
+  const other = await store.claim({ sessionId: 'two', worker: { id: 'dual' }, hosts: [host('gf-2', [searchCap])] });
+  assert.equal(other.task.taskId, 'anyone');
+  assert.equal(other.browserProfileId, 'gf-2');
+  await store.cancel('anyone');
+
+  const claimed = await store.claim({ sessionId: 'three', worker: { id: 'dual' }, hosts: [host('gf-1', [resolveCap]), host('gf-2', [resolveCap])] });
+  assert.equal(claimed.task.taskId, 'only-gf-2');
+  assert.equal(claimed.browserProfileId, 'gf-2');
+  const lease = { taskId: claimed.task.taskId, sessionId: claimed.sessionId, leaseId: claimed.leaseId };
+  await store.start(lease);
+  await store.finish(lease, { error: 'Goofish (闲鱼) collect stopped: no_results_signed_out' });
+
+  const { hosts, attempts } = await store.healthInputs();
+  assert.deepEqual(hosts.map((entry) => `${entry.workerId}/${entry.profileId}`).sort(), ['dual/gf-1', 'dual/gf-2', 'other-worker/gf-1'], 'the latest report of each browser on each worker');
+  const [attempt] = attempts.filter((entry) => entry.taskId === 'only-gf-2');
+  assert.equal(attempt.profileId, 'gf-2');
+  assert.equal(attempt.workerId, 'dual');
+  assert.equal(attempt.errorCode, 'signed_out');
+  assert.equal((await store.latestSucceeded('goofish_detail')), null);
+});

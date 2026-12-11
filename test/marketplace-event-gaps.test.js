@@ -9,6 +9,7 @@ const { createServerErrorRecorder, routeKey } = require('../scripts/marketplace-
 const { openMarketplaceTaskStore } = require('../scripts/marketplace-task-store');
 const {
   closeMarketplaceHomepageDatabase,
+  getHomepageListing,
   getListingEvents,
   openMarketplaceHomepageDatabase,
   upsertHomepageListing,
@@ -32,7 +33,7 @@ test('failure reasons seen on staging get short codes', () => {
     'Goofish (闲鱼) collect stopped: no_results_signed_out': 'signed_out',
     'Listing details are not accessible: Facebook showed /login/ instead of the listing': 'login_wall',
     'frame.waitForSelector: Timeout 15000ms exceeded.': 'timeout',
-    "Listing details are not accessible: Facebook did not show this listing's details": 'listing_unavailable',
+    "Listing details are not accessible: Facebook did not show this listing's details": 'detail_inaccessible',
     'Lease expired': 'lease_expired',
     'Worker restarted before finishing': 'worker_restarted',
     'net::ERR_CONNECTION_RESET at https://example.test': 'network',
@@ -135,6 +136,95 @@ test('a failed resolve shows on the listing timeline, with its reason code, thro
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('a listing the site did not show is gone when no search has shown it for two weeks, and tried again later when one has', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marketplace-resolve-gone-'));
+  const { db } = openMarketplaceHomepageDatabase(path.join(dir, 'marketplace.db'));
+  const shotDir = path.join(process.cwd(), 'artifacts', 'marketplace-homepage', 'task-screenshots', '5550901');
+  t.after(() => { closeMarketplaceHomepageDatabase(db); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(shotDir, { recursive: true, force: true }); });
+  const day = 86_400_000;
+  const card = (id, title) => ({ listingId: id, href: `https://www.facebook.com/marketplace/item/${id}/`, title, text: `CA$ 3,600 | ${title} | Surrey, BC` });
+  upsertHomepageListing(db, card('5550901', 'Leica M6'), { seenAt: new Date(Date.now() - 40 * day).toISOString() });
+  upsertHomepageListing(db, card('5550901', 'Leica M6'), { seenAt: new Date(Date.now() - 37 * day).toISOString() });
+  upsertHomepageListing(db, card('5550902', 'Sigma 24mm'), { seenAt: new Date(Date.now() - 600_000).toISOString() });
+  const attempt = (id, leaseId, origin) => ({
+    leaseId,
+    task: { taskId: `task-${leaseId}`, taskType: 'resolve_backlog_listing', entityId: id, strategy: 'facebook_detail', payload: { listing: { href: `https://www.facebook.com/marketplace/item/${id}/` }, ...(origin && { origin }) } },
+  });
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 0xff, 0xd9]).toString('base64');
+  const notShown = {
+    error: "Listing details are not accessible: Facebook did not show this listing's details",
+    errorCode: 'detail_inaccessible',
+    attempt: 1,
+    willRetry: false,
+    evidence: { finalUrl: 'https://www.facebook.com/marketplace/item/5550901/', pageTitle: 'Marketplace', screenshot: { contentType: 'image/jpeg', data: jpeg } },
+  };
+
+  // out of searches for 37 days: gone, with how long it was listed and the page it ended on
+  const gone = await projectTaskFailure(db, attempt('5550901', 'lease-a'), { worker_id: 'local-worker-01' }, notShown, false);
+  assert.equal(gone.outcome.kind, 'gone');
+  assert.equal(gone.failure.outcome, 'gone');
+  assert.equal(Math.floor(gone.failure.daysOutOfSearch), 37);
+  assert.equal(gone.failure.listedDays, 3);
+  assert.equal(gone.failure.finalUrl, notShown.evidence.finalUrl);
+  assert.match(gone.failure.screenshot, /^\/files\/.*task-screenshots\/5550901\/lease-a\.jpg$/);
+  assert.equal(gone.previousListing.detail_status, 'pending', 'the listing as it was, for the sold tracker');
+  const goneRow = getHomepageListing(db, '5550901');
+  assert.equal(goneRow.detail_status, 'removed', 'out of the backlog');
+  assert.match(goneRow.detail_last_error, /no search has shown it for 37 days/);
+  assert.equal(goneRow.screenshot_path, gone.failure.screenshot);
+  const [event] = getListingEvents(db, '5550901');
+  assert.equal(JSON.parse(event.content_json).outcome, 'gone');
+
+  // seen ten minutes ago: not taken as gone, one more try in six hours
+  const recent = await projectTaskFailure(db, attempt('5550902', 'lease-b'), {}, { ...notShown, evidence: null }, false);
+  assert.equal(recent.outcome.kind, 'retry');
+  assert.ok(Date.parse(recent.failure.retryAt) - Date.now() > 5.9 * 3_600_000);
+  assert.equal(getHomepageListing(db, '5550902').detail_status, 'pending');
+
+  // the try again misses too: a failed attempt, still in the backlog
+  const again = await projectTaskFailure(db, attempt('5550902', 'lease-c', { kind: 'hook', hook: 'sold-tracker', retryOf: 'task-lease-b' }), {}, { ...notShown, evidence: null }, false);
+  assert.equal(again.outcome.kind, 'error');
+  assert.equal(getHomepageListing(db, '5550902').detail_status, 'error');
+
+  // a failure the worker will retry anyway, or one that is not about the listing, changes nothing
+  const later = await projectTaskFailure(db, attempt('5550902', 'lease-d'), {}, { error: 'Timeout 30000ms exceeded', attempt: 1, willRetry: true }, false);
+  assert.equal(later.outcome.kind, 'none');
+  assert.equal(later.failure.outcome, undefined);
+});
+
+test('a failed attempt keeps what the projection made of it on the task result', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marketplace-failure-result-'));
+  const seen = [];
+  const store = await openMarketplaceTaskStore({
+    dbPath: path.join(dir, 'tasks.db'),
+    projectTaskFailure: async (_client, _attempt, _worker, failure) => {
+      seen.push(failure);
+      return { failure: { errorCode: failure.errorCode, outcome: 'gone', finalUrl: failure.evidence.finalUrl } };
+    },
+  });
+  t.after(async () => { await store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const capability = { workerType: 'resolver', strategy: 'facebook_detail' };
+  await store.submit({ taskId: 'resolve-9', taskSource: 'operator', taskType: 'resolve_backlog_listing', ...capability, entityId: '5550903', payload: {} });
+  const attempt = await store.claim({ sessionId: 'session-1', capabilities: [capability], leaseMs: 60_000 });
+  const lease = { taskId: attempt.task.taskId, sessionId: attempt.sessionId, leaseId: attempt.leaseId };
+  await store.start(lease);
+  await store.finish(lease, {
+    error: "Listing details are not accessible: Facebook did not show this listing's details",
+    errorCode: 'detail_inaccessible',
+    evidence: { finalUrl: 'https://www.facebook.com/marketplace/vancouver/' },
+  });
+  assert.equal(seen[0].errorCode, 'detail_inaccessible');
+  const task = await store.get('resolve-9');
+  assert.equal(task.status, 'failed');
+  assert.deepEqual(task.result.failure, { errorCode: 'detail_inaccessible', outcome: 'gone', finalUrl: 'https://www.facebook.com/marketplace/vancouver/' });
+});
+
+test('a page without the listing has its own code, apart from a listing the site says is gone', () => {
+  assert.equal(classifyErrorCode("Listing details are not accessible: Facebook did not show this listing's details"), 'detail_inaccessible');
+  assert.equal(classifyErrorCode('Listing details are not accessible: Facebook showed /marketplace/toronto/ instead of the listing'), 'detail_inaccessible');
+  assert.equal(classifyErrorCode('This listing is no longer available'), 'listing_unavailable');
 });
 
 test('on PostgreSQL the audit log reads its store, and a failing route is recorded as a server error', async () => {

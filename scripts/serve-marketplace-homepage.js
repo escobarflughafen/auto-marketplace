@@ -2,7 +2,7 @@ const { summarizeListingPriceCounts, normalizeCountRows, sqlite: SQLITE_PRICE, p
 const { createLocalWorkers, createLocalWorkersApi } = require('./marketplace-local-workers');
 const { createLiveViewApi } = require('./marketplace-live-view');
 const { createTaskHookRegistry } = require('./marketplace-task-hooks');
-const { createSoldTrackerHook } = require('./marketplace-sold-tracker-hook');
+const { createSoldTrackerHook, resolveFailureOutcome, RESOLVE_RETRY_DELAY_MS } = require('./marketplace-sold-tracker-hook');
 const { renderUiPageForRequest } = require('./marketplace-ui-strings');
 const {
   buildFacebookExploreAdapterArgs,
@@ -32,6 +32,8 @@ const {
   closeMarketplaceHomepageDatabase,
   getHomepageListingCounts,
   getHomepageListing,
+  markHomepageListingGone,
+  markHomepageListingFailed,
   getHomepageListingDescription,
   getLatestListingEvent,
   listRunEvents,
@@ -5115,11 +5117,58 @@ async function listingTimeline({ listingEvents, queueEvents, taskSummaries, limi
 // task ID), with the reason's code, so a listing still pending can say why. The listing
 // row itself is left alone: the task may retry, and a refresh of a resolved listing
 // that fails must not undo it.
+// A failed resolve: on the listing's timeline, with the page it ended on, and what that
+// says about the listing (resolveFailureOutcome): gone (out of the backlog), worth one more
+// try later, or one more failed attempt.
+// -> { failure, outcome, previousListing } (failure is kept on the task's result)
 async function projectTaskFailure(client, attempt, worker, failure, postgres) {
-  if (attempt?.task?.taskType !== 'resolve_backlog_listing') return;
+  if (attempt?.task?.taskType !== 'resolve_backlog_listing') return null;
   const listingId = String(attempt.task.entityId || '').trim();
-  if (!listingId) return;
+  if (!listingId) return null;
   const message = String(failure.error || 'Unknown error').slice(0, 2048);
+  const errorCode = failure.errorCode || classifyErrorCode(message);
+  const evidence = failure.evidence || null;
+  const screenshotPath = evidence?.screenshot ? saveTaskScreenshot(attempt, listingId, evidence.screenshot) : '';
+  const listings = postgres
+    ? createMarketplaceHomepageListingsPostgresStore({ pool: client, mediaStore: createMarketplaceListingMediaPostgresStore({ pool: client }) })
+    : null;
+  let previousListing = null;
+  try {
+    previousListing = listings ? await listings.getHomepageListing(listingId) : getHomepageListing(client, listingId);
+  } catch {}
+  const origin = attempt.task.payload?.origin || {};
+  const outcome = resolveFailureOutcome({
+    errorCode,
+    willRetry: Boolean(failure.willRetry),
+    listing: previousListing,
+    isRetry: origin.kind === 'hook' && Boolean(origin.retryOf),
+    now: Date.now(),
+  });
+  if (outcome.kind === 'gone') {
+    const gone = { reason: outcome.reason, screenshotPath: screenshotPath ? formatPathLink(screenshotPath) : '' };
+    if (listings) await listings.markHomepageListingGone(listingId, gone);
+    else markHomepageListingGone(client, listingId, gone);
+  } else if (outcome.kind === 'error' && ['pending', 'processing', 'error'].includes(String(previousListing?.detail_status || ''))) {
+    if (listings) await listings.markHomepageListingFailed(listingId, outcome.reason);
+    else markHomepageListingFailed(client, listingId, outcome.reason);
+  }
+  const page = {
+    ...(evidence?.finalUrl && { finalUrl: evidence.finalUrl }),
+    ...(evidence?.pageTitle && { pageTitle: evidence.pageTitle }),
+    ...(screenshotPath && { screenshot: formatPathLink(screenshotPath) }),
+  };
+  const recorded = {
+    errorCode,
+    ...page,
+    ...(outcome.kind !== 'none' && {
+      outcome: outcome.kind,
+      outcomeReason: outcome.reason,
+      ...(outcome.daysOutOfSearch != null && { daysOutOfSearch: outcome.daysOutOfSearch }),
+      ...(outcome.listedDays != null && { listedDays: outcome.listedDays }),
+      ...(outcome.lastSeenAt && { lastSeenAt: outcome.lastSeenAt }),
+      ...(outcome.kind === 'retry' && { retryAt: new Date(Date.now() + RESOLVE_RETRY_DELAY_MS).toISOString() }),
+    }),
+  };
   const event = {
     eventId: `${attempt.leaseId}:${listingId}:failed`,
     workflowRunId: attempt.task.taskId,
@@ -5134,15 +5183,17 @@ async function projectTaskFailure(client, attempt, worker, failure, postgres) {
       workerType: 'resolver',
       strategy: attempt.task.strategy || '',
       listingId,
-      errorCode: failure.errorCode || classifyErrorCode(message),
+      errorCode,
       errorMessage: message,
       attempt: Number(failure.attempt) || 0,
       willRetry: Boolean(failure.willRetry),
+      ...recorded,
     },
     error: message,
   };
   if (postgres) await createMarketplaceWorkerEventsPostgresStore({ pool: client }).appendListingEvent(event);
   else appendListingEvent(client, event);
+  return { failure: recorded, outcome, previousListing };
 }
 
 // Where each collect strategy's listings live, so observations become listing rows.
@@ -5309,26 +5360,36 @@ function createServer(options) {
         return projected;
       },
       projectTaskFailure: async (client, task, worker, failure) => {
-        await projectTaskFailure(client, task, worker, failure, Boolean(db.pool));
+        const projected = await projectTaskFailure(client, task, worker, failure, Boolean(db.pool));
         if (task?.task?.taskType === 'resolve_backlog_listing' && task?.task?.entityId) {
           const listingId = String(task.task.entityId).trim();
+          // after the commit: the hook records a gone listing's last price and time on sale,
+          // and a listing searches showed recently gets its one more try
           setImmediate(() => {
-            void Promise.resolve(getListing(listingId))
-              .catch(() => null)
-              .then((previousListing) => taskHooks.run('afterListingResolveFailed', {
-                db,
-                postgres: Boolean(db.pool),
-                task: task.task,
-                attempt: task,
-                worker,
-                listingId,
-                previousListing,
-                error: failure?.error,
-                errorCode: failure?.errorCode,
-                willRetry: Boolean(failure?.willRetry),
-              }));
+            void taskHooks.run('afterListingResolveFailed', {
+              db,
+              postgres: Boolean(db.pool),
+              task: task.task,
+              attempt: task,
+              worker,
+              listingId,
+              previousListing: projected?.previousListing || null,
+              error: failure?.error,
+              errorCode: failure?.errorCode,
+              willRetry: Boolean(failure?.willRetry),
+              outcome: projected?.outcome || null,
+            });
+            if (projected?.outcome?.kind === 'retry' && projected.previousListing) {
+              void submitListingResolveTask(projected.previousListing, {
+                readyAt: projected.failure.retryAt,
+                origin: { kind: 'hook', hook: 'sold-tracker', retryOf: task.task.taskId, label: 'Sold tracker: one more try at a listing the site did not show' },
+              }).catch((error) => {
+                process.stderr.write(`[${new Date().toISOString()}] resolve_retry_error ${listingId} ${error.message}\n`);
+              });
+            }
           });
         }
+        return projected;
       },
       onResolveQuerySchedule: async ({ scheduleId, envelope }) => {
         const payload = envelope?.payload || {};
@@ -5373,7 +5434,7 @@ function createServer(options) {
 
   // One listing to resolve, as a task: preferring the browser that saw it, and never two
   // active resolves of one listing.
-  async function submitListingResolveTask(listing, { batch = '', groupId = '', groupLabel = '', scheduleId = null, origin = null } = {}) {
+  async function submitListingResolveTask(listing, { batch = '', groupId = '', groupLabel = '', scheduleId = null, origin = null, readyAt = null } = {}) {
     const listingId = listing.listing_id;
     const kind = classifyListingUrl(listing.href);
     if (kind.type !== 'detail' || kind.listingId !== listingId || !['goofish', 'facebook'].includes(kind.site)) {
@@ -5403,6 +5464,7 @@ function createServer(options) {
       },
     }, {
       scheduleId,
+      ...(readyAt && { readyAt }),
       activeKey: `listing-resolution:${listingId}`,
       preferredProfile: provenance.taskBrowserProfileId
         || previousLocalBrowserProfileId(previous?.worker_id, path.resolve('profiles')),
@@ -5511,6 +5573,8 @@ function createServer(options) {
     listTaskEvents: (taskId) => (db.pool
       ? db.stores.workerEvents.listRunEvents(taskId, { limit: 1000 })
       : listRunEvents(db, taskId, { limit: 1000 })),
+    // a browser in this server's profiles folder is shown by its folder name
+    profileNames: () => localProfileNames(),
   });
   let localWorkersRef = null;
   async function profileReferenced(name, _dir, profileId) {

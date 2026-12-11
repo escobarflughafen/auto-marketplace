@@ -1,6 +1,8 @@
 // Tasks page: queue or schedule work for the task workers (Goofish search, Facebook
 // homepage and search), manage the schedules, see each worker's runs on a timeline, and
 // open any task to see its attempts and the events it produced.
+import { refreshLocalRows, refreshRemotePage } from './stable-table.js?v=stable-refresh-20261210';
+
 const ACTIVE_STATES = new Set(['queued', 'leased', 'running', 'syncing']);
 const TASK_STATES = {
   queued: 'Queued',
@@ -138,6 +140,7 @@ const ERROR_CODE_LABELS = {
   login_wall: 'Login page shown',
   blocked: 'Blocked or verification',
   listing_unavailable: 'Listing unavailable',
+  detail_inaccessible: 'Listing not shown',
   no_results: 'No results',
   timeout: 'Timed out',
   network: 'Network error',
@@ -146,6 +149,22 @@ const ERROR_CODE_LABELS = {
   worker_restarted: 'Worker restarted',
   cancelled: 'Cancelled',
 };
+
+// What a failed resolve decided about its listing (resolveFailureOutcome on the server).
+function failureVerdict(failure) {
+  const days = (value) => `${Math.floor(value)} day${Math.floor(value) === 1 ? '' : 's'}`;
+  const listed = Number.isFinite(failure.listedDays) ? ` · in searches for ${failure.listedDays < 1 ? 'under a day' : days(failure.listedDays)}` : '';
+  switch (failure.outcome) {
+    case 'gone':
+      return `Gone, sold or withdrawn${Number.isFinite(failure.daysOutOfSearch) ? ` · no search has shown it for ${days(failure.daysOutOfSearch)}` : ''}${listed}`;
+    case 'retry':
+      return `Not shown, but a search showed it recently: tried again${failure.retryAt ? ` at ${new Date(failure.retryAt).toLocaleString()}` : ' later'}`;
+    case 'error':
+      return 'Not shown on the second try either: left in the backlog as failed';
+    default:
+      return '';
+  }
+}
 
 function errorWithCode(code, message) {
   const label = ERROR_CODE_LABELS[code];
@@ -577,19 +596,12 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     let built = false;
     let data;
     let lastSig = '';
+    // only the rows that changed are redrawn, and the reader's place is kept (stable-table.js)
     const replacePreservingScroll = (rows) => {
       const sig = JSON.stringify(rows);
       if (sig === lastSig) return Promise.resolve();
       lastSig = sig;
-      const holder = element.querySelector('.tabulator-tableholder');
-      const scrollTop = holder?.scrollTop || 0;
-      const scrollLeft = holder?.scrollLeft || 0;
-      const winX = window.scrollX;
-      const winY = window.scrollY;
-      return Promise.resolve(table.replaceData(rows)).then(() => {
-        if (holder) { holder.scrollTop = scrollTop; holder.scrollLeft = scrollLeft; }
-        if (window.scrollX !== winX || window.scrollY !== winY) window.scrollTo(winX, winY);
-      });
+      return refreshLocalRows(table, element, rows);
     };
     return {
       update(rows) {
@@ -624,7 +636,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
 
   // Where a task came from (taskOrigin on the server), for the history list and task details.
   // -> { short, long, scheduleId (if the schedule still exists) }
-  const HOOK_LABELS = { 'sold-tracker': 'Sold tracker' };
+  const HOOK_LABELS = { 'sold-tracker': 'Sold tracker', 'health-check': 'Health check' };
   function taskOriginText(run) {
     // a server from before origins: a batch member still says which batch it came from
     const payload = run?.task?.payload || {};
@@ -814,8 +826,19 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     });
     syncPresetButtons();
 
+    // a poll: the page in view again, redrawing only the rows that changed (a filter or page
+    // change still loads the page afresh through reload)
+    function refreshInPlace() {
+      if (!built) return Promise.resolve();
+      if (reloading) return reloading;
+      reloading = refreshRemotePage(table, taskElement, request)
+        .catch(() => {})
+        .finally(() => { reloading = null; });
+      return reloading;
+    }
+
     return {
-      update() { if (!table) build(); else void reload(); },
+      update() { if (!table) build(); else void refreshInPlace(); },
       redraw() { if (built) table.redraw(); },
     };
   }
@@ -1906,6 +1929,30 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       ['Task ID', run.task.taskId],
     ];
     for (const [term, value] of facts) meta.append(el('dt', '', term), el('dd', '', value));
+    // a failed resolve: what it means for the listing, and the page the browser ended on
+    const failure = run.status === 'failed' ? run.result?.failure : null;
+    if (failure) {
+      const verdict = failureVerdict(failure);
+      if (verdict) meta.append(el('dt', '', 'Listing'), el('dd', 'task-failure-verdict', verdict));
+      if (failure.finalUrl || failure.pageTitle) {
+        const shown = el('dd', 'task-failure-page');
+        if (/^https?:\/\//i.test(failure.finalUrl || '')) {
+          const link = Object.assign(el('a', '', shorten(failure.pageTitle || failure.finalUrl, 80)), { href: failure.finalUrl, target: '_blank', rel: 'noopener noreferrer' });
+          shown.append(link);
+          if (failure.pageTitle) shown.append(el('span', 'muted', ` · ${shorten(new URL(failure.finalUrl).pathname, 60)}`));
+        } else {
+          shown.textContent = failure.pageTitle;
+        }
+        meta.append(el('dt', '', 'Page shown'), shown);
+      }
+      if (typeof failure.screenshot === 'string' && failure.screenshot.startsWith('/')) {
+        const shot = el('dd', 'task-failure-shot');
+        const link = Object.assign(el('a'), { href: failure.screenshot, target: '_blank', rel: 'noopener' });
+        link.append(Object.assign(el('img'), { src: failure.screenshot, alt: 'The page the browser showed', loading: 'lazy' }));
+        shot.append(link);
+        meta.append(el('dt', '', 'Screenshot'), shot);
+      }
+    }
     // where it came from, with a way to the schedule that made it
     const origin = taskOriginText(run);
     const originValue = el('dd', 'task-details-origin', origin.long);
