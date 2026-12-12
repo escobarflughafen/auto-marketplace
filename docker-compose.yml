@@ -48,6 +48,9 @@ services:
       MARKETPLACE_DB_DIALECT: ${MARKETPLACE_STAGING_DB_DIALECT:-}
       # Live browser view (watch/drive worker browsers from the dashboard): on for staging
       MARKETPLACE_LIVE_VIEW: ${MARKETPLACE_STAGING_LIVE_VIEW:-1}
+      # eBay search and explore tasks run in the dashboard through eBay's API (marketplace-ebay-tasks.js)
+      EBAY_CLIENT_ID: ${MARKETPLACE_STAGING_EBAY_CLIENT_ID:-}
+      EBAY_CLIENT_SECRET: ${MARKETPLACE_STAGING_EBAY_CLIENT_SECRET:-}
     ports:
       - "21436:21435"
     volumes:
