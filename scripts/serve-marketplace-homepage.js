@@ -4653,6 +4653,8 @@ function contentTypeForPath(filePath) {
 }
 
 function isPublicScriptOrStylePath(filePath) {
+  // the app icons are public too: a browser asks for a favicon without the page's token
+  if (/^icons\/[a-z0-9-]+\.png$/.test(filePath)) return true;
   return ['.css', '.js', '.mjs'].includes(path.extname(filePath).toLowerCase());
 }
 
@@ -5725,6 +5727,12 @@ function createServer(options) {
 
     if (requestUrl.pathname === '/' || /^\/listings\/[^/]+$/.test(requestUrl.pathname)) {
       serveStaticFrontend(response, 'index.html', request, requestUrl);
+      return;
+    }
+
+    // browsers ask for /favicon.ico on their own; the 32 px app icon answers it
+    if (requestUrl.pathname === '/favicon.ico') {
+      serveStaticFrontend(response, 'icons/favicon-32.png', request, requestUrl);
       return;
     }
 
