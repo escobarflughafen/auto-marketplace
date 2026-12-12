@@ -19,8 +19,11 @@ const KINDS = {
   facebook_homepage: { label: 'Facebook homepage', needsQuery: false, defaultItems: 60, maxItems: 300 },
   facebook_search: { label: 'Facebook search', needsQuery: true, defaultItems: 60, maxItems: 300 },
   facebook_explore: { label: 'Facebook explore', needsQuery: true, defaultItems: 60, maxItems: 300, isExplore: true },
+  // through eBay's API, run by the dashboard itself (no browser)
+  ebay_search: { label: 'eBay search', needsQuery: true, defaultItems: 50, maxItems: 200 },
+  ebay_explore: { label: 'eBay explore', needsQuery: true, defaultItems: 50, maxItems: 200, isExplore: true },
 };
-const SITE_LABELS = { facebook: 'Facebook', goofish: 'Goofish', resolve: 'All sites' };
+const SITE_LABELS = { facebook: 'Facebook', goofish: 'Goofish', ebay: 'eBay', resolve: 'All sites' };
 const KIND_LABELS = { search: 'Search', homepage: 'Homepage', explore: 'Explore', detail: 'Resolve', query: 'Resolve query', group: 'Resolve group' };
 const INTERVAL_UNITS = [604800, 86400, 3600, 60, 1];
 const STRATEGY_LABELS = {
@@ -38,6 +41,11 @@ const HOUR = 3_600_000;
 const SVG = 'http://www.w3.org/2000/svg';
 
 function strategyOf(task) { return task?.strategy || 'goofish_search'; }
+// the site of a timeline attempt, from its strategy ("ebay_search" -> "ebay")
+function attemptSite(strategy) {
+  const site = String(strategy || '').split('_')[0];
+  return ['facebook', 'goofish', 'ebay'].includes(site) ? site : 'goofish';
+}
 function isCollectionTask(run) {
   return Boolean(run?.task && (run.task.workerType === 'collector' || run.task.taskType === 'collect_search_results'));
 }
@@ -263,6 +271,8 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const randomWalksBetweenSeeds = form.elements.namedItem('randomWalksBetweenSeeds');
   const exploreFields = [...form.querySelectorAll('[data-task-explore-field]')];
   const facebookFields = [...form.querySelectorAll('[data-task-facebook-field]')];
+  const ebayFields = [...form.querySelectorAll('[data-task-ebay-field]')];
+  const maxPrice = form.elements.namedItem('maxPrice');
   const maxItems = form.elements.namedItem('maxItems');
   const frequency = form.elements.namedItem('frequency');
   const intervalValue = form.elements.namedItem('intervalValue');
@@ -384,6 +394,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const isFacebook = site.value === 'facebook';
     for (const field of exploreFields) field.hidden = !isExplore;
     for (const field of facebookFields) field.hidden = !isFacebook;
+    const isEbay = site.value === 'ebay';
+    for (const field of ebayFields) field.hidden = !isEbay;
+    if (maxPrice) maxPrice.disabled = !canWrite || !isEbay;
     if (area) area.disabled = !canWrite || !isFacebook;
     if (radiusKm) radiusKm.disabled = !canWrite || !isFacebook;
     if (randomWalksBetweenSeeds) randomWalksBetweenSeeds.disabled = !canWrite || !isExplore;
@@ -420,6 +433,10 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const heavy = site.value === 'facebook' && perDay != null && perDay > 400;
     loadHint.classList.toggle('is-heavy', heavy);
     if (heavy) loadHint.textContent += ' Facebook slows or blocks heavy logged-out searching: consider a longer interval or fewer walks.';
+    // each eBay search is an API call (more for over 200 listings); eBay allows about 5,000 a day
+    const overQuota = site.value === 'ebay' && perDay != null && perDay > 4000;
+    loadHint.classList.toggle('is-heavy', heavy || overQuota);
+    if (overQuota) loadHint.textContent += ' eBay allows about 5,000 API calls a day across all eBay tasks: consider a longer interval.';
   }
 
   function localDateTimeValue(iso) {
@@ -451,7 +468,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const strategy = strategyOf(schedule.task) in KINDS ? strategyOf(schedule.task) : 'goofish_search';
     [site.value, kind.value] = strategy.split('_');
     const payload = schedule.task?.payload || {};
-    if (strategy === 'facebook_explore') {
+    if (KINDS[strategy].isExplore) {
       const seeds = Array.isArray(payload.seedQueries) && payload.seedQueries.length
         ? payload.seedQueries.join(', ')
         : queryLabel(schedule.task);
@@ -468,6 +485,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const facebook = strategy.startsWith('facebook_');
     if (area) area.value = facebook && payload.area ? (areaLabels.get(payload.area) || payload.area) : '';
     if (radiusKm) radiusKm.value = facebook && Number.isInteger(payload.radiusKm) ? String(payload.radiusKm) : '';
+    if (maxPrice) maxPrice.value = strategy.startsWith('ebay_') && Number.isFinite(payload.maxPrice) ? String(payload.maxPrice) : '';
     const items = maxItemsOf(schedule.task);
     maxItems.value = items && items !== KINDS[strategy].defaultItems ? String(items) : '';
     const seconds = schedule.intervalMs / 1000;
@@ -503,6 +521,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       if (area?.value.trim()) body.area = area.value.trim();
       if (radiusKm?.value) body.radiusKm = Number(radiusKm.value);
     }
+    if (site.value === 'ebay' && maxPrice?.value !== '' && maxPrice?.value != null) body.maxPrice = Number(maxPrice.value);
     if (KINDS[body.kind].isExplore) {
       if (randomWalksBetweenSeeds && randomWalksBetweenSeeds.value !== '') {
         body.randomWalksBetweenSeeds = Number(randomWalksBetweenSeeds.value);
@@ -886,7 +905,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const marketplace = marketplaceOf(run.task);
     const payload = run.task?.payload || {};
     let label = run.label || queryLabel(run.task);
-    if (strategyOf(run.task) === 'facebook_explore') {
+    if (taskKind(run.task) === 'explore') {
       // one run is a whole cycle: every seed, each followed by its random walks
       const walks = Number.isInteger(payload.randomWalksBetweenSeeds) ? payload.randomWalksBetweenSeeds : 1;
       const searches = Array.isArray(run.result?.rounds) ? run.result.rounds.length : 0;
@@ -949,7 +968,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       const q = payload.query || payload.workflowLabel || 'Filtered listings';
       searchText = shorten(`${q} · ${scope} · cap ${cap}`, 100);
     }
-    if (strategyOf(schedule.task) === 'facebook_explore') {
+    if (taskKind(schedule.task) === 'explore') {
       const seeds = Array.isArray(payload.seedQueries) && payload.seedQueries.length ? payload.seedQueries.join(', ') : name;
       const walks = Number.isInteger(payload.randomWalksBetweenSeeds) ? payload.randomWalksBetweenSeeds : 1;
       const parts = [];
@@ -1261,14 +1280,14 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const msAtX = (px) => from + (Math.min(Math.max(px - labelWidth, 0), plotWidth) / plotWidth) * spanMs;
 
     const workerOf = (sessionId, fallback) => workers.find((w) => w.sessionId === sessionId)?.workerId || fallback || sessionId;
-    const sites = detailed && timetableState.site ? [timetableState.site] : ['goofish', 'facebook'];
+    const sites = detailed && timetableState.site ? [timetableState.site] : ['goofish', 'facebook', 'ebay'];
     const showRuns = detailed ? timetableState.showRuns : true;
     const showSchedules = detailed ? timetableState.showSchedules : true;
     const showPaused = detailed ? timetableState.showPaused : false;
     const outcomeFilter = detailed ? timetableState.outcome : '';
 
     const filteredAttempts = attempts.filter((a) => {
-      const aSite = a.marketplace || (String(a.strategy).startsWith('facebook') ? 'facebook' : 'goofish');
+      const aSite = a.marketplace || attemptSite(a.strategy);
       if (!sites.includes(aSite)) return false;
       const outcome = a.endedAt ? a.outcome : 'running';
       if (outcomeFilter && outcome !== outcomeFilter) return false;
@@ -1279,14 +1298,14 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
 
     const lanes = [];
     for (const marketplace of sites) {
-      const siteName = marketplace === 'goofish' ? 'Goofish' : 'Facebook';
+      const siteName = SITE_LABELS[marketplace] || marketplace;
       if (showRuns) {
         const workerIds = new Set();
         for (const w of workers) {
           if ((w.marketplace || 'goofish') === marketplace) workerIds.add(w.workerId);
         }
         for (const a of filteredAttempts) {
-          const aSite = a.marketplace || (String(a.strategy).startsWith('facebook') ? 'facebook' : 'goofish');
+          const aSite = a.marketplace || attemptSite(a.strategy);
           if (aSite === marketplace) workerIds.add(workerOf(a.sessionId, a.workerId));
         }
         for (const workerId of workerIds) lanes.push({ kind: 'worker', marketplace, title: `${siteName} · ${workerId}`, workerId });
@@ -1656,7 +1675,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       parts.push(`Resolve listings matching ${quoted(payload.query || '')}`);
       if (payload.scope) parts.push(`${payload.scope} only`);
       if (Number.isInteger(payload.maxItems)) parts.push(`up to ${payload.maxItems}`);
-    } else if (strategyOf(task) === 'facebook_explore') {
+    } else if (taskKind(task) === 'explore') {
       const seeds = Array.isArray(payload.seedQueries) && payload.seedQueries.length ? payload.seedQueries : [payload.query].filter(Boolean);
       const walks = Number.isInteger(payload.randomWalksBetweenSeeds) ? payload.randomWalksBetweenSeeds : 1;
       parts.push(`${site} explore from ${seeds.length === 1 ? 'the seed' : `${seeds.length} seeds`} ${seeds.slice(0, 5).map(quoted).join(', ')}${seeds.length > 5 ? ` +${seeds.length - 5} more` : ''}`);

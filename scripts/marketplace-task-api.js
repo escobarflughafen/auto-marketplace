@@ -9,7 +9,7 @@ const FACEBOOK_SEARCH = { workerType: 'collector', strategy: 'facebook_search' }
 const { MAX_CYCLE_OBSERVATIONS } = require('./marketplace-facebook-explorer');
 const FACEBOOK_EXPLORE = { workerType: 'collector', strategy: 'facebook_explore' };
 // The kinds of work people can queue or schedule from the Tasks page.
-const TASK_KINDS = new Set(['goofish_search', 'facebook_homepage', 'facebook_search', 'facebook_explore', 'resolve_query']);
+const TASK_KINDS = new Set(['goofish_search', 'facebook_homepage', 'facebook_search', 'facebook_explore', 'ebay_search', 'ebay_explore', 'resolve_query']);
 // An idle worker's claim may wait this long for work (a long poll), so new work starts at once.
 const MAX_CLAIM_WAIT_MS = 25_000;
 
@@ -44,7 +44,7 @@ async function queueHealthCheck(store, body) {
   if (!reports.length) throw Object.assign(new Error('That browser has not reported in the last two days.'), { statusCode: 404 });
   const host = { workerId: reports[0].workerId };
   const strategies = [...new Set(reports.flatMap((entry) => [...entry.capabilities, ...entry.publicCapabilities]))]
-    .filter((strategy) => HEALTH_TASK_KINDS[strategy] && strategy !== 'facebook_explore');
+    .filter((strategy) => HEALTH_TASK_KINDS[strategy] && !['facebook_explore', 'ebay_explore'].includes(strategy));
   const queued = [];
   const skipped = [];
   for (const strategy of strategies) {
@@ -81,7 +81,7 @@ function requestId(value) {
 
 function normalizeWorkflow(body) {
   if (body.workflowId != null && body.workflowId !== 'goofish-search-explore') {
-    throw badRequest('This task queue supports Goofish search and Facebook homepage and search.');
+    throw badRequest('This task queue supports Goofish search, Facebook homepage and search, and eBay search.');
   }
   if (body.marketplace == null && body.operation == null) {
     if (body.kind != null && !TASK_KINDS.has(body.kind)) throw badRequest('Unknown kind of task.');

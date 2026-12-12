@@ -47,7 +47,8 @@ export function bindBrowserHealth({ root, fetchJson }) {
   const list = root.querySelector('.browser-health-list');
 
   function rowHtml(browser) {
-    const site = (browser.sites || []).map((entry) => (entry === 'goofish' ? t('browserHealth.siteGoofish') : t('browserHealth.siteFacebook'))).join(' + ');
+    const siteNames = { goofish: t('browserHealth.siteGoofish'), facebook: t('browserHealth.siteFacebook'), ebay: t('browserHealth.siteEbay') };
+    const site = (browser.sites || []).map((entry) => siteNames[entry] || entry).join(' + ');
     const name = browser.profileName || t('browserHealth.profileShort', { id: String(browser.profileId).slice(0, 8) });
     const state = browser.online ? (browser.browserState || t('browserHealth.online')) : t('browserHealth.offline', { when: ago(browser.reportedAt) });
     const check = data.canWrite && browser.online

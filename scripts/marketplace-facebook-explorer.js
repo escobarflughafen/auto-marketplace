@@ -137,6 +137,8 @@ function isBlockingRoundError(error) {
 // the last seed (and its walks) has been searched.
 //   runRound(query) -> observations of that search ({ listingId, title, ... })
 //   shouldStop() -> true to end the run before its next search (the worker is stopping)
+//   candidatesFrom(observations) -> the next searches a walk may pick (default: cleaned card
+//     titles; eBay passes shortened titles, see marketplace-ebay-tasks.js)
 // -> { observations (distinct listings, each with the query, querySource and round that
 //    first found it), rounds (one line per search), stopReason }
 async function runExploreCycle({
@@ -146,10 +148,11 @@ async function runExploreCycle({
   rng = Math.random,
   maxObservations = MAX_CYCLE_OBSERVATIONS,
   shouldStop = () => false,
+  candidatesFrom = extractRandomWalkCandidates,
   log = () => {},
 }) {
   const seeds = parseSeedQueries(seedQueries);
-  if (!seeds.length) throw new Error('Facebook explore requires at least one seed keyword.');
+  if (!seeds.length) throw new Error('Explore requires at least one seed keyword.');
   if (typeof runRound !== 'function') throw new Error('runExploreCycle requires runRound(query).');
   const walks = Number.isInteger(randomWalksBetweenSeeds)
     ? Math.min(MAX_RANDOM_WALKS_BETWEEN_SEEDS, Math.max(0, randomWalksBetweenSeeds))
@@ -191,14 +194,14 @@ async function runExploreCycle({
       if (observations.length >= maxObservations) { stopReason = 'observation_cap'; break; }
       if (shouldStop()) { stopReason = 'stopped'; break; }
       const seedResults = await search(seeds[seedIndex], seeds.length > 1 ? 'seed_round_robin' : 'seed', seedIndex);
-      let candidates = seedResults ? extractRandomWalkCandidates(seedResults) : [];
+      let candidates = seedResults ? candidatesFrom(seedResults) : [];
       for (let walk = 0; walk < walks; walk += 1) {
         if (observations.length >= maxObservations) { stopReason = 'observation_cap'; break cycle; }
         if (shouldStop()) { stopReason = 'stopped'; break cycle; }
         const next = pickRandomItem(candidates.filter((item) => !visited.has(item.toLowerCase())), rng);
         if (!next) break;
         const walkResults = await search(next, 'round_random_walk', seedIndex);
-        const fresh = walkResults ? extractRandomWalkCandidates(walkResults) : [];
+        const fresh = walkResults ? candidatesFrom(walkResults) : [];
         // the walk goes on from what this search found; a search that found nothing
         // leaves the walk on the previous results
         if (fresh.length) candidates = fresh;

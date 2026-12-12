@@ -103,7 +103,7 @@
 :root[data-theme="terminal"] .route-badge {
   width: 22px;
   height: 22px;
-  font-size: 11px;
+  font-size: 15px;   /* the monospace M is taller: a little smaller keeps it inside the circle */
 }
 
 /* tighter rows, aligned figures */

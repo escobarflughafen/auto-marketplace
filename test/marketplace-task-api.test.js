@@ -126,7 +126,9 @@ test('Facebook feed and search tasks reach a Facebook worker at once and their l
 
   assert.equal((await request('/api/tasks', 'admin', { kind: 'facebook_search' })).status, 400, 'a search needs keywords');
   assert.equal((await request('/api/tasks', 'admin', { kind: 'facebook_homepage', maxItems: 5000 })).status, 400);
-  assert.equal((await request('/api/tasks', 'admin', { kind: 'ebay_search', query: 'x' })).status, 400);
+  assert.equal((await request('/api/tasks', 'admin', { kind: 'ebay_search' })).status, 400, 'an eBay search needs keywords');
+  assert.equal((await request('/api/tasks', 'admin', { kind: 'ebay_search', query: 'x', maxItems: 5000 })).status, 400, 'at most 200 eBay listings');
+  assert.equal((await request('/api/tasks', 'admin', { kind: 'unknown_search', query: 'x' })).status, 400);
   assert.equal((await request('/api/tasks', 'admin', { marketplace: 'facebook', operation: 'search', kind: 'goofish_search', query: 'x' })).status, 400);
   const goofish = await request('/api/tasks', 'admin', { marketplace: 'goofish', operation: 'search', query: 'Pentax 67', maxItems: 20 });
   assert.equal(goofish.status, 201);

@@ -1559,3 +1559,49 @@ test('task history polls without redrawing rows that did not change, and new tas
     await mockServer.close();
   }
 });
+
+test('the Tasks form queues an eBay search or explore, with a max price and no Facebook area', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const posted = [];
+  try {
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    await page.route(/\/api\/tasks(?:\?.*)?$/, (route) => {
+      if (route.request().method() === 'POST') {
+        posted.push(route.request().postDataJSON());
+        return route.fulfill({ status: 201, json: { task: { ref: 'ES-ABC123', task: { taskId: 'e1', strategy: 'ebay_search' } } } });
+      }
+      return route.fulfill({ json: { tasks: [], schedules: [], timeline: { attempts: [] }, workers: [], canWrite: true } });
+    });
+    await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [], total: 0, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    const form = page.locator('form.task-queue-form');
+    await form.locator('select[name=marketplace]').waitFor();
+    await page.waitForFunction(() => !document.querySelector('form.task-queue-form select[name=marketplace]').disabled);
+
+    await form.locator('select[name=marketplace]').selectOption('ebay');
+    assert.equal(await form.locator('input[name=maxPrice]').isVisible(), true, 'eBay has a max price');
+    assert.equal(await form.locator('input[name=area]').isVisible(), false, 'no Facebook area for eBay');
+    assert.equal(await form.locator('select[name=kind] option[value="homepage"]').evaluate((option) => option.disabled), true, 'eBay has no feed');
+    await form.locator('input[name=query]').fill('mamiya rz67');
+    await form.locator('input[name=maxPrice]').fill('1500');
+    await form.locator('button[type=submit]').click();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual({ ...posted[0], id: undefined }, { id: undefined, kind: 'ebay_search', marketplace: 'ebay', operation: 'search', query: 'mamiya rz67', maxPrice: 1500 });
+
+    await form.locator('select[name=kind]').selectOption('explore');
+    assert.equal(await form.locator('input[name=randomWalksBetweenSeeds]').isVisible(), true);
+    await form.locator('input[name=query]').fill('pentax 67, mamiya 7');
+    await form.locator('input[name=randomWalksBetweenSeeds]').fill('2');
+    await form.locator('button[type=submit]').click();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(posted[1].kind, 'ebay_explore');
+    assert.equal(posted[1].query, 'pentax 67, mamiya 7');
+    assert.equal(posted[1].randomWalksBetweenSeeds, 2);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});

@@ -28,11 +28,15 @@ const TASK_KINDS = Object.freeze({
   facebook_homepage: { site: 'facebook', label: 'Facebook feed' },
   goofish_search: { site: 'goofish', label: 'Goofish search' },
   goofish_detail: { site: 'goofish', label: 'Goofish resolve' },
+  // eBay runs through its API in the dashboard (host "ebay-api"): bad keys show here
+  ebay_search: { site: 'ebay', label: 'eBay search' },
+  ebay_explore: { site: 'ebay', label: 'eBay explore' },
 });
 
 // not about the browser: never counted for or against it
 const NOT_THE_BROWSER = new Set(['server_error', 'lease_expired', 'worker_restarted', 'profile_busy', 'cancelled']);
 const BLOCKED_CODES = new Set(['signed_out', 'login_wall', 'blocked']);
+const EBAY_KEYS = /eBay token request failed|eBay API credentials are missing/i;
 const SESSION_EXPIRED = /logged-in session|session[_ ]?expired|needs? (a )?sign-?in|Session过期/i;
 const AREA_FALLBACK = /default area instead of ([^;]+?);/i;
 const EMPTY_STOPS = new Set(['loading_without_results', 'no_results']);
@@ -53,6 +57,7 @@ function attemptSignal(attempt = {}) {
   const code = attempt.errorCode || classifyErrorCode(error);
   if (NOT_THE_BROWSER.has(code)) return null;
   if (code === 'listing_unavailable') return { signal: 'ok', reason: '' };
+  if (EBAY_KEYS.test(error)) return { signal: 'blocked', reason: 'eBay rejected the API keys (or they are missing)' };
   if (BLOCKED_CODES.has(code) || SESSION_EXPIRED.test(error)) {
     return { signal: 'blocked', reason: SESSION_EXPIRED.test(error) && !/blocked|captcha|verif/i.test(error) ? 'Signed out (session expired)' : shortReason(code, error) };
   }
