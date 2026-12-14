@@ -77,6 +77,11 @@ function createMarketplacePostgresReader(options = {}) {
         rows: rows.map(normalizeListingRow),
       };
     },
+    // the number of matches alone, for an overview card: no page of rows
+    async countListings(options = {}) {
+      const count = await queryOne(buildCountQuery({ query: options.query || '', excludeListingIds: options.excludeListingIds }));
+      return Number.parseInt(count?.total, 10) || 0;
+    },
     async readListingsResultStats(options = {}) {
       const queries = buildListingsStatsQueries(options);
       const { prices, statusRows, sourceRows } = queries.combined

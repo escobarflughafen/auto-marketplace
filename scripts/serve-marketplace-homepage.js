@@ -2142,7 +2142,11 @@ function computeSummaryPayload(db, options = {}) {
 
 async function countListingsWithStore(listingReadStore, query) {
   try {
-    const result = await listingReadStore.listListings({ query: String(query || '').trim(), limit: 1, offset: 0 });
+    const normalized = String(query || '').trim();
+    if (typeof listingReadStore.countListings === 'function') {
+      return { total: await listingReadStore.countListings({ query: normalized }), error: '' };
+    }
+    const result = await listingReadStore.listListings({ query: normalized, limit: 1, offset: 0 });
     return { total: Number(result.total || 0), error: '' };
   } catch (error) {
     return { total: 0, error: error.message || 'Query could not be counted.' };
@@ -2159,6 +2163,32 @@ async function computePostgresSummaryPayload(db, listingReadStore, options = {})
     db.stores.config.listSavedQueries(),
   ]);
   const includeAll = options.savedQueriesIncludeAll === true;
+  if (options.deferCounts === true) {
+    // the page counts each card itself (GET /api/query/count), so one slow query never
+    // holds back the others or the built-in tiles
+    const pending = { value: null, pending: true, error: '' };
+    return {
+      dbPath: 'postgres',
+      totalRows: Number(totalResult.rows?.[0]?.total || 0),
+      latestSeenAt: latestResult.rows?.[0]?.latest_seen_at || null,
+      queueCounts,
+      resolveQueueCounts,
+      countsDeferred: true,
+      summaryCards: summaryCards.map((card) => ({ ...card, ...pending })),
+      savedQueryCards: savedQueries
+        .filter((item) => includeAll || item.showInOverview === true)
+        .map((item) => ({
+          id: item.id,
+          label: item.label,
+          query: String(item.query || '').trim(),
+          showInOverview: item.showInOverview === true,
+          source: 'saved-query',
+          ...pending,
+        })),
+      cache: { cached: false, computedAt: nowIso(), elapsedMs: 0, dataVersion: 'postgres-live' },
+      auth: options.auth || {},
+    };
+  }
   const countedSummaryCards = await Promise.all(summaryCards.map(async (card) => {
     const counted = await countListingsWithStore(listingReadStore, card.query);
     return {
@@ -3639,6 +3669,10 @@ function createSqliteListingReadStore(db) {
         total,
         rows,
       };
+    },
+    async countListings(options = {}) {
+      const countQuery = buildCountQuery({ query: options.query || '', excludeListingIds: options.excludeListingIds });
+      return Number(db.prepare(countQuery.sql).get(...countQuery.params).total || 0);
     },
     async readListingsResultStats(options = {}) {
       return readListingsResultStats(db, options);
@@ -5874,6 +5908,7 @@ function createServer(options) {
       if (isPostgresRuntimeDb(db)) {
         writeJson(response, 200, await computePostgresSummaryPayload(db, listingReadStore, {
           savedQueriesIncludeAll,
+          deferCounts: requestUrl.searchParams.get('counts') === 'deferred',
           auth: authPayloadForAccess(access),
         }));
         return;
@@ -6346,6 +6381,28 @@ function createServer(options) {
       } catch (error) {
         writeJson(response, error.statusCode || 400, { error: error.message });
       }
+      return;
+    }
+
+    // one overview card's count, so the page can fill each card as its own count finishes
+    if (requestUrl.pathname === '/api/query/count' && request.method === 'GET') {
+      const query = String(requestUrl.searchParams.get('q') || '').trim();
+      const startedAt = process.hrtime.bigint();
+      const counted = isPostgresRuntimeDb(db)
+        ? await countListingsWithStore(listingReadStore, query)
+        : (() => {
+          try {
+            return { total: countListingsForSummaryQueryCached(db, query, { source: 'saved-query' }).total, error: '' };
+          } catch (error) {
+            return { total: 0, error: error.message || 'Query could not be counted.' };
+          }
+        })();
+      writeJson(response, 200, {
+        query,
+        value: counted.total,
+        error: counted.error || '',
+        elapsedMs: Number((process.hrtime.bigint() - startedAt) / 1000000n),
+      });
       return;
     }
 

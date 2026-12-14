@@ -1605,3 +1605,52 @@ test('the Tasks form queues an eBay search or explore, with a max price and no F
     await mockServer.close();
   }
 });
+
+test('the overview shows its tiles at once and fills each saved view when its own count finishes', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  let releaseSlow;
+  const slowGate = new Promise((resolve) => { releaseSlow = resolve; });
+  const summaryUrls = [];
+  try {
+    await page.route(/\/api\/summary/, (route) => {
+      summaryUrls.push(route.request().url());
+      return route.fulfill({ json: {
+        totalRows: 430165,
+        queueCounts: { pending: 398599, processing: 6, done: 23390, error: 7432, sold: 681, pending_sale: 57 },
+        resolveQueueCounts: {},
+        workerStats: { working: 0 },
+        countsDeferred: true,
+        savedQueryCards: [
+          { id: 'fast', label: 'Nikon F6', query: 'listings | where title contains "f6"', showInOverview: true, value: null, pending: true, error: '' },
+          { id: 'slow', label: 'Leica M6', query: 'title contains "m6"', showInOverview: true, value: null, pending: true, error: '' },
+        ],
+        auth: { role: 'admin', canWrite: true },
+      } });
+    });
+    await page.route(/\/api\/query\/count\?/, async (route) => {
+      const q = new URL(route.request().url()).searchParams.get('q');
+      if (q.includes('m6')) {
+        await slowGate;
+        return route.fulfill({ json: { query: q, value: 19, error: '', elapsedMs: 3700 } });
+      }
+      return route.fulfill({ json: { query: q, value: 2, error: '', elapsedMs: 200 } });
+    });
+    await page.goto(`${baseUrl}/?token=test-token#/listings`);
+    const value = (key) => page.locator(`[data-summary-key="${key}"] .value`);
+    await page.waitForFunction(() => document.querySelector('[data-summary-key="saved:fast"] .value')?.textContent === '2', null, { timeout: 10_000 });
+    // the built-in tiles and the fast card are in while the slow count is still running
+    assert.equal(await value('builtin:done').innerText(), '23,390');
+    assert.equal(await value('saved:slow').innerText(), '…');
+    assert.match(summaryUrls[0], /counts=deferred/);
+    releaseSlow();
+    await page.waitForFunction(() => document.querySelector('[data-summary-key="saved:slow"] .value')?.textContent === '19', null, { timeout: 10_000 });
+    assert.equal(await value('saved:fast').innerText(), '2');
+  } finally {
+    releaseSlow();
+    await browser.close();
+    await mockServer.close();
+  }
+});

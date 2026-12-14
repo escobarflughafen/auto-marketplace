@@ -192,6 +192,16 @@ test('summary API reuses projection and saved query count caches', async () => {
     assert.equal(second.body.cache.cached, true);
     assert.equal(second.body.totalRows, 3);
     assert.equal(second.body.savedQueryCards[0].value, 2);
+
+    // one card's count on its own, as the overview fills each card when its count finishes
+    const one = await getJson(baseUrl, '/api/query/count?token=readonly-token&q=' + encodeURIComponent('listings | where title contains "Pentax"'));
+    assert.equal(one.status, 200);
+    assert.equal(one.body.value, 2);
+    assert.equal(one.body.error, '');
+    assert.equal(typeof one.body.elapsedMs, 'number');
+    const bad = await getJson(baseUrl, '/api/query/count?token=readonly-token&q=' + encodeURIComponent('listings | where nosuchfield == 1'));
+    assert.equal(bad.status, 200);
+    assert.notEqual(bad.body.error, '', 'a broken query reports its error on its card');
   } finally {
     await closeServer(server);
     fs.rmSync(tempDir, { recursive: true, force: true });

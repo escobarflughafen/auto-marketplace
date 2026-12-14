@@ -98,3 +98,11 @@ test('createMarketplacePostgresReader reads result stats per currency in one pas
   assert.equal(pool.calls.length, 1, 'the filter runs once for all three counts');
   assert.match(pool.calls[0].sql, /GROUPING SETS \(\(amount, currency\), \(status_label\), \(source_label\)\)/);
 });
+
+test('the Postgres reader counts a query alone, without a page of rows', async () => {
+  const pool = createFakePool(() => [{ total: '19' }]);
+  const reader = createMarketplacePostgresReader({ pool });
+  assert.equal(await reader.countListings({ query: 'listings | where title contains "leica"' }), 19);
+  assert.equal(pool.calls.length, 1, 'one query: the count');
+  assert.match(pool.calls[0].sql, /^\s*SELECT COUNT\(\*\) AS total/);
+});
