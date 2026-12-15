@@ -70,8 +70,6 @@ const SCHEMA = [
     seen_until TEXT NOT NULL,
     PRIMARY KEY (session_id, profile_id)
   )`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_schedule
-    ON marketplace_tasks(schedule_id) WHERE status IN (${ACTIVE})`,
   `CREATE INDEX IF NOT EXISTS marketplace_tasks_dispatch
     ON marketplace_tasks(worker_type, strategy, ready_at, id) WHERE status = 'queued'`,
   `CREATE INDEX IF NOT EXISTS marketplace_tasks_expiry
@@ -482,6 +480,11 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         ON marketplace_tasks(lease_owner, COALESCE(lease_profile, '')) WHERE status IN (${LEASED})`);
       await query(`CREATE INDEX IF NOT EXISTS marketplace_tasks_group_created
         ON marketplace_tasks(group_id, created_at DESC) WHERE group_id IS NOT NULL`);
+      // Allow multi-task resolve_query batches (group_id IS NOT NULL) to share one schedule_id
+      // while keeping single-task schedules strictly unique per active run.
+      await query('DROP INDEX IF EXISTS marketplace_tasks_active_schedule');
+      await query(`CREATE UNIQUE INDEX IF NOT EXISTS marketplace_tasks_active_schedule
+        ON marketplace_tasks(schedule_id) WHERE schedule_id IS NOT NULL AND status IN (${ACTIVE}) AND (group_id IS NULL OR group_id = '')`);
     });
   } catch (error) {
     sqlite?.close();

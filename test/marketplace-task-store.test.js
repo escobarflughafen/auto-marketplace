@@ -662,6 +662,34 @@ test('queryTasks supports grouped RG- batches, presets (collections/sold_checks/
   assert.equal(children.total, 2);
 });
 
+test('resolve_query schedule can queue multiple active tasks sharing scheduleId and groupId', async (t) => {
+  const { store } = await lateFixture(t);
+  await store.createSchedule({
+    id: 'sched-rq-1',
+    intervalMs: 14_400_000,
+    task: {
+      ...envelope('sched-rq-1'),
+      taskType: 'resolve_backlog_listing',
+      workerType: 'resolver',
+      strategy: 'resolve_query',
+      payload: { kind: 'resolve_query', query: 'listings | take 100', scope: 'unresolved', maxItems: 100 },
+    },
+  });
+  for (const idx of [1, 2, 3]) {
+    await store.submit({
+      ...envelope(`rq-child-${idx}`),
+      taskType: 'resolve_backlog_listing',
+      workerType: 'resolver',
+      strategy: 'facebook_detail',
+      entityType: 'listing',
+      entityId: String(9000 + idx),
+      payload: { groupId: 'RG-BATCH1', groupLabel: 'Scheduled 100', listingTitle: `Item ${idx}` },
+    }, { scheduleId: 'sched-rq-1' });
+  }
+  const children = await store.queryTasks({ groupId: 'RG-BATCH1' });
+  assert.equal(children.total, 3);
+});
+
 test('a task says where it came from: stamped when created, worked out for older tasks', async (t) => {
   // older tasks, from what they kept
   const resolve = (payload) => ({ taskType: 'resolve_backlog_listing', payload });
