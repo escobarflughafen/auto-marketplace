@@ -5,7 +5,7 @@
 // ebayListingFromSummary(summary, { marketplaceId, rank }) gives what
 // upsertHomepageListingWithStatus takes (listingId, href, title, text, price, rank) plus
 // `ebay`, the eBay-only facts kept in raw_card_json: buying options, bids, end time,
-// shipping, seller feedback, item location. ebayListingContent(summary) fills the shared
+// shipping, seller feedback (never the seller's username), item location. ebayListingContent(summary) fills the shared
 // listing fields every site hands over (marketplace-sites.js).
 //
 // Listing ids are `ebay:<item number>`: eBay item numbers are the same on every eBay
@@ -121,7 +121,8 @@ function ebayListingFromSummary(summary = {}, { marketplaceId = 'EBAY_CA', rank 
       shippingCurrency: shipping ? String(shipping.currency || '').toUpperCase() : '',
       condition: summary.condition || '',
       conditionId: summary.conditionId || '',
-      sellerUsername: summary.seller?.username || '',
+      // the seller's username is not kept: the app runs under eBay's "does not persist
+      // eBay user data" exemption from account-deletion notifications. Feedback is not personal.
       sellerFeedbackPercent: summary.seller?.feedbackPercentage != null ? Number(summary.seller.feedbackPercentage) : null,
       sellerFeedbackScore: summary.seller?.feedbackScore != null ? Number(summary.seller.feedbackScore) : null,
       location,
@@ -156,8 +157,8 @@ function ebayListingContent(summary = {}, { marketplaceId = 'EBAY_CA' } = {}) {
     condition: ebay.condition,
     listedAgo: '',
     listedAt: ebay.listedAt,
-    sellerName: ebay.sellerUsername,
-    sellerId: ebay.sellerUsername,
+    sellerName: '',
+    sellerId: '',
     sellerRating: ebay.sellerFeedbackPercent != null ? `${ebay.sellerFeedbackPercent}% (${ebay.sellerFeedbackScore ?? 0})` : '',
     sellerJoined: '',
     availabilityStatus: 'available',

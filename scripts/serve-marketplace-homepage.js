@@ -132,6 +132,8 @@ const { classifyErrorCode } = require('./marketplace-error-codes');
 const { createServerErrorRecorder } = require('./marketplace-server-errors');
 const { createMarketplaceWorkerEventsPostgresStore } = require('./marketplace-worker-events-postgres-store');
 const { INACTIVE_STATUSES, classifyListingUrl, detailMediaItems, sharedListingContent, siteById, storeListingDetail } = require('./marketplace-sites');
+const { EBAY_ITEM_URL, EBAY_LISTING_ID, buildEbayTask, ebayDetailRecord, isEbayStrategy, startEbayTaskWorker } = require('./marketplace-ebay-tasks');
+const { createEbayBrowseClient } = require('./ebay-browse-client');
 const { planUrlIntake } = require('./marketplace-url-intake');
 const { createMarketplaceHomepageListingsPostgresStore } = require('./marketplace-homepage-listings-postgres-store');
 const { createMarketplaceListingMediaPostgresStore } = require('./marketplace-listing-media-postgres-store');
@@ -2140,7 +2142,11 @@ function computeSummaryPayload(db, options = {}) {
 
 async function countListingsWithStore(listingReadStore, query) {
   try {
-    const result = await listingReadStore.listListings({ query: String(query || '').trim(), limit: 1, offset: 0 });
+    const normalized = String(query || '').trim();
+    if (typeof listingReadStore.countListings === 'function') {
+      return { total: await listingReadStore.countListings({ query: normalized }), error: '' };
+    }
+    const result = await listingReadStore.listListings({ query: normalized, limit: 1, offset: 0 });
     return { total: Number(result.total || 0), error: '' };
   } catch (error) {
     return { total: 0, error: error.message || 'Query could not be counted.' };
@@ -2157,6 +2163,32 @@ async function computePostgresSummaryPayload(db, listingReadStore, options = {})
     db.stores.config.listSavedQueries(),
   ]);
   const includeAll = options.savedQueriesIncludeAll === true;
+  if (options.deferCounts === true) {
+    // the page counts each card itself (GET /api/query/count), so one slow query never
+    // holds back the others or the built-in tiles
+    const pending = { value: null, pending: true, error: '' };
+    return {
+      dbPath: 'postgres',
+      totalRows: Number(totalResult.rows?.[0]?.total || 0),
+      latestSeenAt: latestResult.rows?.[0]?.latest_seen_at || null,
+      queueCounts,
+      resolveQueueCounts,
+      countsDeferred: true,
+      summaryCards: summaryCards.map((card) => ({ ...card, ...pending })),
+      savedQueryCards: savedQueries
+        .filter((item) => includeAll || item.showInOverview === true)
+        .map((item) => ({
+          id: item.id,
+          label: item.label,
+          query: String(item.query || '').trim(),
+          showInOverview: item.showInOverview === true,
+          source: 'saved-query',
+          ...pending,
+        })),
+      cache: { cached: false, computedAt: nowIso(), elapsedMs: 0, dataVersion: 'postgres-live' },
+      auth: options.auth || {},
+    };
+  }
   const countedSummaryCards = await Promise.all(summaryCards.map(async (card) => {
     const counted = await countListingsWithStore(listingReadStore, card.query);
     return {
@@ -3638,6 +3670,10 @@ function createSqliteListingReadStore(db) {
         rows,
       };
     },
+    async countListings(options = {}) {
+      const countQuery = buildCountQuery({ query: options.query || '', excludeListingIds: options.excludeListingIds });
+      return Number(db.prepare(countQuery.sql).get(...countQuery.params).total || 0);
+    },
     async readListingsResultStats(options = {}) {
       return readListingsResultStats(db, options);
     },
@@ -4285,6 +4321,8 @@ function facebookTaskArea(body = {}) {
 
 function buildMarketplaceTask(id, body = {}) {
   const kind = body.kind || 'goofish_search';
+  // eBay search and explore run through eBay's API (marketplace-ebay-tasks.js)
+  if (isEbayStrategy(kind)) return buildEbayTask(id, body);
   if (kind === 'goofish_search') {
     const query = String(body.query || '').trim();
     const args = Array.isArray(body.args) ? body.args : [
@@ -4653,6 +4691,8 @@ function contentTypeForPath(filePath) {
 }
 
 function isPublicScriptOrStylePath(filePath) {
+  // the app icons are public too: a browser asks for a favicon without the page's token
+  if (/^icons\/[a-z0-9-]+\.png$/.test(filePath)) return true;
   return ['.css', '.js', '.mjs'].includes(path.extname(filePath).toLowerCase());
 }
 
@@ -5214,7 +5254,55 @@ const TASK_OBSERVATION_SITES = {
     site: 'Facebook', idPattern: /^[0-9]{6,25}$/, profileKey: 'facebookProfileId', source: () => 'search',
     href: (listingId) => `https://www.facebook.com/marketplace/item/${listingId}/`,
   },
+  // eBay results come with what a resolve would find, so each is stored resolved as well
+  ebay_search: {
+    site: 'eBay', idPattern: EBAY_LISTING_ID, profileKey: '', source: () => 'ebay', storesDetail: true,
+    href: (listingId, observation) => (EBAY_ITEM_URL.test(String(observation?.href || '')) ? observation.href : `https://www.ebay.ca/itm/${listingId.slice('ebay:'.length)}`),
+  },
+  ebay_explore: {
+    site: 'eBay', idPattern: EBAY_LISTING_ID, profileKey: '', source: () => 'ebay', storesDetail: true,
+    href: (listingId, observation) => (EBAY_ITEM_URL.test(String(observation?.href || '')) ? observation.href : `https://www.ebay.ca/itm/${listingId.slice('ebay:'.length)}`),
+  },
 };
+
+// An eBay listing's resolved row, from the search result (new or changed listings, or one
+// not resolved yet), with its photos and a detail event like a resolve's.
+async function projectEbayDetail(client, attempt, worker, observation, projected, postgresStore) {
+  const record = ebayDetailRecord(observation);
+  if (!record) return;
+  const listingId = observation.listingId;
+  let listings = null;
+  let media = null;
+  if (postgresStore) {
+    media = createMarketplaceListingMediaPostgresStore({ pool: client });
+    listings = createMarketplaceHomepageListingsPostgresStore({ pool: client, mediaStore: media });
+  }
+  if (projected?.outcome === 'existing_same') {
+    const current = listings ? await listings.getHomepageListing(listingId) : getHomepageListing(client, listingId);
+    if (current?.detail_status === 'done') return;
+  }
+  if (listings) {
+    await listings.markHomepageListingProcessed(listingId, { ...record, listingContent: { ...record.listingContent, listedAgo: record.listingContent.listedAt } });
+    const items = detailMediaItems(record);
+    if (items.length) await media.upsertListingMediaForListing(listingId, items, { source: 'ebay_api' });
+  } else {
+    storeListingDetail(client, listingId, record);
+  }
+  const event = {
+    eventId: `${attempt.leaseId}:${listingId}:detail`,
+    eventScope: 'listing',
+    eventType: 'detail_capture_succeeded',
+    eventAt: nowIso(),
+    listingId,
+    workerType: 'collector',
+    strategy: attempt.task.strategy,
+    status: 'done',
+  };
+  const payload = buildDetailEventContent({ listing_id: listingId, href: observation.href, source: 'ebay' }, record, worker.worker_id);
+  const session = { ...worker, session_id: attempt.task.taskId };
+  if (postgresStore) await postgresStore.projectRemoteWorkerEvent(session, event, payload, client);
+  else projectRemoteWorkerEvent(client, session, event, payload);
+}
 
 async function projectTaskResults(client, attempt, worker, observations, detail, postgresStore) {
   if (attempt.task.taskType === 'resolve_backlog_listing') {
@@ -5225,7 +5313,7 @@ async function projectTaskResults(client, attempt, worker, observations, detail,
   const strategy = attempt.task.strategy || 'goofish_search';
   const site = TASK_OBSERVATION_SITES[strategy];
   if (!site) throw workflowArgError(`No listing projection for ${strategy} tasks.`);
-  const profileId = parseSafeJsonObject(worker.capabilities_json)[site.profileKey];
+  const profileId = site.profileKey ? parseSafeJsonObject(worker.capabilities_json)[site.profileKey] : '';
   const seen = new Set();
   let newCount = 0;
   let updatedCount = 0;
@@ -5250,7 +5338,7 @@ async function projectTaskResults(client, attempt, worker, observations, detail,
       workerType: event.workerType,
       strategy: event.strategy,
       listingId,
-      href: site.href(listingId),
+      href: site.href(listingId, observation),
       source: site.source(),
       ...(profileId && { taskBrowserProfileId: profileId }),
       sourceKeyword: String(observation.query || '').slice(0, 300),
@@ -5285,6 +5373,7 @@ async function projectTaskResults(client, attempt, worker, observations, detail,
     if (projected?.outcome === 'new') newCount += 1;
     else if (projected?.outcome === 'existing_updated') updatedCount += 1;
     else if (projected?.outcome === 'existing_same') unchangedCount += 1;
+    if (site.storesDetail) await projectEbayDetail(client, attempt, worker, { ...observation, href: payload.href }, projected, postgresStore);
   }
   return {
     kind: 'collect',
@@ -5422,6 +5511,19 @@ function createServer(options) {
     });
     return taskStore;
   }
+  // eBay search and explore tasks run here, through eBay's API, when the server has eBay keys
+  // (EBAY_CLIENT_ID and EBAY_CLIENT_SECRET); a test passes its own client.
+  const ebayClient = options.ebayClient || (options.ebayTaskWorker !== false && process.env.EBAY_CLIENT_ID && process.env.EBAY_CLIENT_SECRET
+    ? createEbayBrowseClient({ log: (line) => process.stdout.write(`[${new Date().toISOString()}] ebay ${line}\n`) })
+    : null);
+  const ebayTaskWorker = ebayClient
+    ? startEbayTaskWorker({
+      getStore: getTaskStore,
+      client: ebayClient,
+      log: (line) => process.stdout.write(`[${new Date().toISOString()}] ${line}\n`),
+      ...(options.ebayWorkerOptions || {}),
+    })
+    : null;
   // ---- resolving listings and Add URLs: everything becomes a task for the workers
   const RESOLVE_BATCH_MAX = 200;
   const RECENT_RESOLVE_MS = 24 * 3_600_000;
@@ -5728,6 +5830,12 @@ function createServer(options) {
       return;
     }
 
+    // browsers ask for /favicon.ico on their own; the 32 px app icon answers it
+    if (requestUrl.pathname === '/favicon.ico') {
+      serveStaticFrontend(response, 'icons/favicon-32.png', request, requestUrl);
+      return;
+    }
+
     if (requestUrl.pathname.startsWith('/app/')) {
       const relativePath = decodeURIComponent(requestUrl.pathname.replace(/^\/app\//, ''));
       if (!isPublicScriptOrStylePath(relativePath) && !requireReadAccess(response, access)) {
@@ -5800,6 +5908,7 @@ function createServer(options) {
       if (isPostgresRuntimeDb(db)) {
         writeJson(response, 200, await computePostgresSummaryPayload(db, listingReadStore, {
           savedQueriesIncludeAll,
+          deferCounts: requestUrl.searchParams.get('counts') === 'deferred',
           auth: authPayloadForAccess(access),
         }));
         return;
@@ -6272,6 +6381,28 @@ function createServer(options) {
       } catch (error) {
         writeJson(response, error.statusCode || 400, { error: error.message });
       }
+      return;
+    }
+
+    // one overview card's count, so the page can fill each card as its own count finishes
+    if (requestUrl.pathname === '/api/query/count' && request.method === 'GET') {
+      const query = String(requestUrl.searchParams.get('q') || '').trim();
+      const startedAt = process.hrtime.bigint();
+      const counted = isPostgresRuntimeDb(db)
+        ? await countListingsWithStore(listingReadStore, query)
+        : (() => {
+          try {
+            return { total: countListingsForSummaryQueryCached(db, query, { source: 'saved-query' }).total, error: '' };
+          } catch (error) {
+            return { total: 0, error: error.message || 'Query could not be counted.' };
+          }
+        })();
+      writeJson(response, 200, {
+        query,
+        value: counted.total,
+        error: counted.error || '',
+        elapsedMs: Number((process.hrtime.bigint() - startedAt) / 1000000n),
+      });
       return;
     }
 
@@ -7223,6 +7354,7 @@ function createServer(options) {
     liveView.close();
     localWorkers.close();
     stopPurchaseHistoryMatchScanner();
+    void ebayTaskWorker?.stop().catch(() => {});
     Promise.resolve(remoteWorkerStore.close?.()).catch(() => {});
     Promise.resolve(listingReadStore.close?.()).catch(() => {});
     if (taskStore) {

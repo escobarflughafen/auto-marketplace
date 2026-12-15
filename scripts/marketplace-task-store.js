@@ -208,7 +208,7 @@ function positiveInteger(value, label) {
 // Short, stable names people can say and search for: the kind of work, then six
 // characters derived from the full ID (e.g. GS-4K2Q9Z for a Goofish search).
 const REF_PREFIX = {
-  goofish_search: 'GS', goofish_detail: 'GD', facebook_detail: 'FD', facebook_homepage: 'FH', facebook_search: 'FS', facebook_explore: 'FE', resolve_query: 'RQ',
+  goofish_search: 'GS', goofish_detail: 'GD', facebook_detail: 'FD', facebook_homepage: 'FH', facebook_search: 'FS', facebook_explore: 'FE', resolve_query: 'RQ', ebay_search: 'ES', ebay_explore: 'EE',
 };
 function shortRef(prefix, id) {
   const digest = createHash('sha256').update(String(id)).digest();
@@ -303,6 +303,7 @@ function strategySite(strategy) {
   const s = String(strategy || '');
   if (s.startsWith('goofish_')) return 'goofish';
   if (s.startsWith('facebook_')) return 'facebook';
+  if (s.startsWith('ebay_')) return 'ebay';
   return '';
 }
 

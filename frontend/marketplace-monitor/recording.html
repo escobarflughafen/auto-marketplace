@@ -17,8 +17,12 @@
       document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme === 'escobarflughafen-noir' || theme === 'terminal' ? 'dark' : 'light');
     })();
   </script>
-  <link rel="stylesheet" href="/app/styles.css?v=add-urls-20261206">
-  <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
+  <link rel="icon" type="image/png" sizes="32x32" href="/app/icons/favicon-32.png?v=logo-20261212">
+  <link rel="icon" type="image/png" sizes="16x16" href="/app/icons/favicon-16.png?v=logo-20261212">
+  <link rel="icon" type="image/png" sizes="192x192" href="/app/icons/icon-192.png?v=logo-20261212">
+  <link rel="apple-touch-icon" href="/app/icons/apple-touch-icon.png?v=logo-20261212">
+  <link rel="stylesheet" href="/app/styles.css?v=logo-icon-20261212">
+  <link rel="stylesheet" href="/app/terminal.css?v=logo-icon-20261212">
   <style>
     .rec-head { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 10px; background: var(--fill); }
     .rec-head h2 { margin: 0; font-size: 16px; font-weight: 700; }
@@ -48,7 +52,7 @@
   <div class="shell">
     <section class="hero">
       <a class="hero-brand hero-home-button" id="homeLink" href="/" style="text-decoration:none;color:inherit">
-        <span class="route-badge route-badge-market">{{t:common.m}}</span>
+        <span class="route-badge route-badge-market"><span class="route-badge-letter">{{t:common.m}}</span></span>
         <div><h1>{{t:app.name}}</h1></div>
       </a>
     </section>

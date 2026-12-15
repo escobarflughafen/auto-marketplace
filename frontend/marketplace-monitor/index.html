@@ -31,15 +31,19 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/tabulator/css/tabulator.min.css">
-  <link rel="stylesheet" href="/app/styles.css?v=browser-health-20261210">
-  <link rel="stylesheet" href="/app/terminal.css?v=slim-header-20261206">
+  <link rel="icon" type="image/png" sizes="32x32" href="/app/icons/favicon-32.png?v=logo-20261212">
+  <link rel="icon" type="image/png" sizes="16x16" href="/app/icons/favicon-16.png?v=logo-20261212">
+  <link rel="icon" type="image/png" sizes="192x192" href="/app/icons/icon-192.png?v=logo-20261212">
+  <link rel="apple-touch-icon" href="/app/icons/apple-touch-icon.png?v=logo-20261212">
+  <link rel="stylesheet" href="/app/styles.css?v=logo-icon-20261212">
+  <link rel="stylesheet" href="/app/terminal.css?v=logo-icon-20261212">
 </head>
 <body>
   <div class="shell">
     <section class="hero">
       <div class="hero-inner">
         <button type="button" class="hero-brand hero-home-button" id="homeRouteButton" aria-label="{{t:index.goToListings}}">
-          <span class="route-badge route-badge-market">{{t:common.m}}</span>
+          <span class="route-badge route-badge-market"><span class="route-badge-letter">{{t:common.m}}</span></span>
           <div>
             <h1>{{t:app.name}}</h1>
           </div>
@@ -527,11 +531,13 @@
               <select name="marketplace" disabled>
                 <option value="goofish">{{t:common.goofish}}</option>
                 <option value="facebook">{{t:common.facebook}}</option>
+                <option value="ebay">{{t:common.ebay}}</option>
               </select>
             </label>
             <label class="settings-field task-query-field"><span data-task-query-label>{{t:index.searchKeywords}}</span><input type="text" name="query" required maxlength="300" placeholder="{{t:index.eGPentax67}}" disabled></label>
             <label class="settings-field" data-task-facebook-field hidden>{{t:index.area}}<input type="text" name="area" maxlength="300" list="facebookAreaOptions" placeholder="{{t:index.vancouverDefault}}" title="{{t:index.aCityFromTheListA}}" disabled><datalist id="facebookAreaOptions"></datalist></label>
             <label class="settings-field" data-task-facebook-field hidden>{{t:index.radiusKm}}<input type="number" name="radiusKm" min="1" max="500" step="1" inputmode="numeric" placeholder="{{t:index.n65FacebookDefault}}" disabled></label>
+            <label class="settings-field" data-task-ebay-field hidden>{{t:index.maxPriceCad}}<input type="number" name="maxPrice" min="0" step="1" inputmode="decimal" placeholder="{{t:index.anyPrice}}" disabled></label>
             <label class="settings-field" data-task-explore-field hidden>{{t:index.randomWalksSeed}}<input type="number" name="randomWalksBetweenSeeds" min="0" max="20" step="1" inputmode="numeric" placeholder="{{t:index.n1Default}}" disabled></label>
             <label class="settings-field">{{t:index.maxListings}}<input type="number" name="maxItems" min="1" step="1" inputmode="numeric" disabled></label>
             <label class="settings-field"><span id="taskScheduleLabel">{{t:index.schedule}}</span>
@@ -606,6 +612,7 @@
               <option value="">{{t:index.any}}</option>
               <option value="goofish">{{t:common.goofish}}</option>
               <option value="facebook">{{t:common.facebook}}</option>
+              <option value="ebay">{{t:common.ebay}}</option>
             </select></label>
             <label class="settings-field">{{t:index.kind}}<select name="kind">
               <option value="">{{t:index.any}}</option>
@@ -647,6 +654,7 @@
                     <option value="">{{t:index.allSites}}</option>
                     <option value="goofish">{{t:common.goofish}}</option>
                     <option value="facebook">{{t:common.facebook}}</option>
+                    <option value="ebay">{{t:common.ebay}}</option>
                   </select>
                 </label>
                 <label class="timetable-field">{{t:index.outcome}}
@@ -1003,6 +1011,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=stable-refresh-20261210"></script>
+  <script type="module" src="/app/app.js?v=card-counts-20261213"></script>
 </body>
 </html>

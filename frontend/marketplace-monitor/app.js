@@ -1,8 +1,8 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=stable-refresh-20261210';
+import { bindTaskQueue } from './task-queue.js?v=ebay-tasks-20261212';
 import { auditFilterLabel, auditListParams, auditRouteHash, hasAuditListFilter, parseAuditRoute } from './audit-route.js?v=audit-links-20261208';
 import { bindLocalWorkers } from './local-workers.js?v=stable-refresh-20261210';
-import { bindBrowserHealth } from './browser-health.js?v=stable-refresh-20261210';
+import { bindBrowserHealth } from './browser-health.js?v=ebay-tasks-20261212';
 import { refreshLocalRows } from './stable-table.js?v=stable-refresh-20261210';
 import { mergeWorkerRoster, rosterActions, rosterProfiles, rosterState, rosterType } from './workers-roster.js?v=worker-type-20261208';
 import { createListingsViewer } from './listings-viewer.js?v=stable-refresh-20261210';
@@ -147,6 +147,9 @@ const store = {
   workerLivePollTimer: null,
   workerLivePollInFlight: false,
   summaryRequestSeq: 0,
+  // each overview card's last count by query, and the counts still running
+  cardCounts: new Map(),
+  cardCountsInFlight: new Set(),
   workflowRequestSeq: 0,
   workerDetailRequestSeq: 0,
   historyTable: null,
@@ -4004,7 +4007,7 @@ function renderSummary() {
   const savedCards = (summary.savedQueryCards || []).map((card) => ({
     id: card.id,
     label: card.label,
-    value: card.error ? '!' : card.value || 0,
+    value: card.error ? '!' : (card.value ?? '…'),
     query: card.query || '',
     showInOverview: card.showInOverview === true,
     error: card.error || '',
@@ -6857,9 +6860,11 @@ async function loadWorkerDetail(options = {}) {
 
 async function loadSummary() {
   const requestSeq = ++store.summaryRequestSeq;
+  // counts=deferred: the summary comes back without counting the saved views; each card is
+  // counted on its own below, so a slow one never holds back the tiles or the other cards
   const summaryUrl = store.savedQueryOverviewMode === 'all'
-    ? '/api/summary?savedQueries=all'
-    : '/api/summary';
+    ? '/api/summary?savedQueries=all&counts=deferred'
+    : '/api/summary?counts=deferred';
   const [summary] = await Promise.all([
     fetchJson(summaryUrl),
     listingsViewer.ensureSavedQueriesLoaded?.().catch((error) => {
@@ -6878,6 +6883,14 @@ async function loadSummary() {
     })) : [];
   }
   if (requestSeq !== store.summaryRequestSeq) return;
+  const toCount = [];
+  for (const card of summary.savedQueryCards) {
+    if (card.pending !== true) continue;
+    const known = store.cardCounts.get(card.query);
+    // show the last count while the new one runs, so a refresh never blanks a card
+    if (known) Object.assign(card, { value: known.value, error: known.error });
+    toCount.push(card.query);
+  }
   const nextSignature = summaryRenderSignature(summary);
   const previousTotalRows = store.summary?.totalRows || 0;
   store.summary = summary;
@@ -6885,11 +6898,34 @@ async function loadSummary() {
     store.summarySignature = nextSignature;
     renderSummary();
   }
+  for (const query of new Set(toCount)) void countOverviewCard(query);
   if ((summary.totalRows || 0) !== previousTotalRows) {
     listingsViewer.refreshAllListingsIfTotalChanged?.(summary.totalRows).catch((error) => {
       console.warn('All listings refresh after summary update failed:', error.message || error);
     });
   }
+}
+
+// count one overview card and fill it in when done; a card whose count is still running is
+// not asked again, so a slow query never piles up behind the summary poll
+async function countOverviewCard(query) {
+  if (store.cardCountsInFlight.has(query)) return;
+  store.cardCountsInFlight.add(query);
+  let counted;
+  try {
+    const payload = await fetchJson(`/api/query/count?q=${encodeURIComponent(query)}`);
+    counted = { value: Number(payload.value) || 0, error: payload.error || '' };
+  } catch (error) {
+    counted = { value: store.cardCounts.get(query)?.value ?? null, error: error.message || 'Query could not be counted.' };
+  } finally {
+    store.cardCountsInFlight.delete(query);
+  }
+  store.cardCounts.set(query, counted);
+  const cards = (store.summary?.savedQueryCards || []).filter((card) => card.query === query);
+  if (!cards.length) return;
+  for (const card of cards) Object.assign(card, counted, { pending: false });
+  store.summarySignature = summaryRenderSignature(store.summary);
+  renderSummary();
 }
 
 async function loadPerformanceReports(options = {}) {
