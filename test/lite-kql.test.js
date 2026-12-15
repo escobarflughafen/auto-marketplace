@@ -171,3 +171,20 @@ test('PostgreSQL stats come from one pass over the matching rows', () => {
   assert.equal((stats.combined.sql.match(/FROM homepage_listings/g) || []).length, 1);
   assert.deepEqual(stats.combined.params, stats.priceCounts.params);
 });
+
+test('buildLiteListingIdsQuery pushes down SQL LIMIT from take/limit and options.limit on SQLite and PostgreSQL', () => {
+  const { buildLiteListingIdsQuery: buildSqliteIds } = require('../scripts/lite-kql-sqlite');
+  const { buildLiteListingIdsQuery: buildPgIds } = require('../scripts/lite-kql-postgres');
+  const q = 'listings | where (source == "search" or source == "homepage") and status == "pending" | sort by first_seen_at desc | take 100';
+
+  const pgTake = buildPgIds({ query: q, limit: 200 });
+  assert.match(pgTake.sql, /LIMIT \$\d+/);
+  assert.equal(pgTake.params.at(-1), 100);
+
+  const pgCapped = buildPgIds({ query: q, limit: 50 });
+  assert.equal(pgCapped.params.at(-1), 50);
+
+  const sqliteTake = buildSqliteIds({ query: q, limit: 200 });
+  assert.match(sqliteTake.sql, /LIMIT \?/);
+  assert.equal(sqliteTake.params.at(-1), 100);
+});
