@@ -133,6 +133,7 @@ const { createServerErrorRecorder } = require('./marketplace-server-errors');
 const { createMarketplaceWorkerEventsPostgresStore } = require('./marketplace-worker-events-postgres-store');
 const { INACTIVE_STATUSES, classifyListingUrl, detailMediaItems, sharedListingContent, siteById, storeListingDetail } = require('./marketplace-sites');
 const { EBAY_ITEM_URL, EBAY_LISTING_ID, buildEbayTask, ebayDetailRecord, isEbayStrategy, startEbayTaskWorker } = require('./marketplace-ebay-tasks');
+const { buildItemTaskRequest } = require('./marketplace-item-tasks');
 const { createEbayBrowseClient } = require('./ebay-browse-client');
 const { planUrlIntake } = require('./marketplace-url-intake');
 const { createMarketplaceHomepageListingsPostgresStore } = require('./marketplace-homepage-listings-postgres-store');
@@ -6561,6 +6562,39 @@ function createServer(options) {
         });
       } catch (error) {
         writeJson(response, error.statusCode || 400, { error: error.message });
+      }
+      return;
+    }
+
+    // A search for the same item, or an explore from it, started from one listing as Resolve is.
+    // Body: { listingId, kind: facebook_search | facebook_explore, query?, maxItems?, area?,
+    // radiusKm?, randomWalksBetweenSeeds? }; the keywords default to the listing's title.
+    if (requestUrl.pathname === '/api/listings/tasks' && request.method === 'POST') {
+      if (!access.canWrite) {
+        writeAuthError(response, access);
+        return;
+      }
+      try {
+        const body = await readRequestJson(request);
+        const listingId = String(body?.listingId || '').trim();
+        const listing = listingId ? await getListing(listingId) : null;
+        if (!listing) {
+          writeJson(response, 404, { error: 'Listing no longer exists.' });
+          return;
+        }
+        const { taskBody, origin } = buildItemTaskRequest(listing, body);
+        // preview: the keywords it would search, for the pane's dialog to show first
+        if (body.preview === true) {
+          writeJson(response, 200, { query: taskBody.query, kind: taskBody.kind });
+          return;
+        }
+        const task = buildMarketplaceTask(crypto.randomUUID(), taskBody);
+        task.payload.origin = origin;
+        task.payload.fromListingId = listingId;
+        const submitted = await (await getTaskStore()).submit(task);
+        writeJson(response, 201, { task: submitted, query: taskBody.query });
+      } catch (error) {
+        writeJson(response, error.statusCode || 500, { error: error.message });
       }
       return;
     }

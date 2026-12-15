@@ -24,6 +24,7 @@ import {
 import { foldTimeline, timelineLineHtml } from './listing-timeline.js?v=audit-links-20261208';
 import { auditRouteHash } from './audit-route.js?v=audit-links-20261208';
 import { patchKeyedHtml, refreshRemotePage } from './stable-table.js?v=stable-refresh-20261210';
+import { openItemTaskDialog } from './item-task-dialog.js?v=item-tasks-20261214';
 import { priceHistogram, typicalPriceRange } from './price-histogram.mjs?v=price-bins-20261208';
 import {
   applyColumnPrefs,
@@ -2195,6 +2196,9 @@ export function createListingsViewer(config = {}) {
 
     els.snapshotLinks.innerHTML = [
       row.listing_id ? `<button type="button" class="snapshot-resolve-button" data-listing-id="${escapeHtml(row.listing_id)}">${escapeHtml(listingResolveActionLabel(row))}</button>` : '',
+      // a search for the same item, or an explore from it (Facebook listings for now)
+      isFacebookListingId(row.listing_id) ? `<button type="button" class="secondary snapshot-item-task" data-item-task="search" data-listing-id="${escapeHtml(row.listing_id)}">Search similar</button>` : '',
+      isFacebookListingId(row.listing_id) ? `<button type="button" class="secondary snapshot-item-task" data-item-task="explore" data-listing-id="${escapeHtml(row.listing_id)}">Explore from this</button>` : '',
       listingSiteLink(row.href, escapeHtml),
       snapshotUrl ? `<a class="button-link" href="${escapeHtml(snapshotUrl)}" target="_blank" rel="noreferrer">Snapshot</a>` : '',
       screenshotUrl ? `<a class="button-link" href="${escapeHtml(screenshotUrl)}" target="_blank" rel="noreferrer">Screenshot</a>` : '',
@@ -3105,6 +3109,11 @@ export function createListingsViewer(config = {}) {
     scheduleResolvePoll(1000);
   }
 
+  // Facebook listing ids are bare numbers; eBay and Goofish ids carry their site
+  function isFacebookListingId(listingId) {
+    return /^\d{6,25}$/.test(String(listingId || ''));
+  }
+
   async function resolveListing(row) {
     if (!row?.listing_id) return;
     try {
@@ -3845,6 +3854,13 @@ export function createListingsViewer(config = {}) {
       applyQuery(drillButton.dataset.drillQuery);
     });
     els.snapshotLinks.addEventListener('click', (event) => {
+      const itemTask = event.target.closest('[data-item-task]');
+      if (itemTask) {
+        const listingId = itemTask.dataset.listingId;
+        const row = state.rows.find((item) => item.listing_id === listingId);
+        void openItemTaskDialog({ fetchJson, listing: { listing_id: listingId, title: row ? listingDisplayTitle(row) : '' }, operation: itemTask.dataset.itemTask });
+        return;
+      }
       const button = event.target.closest('.snapshot-resolve-button');
       if (!button) return;
       const row = state.rows.find((item) => item.listing_id === button.dataset.listingId)

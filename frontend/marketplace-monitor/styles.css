@@ -5807,17 +5807,19 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   .listings-table-pane {
     --bulk-dock-top: calc(var(--sticky-banner-height) + var(--sticky-tabs-height) + 36px);
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    /* the table, the full-height tab that opens and folds the actions, the actions */
+    grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: stretch;
   }
   .listings-table-pane > .results-meta { grid-column: 1 / -1; }
   .listings-table-pane > #listingsTable { grid-column: 1; grid-row: 2; min-width: 0; }
   .listings-table-pane > .results-bulk-bar,
   .listings-table-pane > .results-bulk-handle {
-    grid-column: 2;
+    grid-column: 3;
     grid-row: 2;
     align-self: stretch;
   }
+  .listings-table-pane > .results-bulk-handle { grid-column: 2; }
   .results-bulk-bar,
   .results-bulk-bar.has-status {
     display: block;
@@ -5847,9 +5849,13 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
     border-bottom: 1px solid var(--line);
     font-size: 12px;
   }
-  .results-bulk-fold-text { display: none; }
+  /* the tab beside the column folds it: no separate fold button in its head */
+  .results-bulk-drawer-head .results-bulk-fold { display: none; }
   .results-bulk-handle {
-    display: none;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
     width: 30px;
     box-sizing: border-box;
     padding: 0;
@@ -5886,11 +5892,10 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
     background: var(--accent);
   }
   .listings-table-pane.bulk-folded > .results-bulk-bar { display: none; }
-  .listings-table-pane.bulk-folded > .results-bulk-handle {
-    display: flex;
-    flex-direction: column;
-    justify-content: flex-start;
-    align-items: center;
+  /* open: the tab's arrow points the way it folds */
+  .listings-table-pane:not(.bulk-folded) > .results-bulk-handle .results-bulk-handle-tab > span[aria-hidden] {
+    display: inline-block;
+    transform: scaleX(-1);
   }
 }
 
@@ -6168,3 +6173,13 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 @media (max-width: 560px) {
   .browser-health-cell { flex-basis: 45%; border-bottom: 1px solid var(--line); }
 }
+
+/* Search similar / Explore from this: the small dialog a listing's pane opens */
+.item-task-dialog { width: min(440px, calc(100vw - 32px)); }
+.item-task-form { display: grid; gap: 10px; }
+.item-task-head h3 { margin: 0; font-size: 16px; }
+.item-task-form .settings-field { display: grid; gap: 4px; }
+.item-task-form .settings-field input,
+.item-task-form .settings-field select { width: 100%; box-sizing: border-box; }
+.item-task-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.item-task-status:empty { display: none; }

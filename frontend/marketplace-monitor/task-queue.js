@@ -462,16 +462,15 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (editDialog?.open) editDialog.close();
   }
 
-  function startEdit(schedule) {
-    if (activeTimelineTab !== 'schedules') switchTimelineTab('schedules');
-    editing = schedule;
-    const strategy = strategyOf(schedule.task) in KINDS ? strategyOf(schedule.task) : 'goofish_search';
+  // The form's task fields from a task (a schedule's, or one that ran)
+  function fillFormFromTask(task) {
+    const strategy = strategyOf(task) in KINDS ? strategyOf(task) : 'goofish_search';
     [site.value, kind.value] = strategy.split('_');
-    const payload = schedule.task?.payload || {};
+    const payload = task?.payload || {};
     if (KINDS[strategy].isExplore) {
       const seeds = Array.isArray(payload.seedQueries) && payload.seedQueries.length
         ? payload.seedQueries.join(', ')
-        : queryLabel(schedule.task);
+        : queryLabel(task);
       query.value = seeds;
       if (randomWalksBetweenSeeds) {
         randomWalksBetweenSeeds.value = Number.isInteger(payload.randomWalksBetweenSeeds)
@@ -479,15 +478,21 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
           : '';
       }
     } else {
-      query.value = KINDS[strategy].needsQuery ? queryLabel(schedule.task) : '';
+      query.value = KINDS[strategy].needsQuery ? queryLabel(task) : '';
       if (randomWalksBetweenSeeds) randomWalksBetweenSeeds.value = '';
     }
     const facebook = strategy.startsWith('facebook_');
     if (area) area.value = facebook && payload.area ? (areaLabels.get(payload.area) || payload.area) : '';
     if (radiusKm) radiusKm.value = facebook && Number.isInteger(payload.radiusKm) ? String(payload.radiusKm) : '';
     if (maxPrice) maxPrice.value = strategy.startsWith('ebay_') && Number.isFinite(payload.maxPrice) ? String(payload.maxPrice) : '';
-    const items = maxItemsOf(schedule.task);
+    const items = maxItemsOf(task);
     maxItems.value = items && items !== KINDS[strategy].defaultItems ? String(items) : '';
+  }
+
+  function startEdit(schedule) {
+    if (activeTimelineTab !== 'schedules') switchTimelineTab('schedules');
+    editing = schedule;
+    fillFormFromTask(schedule.task);
     const seconds = schedule.intervalMs / 1000;
     const preset = FREQUENCIES.some(([value]) => value === String(seconds));
     frequency.value = preset ? String(seconds) : 'custom';
@@ -502,6 +507,20 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     scheduleTable.reformat();
     if (!openEditDialog(schedule)) form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     query.focus({ preventScroll: true });
+  }
+
+  // A schedule that repeats a task that ran: the form filled from the task, set to daily,
+  // for the person to choose how often and save. The task itself is left as it was.
+  function startScheduleFromTask(run) {
+    if (editing) stopEdit();
+    fillFormFromTask(run.task);
+    frequency.value = '86400';
+    runAt.value = '';
+    delete runAt.dataset.initial;
+    syncForm();
+    status.textContent = `New schedule from ${run.ref || 'this task'}: choose how often and when it first runs, then Save schedule.`;
+    form.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    frequency.focus({ preventScroll: true });
   }
 
   function stopEdit() {
@@ -675,6 +694,13 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
         return { short: 'Listing Resolve', long: 'Resolve on a listing', scheduleId: '' };
       case 'tasks_page':
         return { short: 'Tasks page', long: 'Queued from the Tasks page', scheduleId: '' };
+      case 'listing':
+        return {
+          short: origin.operation === 'explore' ? 'Listing Explore' : 'Listing Search',
+          long: `${origin.operation === 'explore' ? 'Explore' : 'Search'} from a listing${origin.label ? ` · “${shorten(origin.label, 60)}”` : ''}`,
+          scheduleId: '',
+          listingId: origin.listingId || '',
+        };
       case 'api':
         return { short: 'API', long: 'Queued through the API', scheduleId: '' };
       case 'add_links':
@@ -1922,6 +1948,17 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       });
       headActions.append(resolveAllBtn);
     }
+    // repeat it on a schedule: the kinds the Tasks form makes (not resolves or health checks)
+    if (canWrite && strategyOf(run.task) in KINDS && run.task?.taskType !== 'resolve_backlog_listing') {
+      const scheduleBtn = el('button', 'secondary task-make-schedule', 'Make a schedule');
+      scheduleBtn.type = 'button';
+      scheduleBtn.title = 'A schedule that runs this task again, filled in from it';
+      scheduleBtn.addEventListener('click', () => {
+        dialog.close();
+        startScheduleFromTask(run);
+      });
+      headActions.append(scheduleBtn);
+    }
     headActions.append(closeButton());
     const titleBlock = el('div', 'task-details-title');
     titleBlock.append(el('h3', '', `${run.ref || ''} ${shorten(run.label || queryLabel(run.task), 100)}`.trim()));
@@ -1975,6 +2012,11 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     // where it came from, with a way to the schedule that made it
     const origin = taskOriginText(run);
     const originValue = el('dd', 'task-details-origin', origin.long);
+    if (origin.listingId) {
+      const itemLink = Object.assign(el('a', 'task-origin-link', 'Open item'), { href: `#/listings/${encodeURIComponent(origin.listingId)}` });
+      itemLink.addEventListener('click', () => dialog.close());
+      originValue.append(' · ', itemLink);
+    }
     if (origin.scheduleId) {
       const showButton = el('button', 'secondary task-origin-link', 'Show schedule');
       showButton.type = 'button';

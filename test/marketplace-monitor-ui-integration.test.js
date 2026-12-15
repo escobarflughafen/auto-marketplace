@@ -1654,3 +1654,85 @@ test('the overview shows its tiles at once and fills each saved view when its ow
     await mockServer.close();
   }
 });
+
+test('a listing pane queues a search or explore for its item, and a task becomes a schedule from its details', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(5_000);
+  const row = {
+    listing_id: '1409996804518692', title: 'Pentax 67II body with AE finder', card_title: 'Pentax 67II body with AE finder', detail_title: '',
+    detail_status: 'pending', source: 'search', last_seen_rank: 1, numeric_price: 2000, detail_price: '$2000', detail_attempts: 0,
+    last_seen_at: '2026-12-13T08:00:00.000Z', href: 'https://www.facebook.com/marketplace/item/1409996804518692/',
+  };
+  const sent = [];
+  const queuedTask = {
+    ref: 'FE-ABC123', label: 'pentax 67ii', status: 'succeeded', createdAt: '2026-12-13T08:00:00Z',
+    origin: { kind: 'listing', listingId: row.listing_id, label: row.title, operation: 'explore' },
+    task: { taskId: 'fe1', taskType: 'collect_search_results', strategy: 'facebook_explore',
+      payload: { query: 'pentax 67ii', seedQueries: ['pentax 67ii'], area: 'victoria', maxItems: 20, randomWalksBetweenSeeds: 2 } },
+  };
+  try {
+    await page.route(/\/api\/listings\?/, (route) => route.fulfill({ json: { rows: [row], total: 1, stats: { offset: 0, elapsedMs: 1 }, sort: '', sortDirection: '' } }));
+    await page.route(/\/api\/facebook-areas/, (route) => route.fulfill({ json: { defaultArea: 'vancouver', areas: [{ area: 'vancouver', label: 'Vancouver, British Columbia' }, { area: 'victoria', label: 'Victoria, British Columbia' }] } }));
+    await page.route(/\/api\/listings\/tasks/, (route) => {
+      const body = JSON.parse(route.request().postData());
+      sent.push(body);
+      if (body.preview) return route.fulfill({ json: { query: 'Pentax 67II body AE', kind: body.kind } });
+      return route.fulfill({ status: 201, json: { task: queuedTask, query: body.query } });
+    });
+    await page.goto(`${baseUrl}/?token=test-token#/listings`);
+    await page.locator('#listingsTable .title-cell').first().click();
+    await page.locator('#snapshotPanel:not([hidden])').waitFor();
+
+    await page.getByRole('button', { name: 'Explore from this' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Explore from this item' });
+    const keywords = dialog.getByLabel('Keywords');
+    await page.waitForFunction(() => document.querySelector('.item-task-dialog input[name="query"]')?.value === 'Pentax 67II body AE');
+    assert.equal(sent[0].preview, true);
+    assert.equal(sent[0].kind, 'facebook_explore');
+    await keywords.fill('pentax 67ii');
+    await dialog.getByLabel('Area').selectOption('victoria');
+    await dialog.getByLabel('Max listings').fill('20');
+    await dialog.getByLabel('Related-title walks per seed').fill('2');
+    await dialog.getByRole('button', { name: 'Queue explore' }).click();
+    await dialog.getByText('Queued FE-ABC123.').waitFor();
+    assert.deepEqual(sent[1], { listingId: row.listing_id, kind: 'facebook_explore', query: 'pentax 67ii', area: 'victoria', maxItems: 20, randomWalksBetweenSeeds: 2 });
+    await dialog.getByRole('button', { name: 'Close' }).click();
+
+    // a search is the same dialog with no walks
+    await page.getByRole('button', { name: 'Search similar' }).click();
+    const searchDialog = page.getByRole('dialog', { name: 'Search for this item' });
+    await searchDialog.getByRole('button', { name: 'Queue search' }).waitFor();
+    assert.equal(await searchDialog.getByLabel('Related-title walks per seed').count(), 0);
+    await searchDialog.getByRole('button', { name: 'Close' }).click();
+
+    // the task says it came from the listing, and makes a schedule from itself
+    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [], schedules: [], timeline: { attempts: [] }, workers: [], canWrite: true } }));
+    await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [queuedTask], total: 1, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+    await page.route(/\/api\/tasks\/fe1\?/, (route) => route.fulfill({ json: { task: queuedTask, attempts: [], events: [] } }));
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.getByRole('tab', { name: 'Task History' }).click();
+    const history = page.getByRole('table', { name: 'Tasks' });
+    await history.getByRole('row').filter({ hasText: 'pentax 67ii' }).waitFor();
+    assert.equal(await history.getByRole('row').filter({ hasText: 'pentax 67ii' }).locator('.task-origin').textContent(), 'Listing Explore');
+    await history.getByRole('row').filter({ hasText: 'pentax 67ii' }).getByText('pentax 67ii').first().click();
+    const details = page.getByRole('dialog', { name: 'Task details' });
+    await details.getByText(/Explore from a listing · “Pentax 67II body with AE finder”/).waitFor();
+    assert.equal(await details.getByRole('link', { name: 'Open item' }).getAttribute('href'), `#/listings/${row.listing_id}`);
+    await details.getByRole('button', { name: 'Make a schedule' }).click();
+    await details.waitFor({ state: 'hidden' });
+    const form = page.locator('form.task-queue-form');
+    assert.equal(await form.locator('select[name="marketplace"]').inputValue(), 'facebook');
+    assert.equal(await form.locator('select[name="kind"]').inputValue(), 'explore');
+    assert.equal(await form.locator('input[name="query"]').inputValue(), 'pentax 67ii');
+    assert.equal(await form.locator('input[name="maxItems"]').inputValue(), '20');
+    assert.equal(await form.locator('select[name="frequency"]').inputValue(), '86400', 'starts daily');
+    assert.equal(await form.locator('button[type="submit"]').textContent(), 'Save schedule');
+    assert.match(await page.locator('[data-task-status]').textContent(), /New schedule from FE-ABC123/);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
