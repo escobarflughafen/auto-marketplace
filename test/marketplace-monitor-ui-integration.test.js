@@ -941,9 +941,7 @@ test('opening and closing an item, or a resolve finishing, keeps the listings on
 
     // the resolve tray's link opens an item by its address; closing it goes back
     await page.evaluate(() => { window.location.hash = '#/listings/mock-26'; });
-    await page.waitForTimeout(300);
     await page.evaluate(() => { window.location.hash = '#/listings'; });
-    await page.waitForTimeout(300);
     assert.equal(await currentPage(), '2', 'still on page 2');
     assert.equal(offsets.at(-1), 25, 'the reload fetched page 2, not page 1');
   } finally {
@@ -1017,7 +1015,6 @@ test('while selecting, a click anywhere on a row marks it instead of opening it'
     await box.click();
     assert.equal(await box.isChecked(), true, 'the checkbox marks it too');
     assert.equal(await count(), '1 selected');
-    await page.waitForTimeout(300);
     assert.equal(await page.locator('#snapshotPanel').isHidden(), true, 'no row opened while selecting');
 
     // done selecting: a click opens the listing again
@@ -1790,6 +1787,123 @@ test('on a phone, the actions are a drawer over the list with a full-height bar 
     await page.keyboard.press('Escape');
     await page.getByRole('dialog', { name: 'Explore from this item' }).waitFor({ state: 'detached' });
     assert.equal(await page.locator('#snapshotPanel').isHidden(), false, 'Escape shuts the dialog, not the item');
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('a task\'s details head leaves the title its width on a phone and a wide screen, folds a long description, and shrinks to one line when scrolled', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const seeds = ['pentax 67', 'mamiya rz67', 'mamiya rb67', 'mamiya 7'];
+  const run = {
+    ref: 'FE-4OJ5R0', label: seeds.join(', '), status: 'succeeded', createdAt: '2026-12-14T06:13:00Z', endedAt: '2026-12-14T06:30:00Z',
+    task: { taskId: 'explore-task', taskType: 'collect_search_results', strategy: 'facebook_explore',
+      payload: { query: seeds.join(', '), seedQueries: seeds, area: 'vancouver', maxItems: 40, randomWalksBetweenSeeds: 1 } },
+    result: { count: 60, newCount: 20, updatedCount: 10, unchangedCount: 30 },
+  };
+  const events = Array.from({ length: 60 }, (_, n) => ({
+    event_type: 'listing_observed', outcome: 'new', listing_id: `77${n}`, card_title: `Medium format camera ${n}`, event_at: '2026-12-14T06:20:00Z',
+  }));
+  const groupRow = {
+    isGroup: true, groupId: 'RG-LONG01', ref: 'RG-LONG01', label: 'Listings matching title contains "mamiya" and price under 2000 (40)', status: 'succeeded', createdAt: run.createdAt,
+    task: { taskId: 'group:RG-LONG01', taskType: 'resolve_backlog_listing', strategy: 'facebook_detail', payload: { groupId: 'RG-LONG01' } },
+    groupSummary: { groupId: 'RG-LONG01', label: 'Listings matching title contains "mamiya" and price under 2000 (40)', total: 1, queued: 0, running: 0, succeeded: 0, failed: 1, cancelled: 0 },
+  };
+  const groupChild = {
+    ref: 'FD-LONG001', label: 'Resolve Mamiya 7', status: 'failed', createdAt: run.createdAt,
+    task: { taskId: 'group-child', taskType: 'resolve_backlog_listing', strategy: 'facebook_detail', entityId: '1801', payload: { listingTitle: 'Mamiya 7', groupId: 'RG-LONG01' } },
+  };
+  // the title's share of the head, the head's height, and words cut in two
+  const measure = (details) => details.evaluate((dialog) => {
+    const head = dialog.querySelector('.task-details-sticky');
+    const title = head.querySelector('.task-details-title');
+    const brokenWords = [];
+    for (const node of head.querySelectorAll('h3, .task-details-description')) {
+      const text = node.firstChild;
+      if (!text || text.nodeType !== 3) continue;
+      for (const match of text.data.matchAll(/\S+/g)) {
+        const range = document.createRange();
+        range.setStart(text, match.index);
+        range.setEnd(text, match.index + match[0].length);
+        const lines = new Set([...range.getClientRects()].filter((rect) => rect.width > 0).map((rect) => Math.round(rect.top)));
+        if (lines.size > 1) brokenWords.push(match[0]);
+      }
+    }
+    const lineHeight = parseFloat(getComputedStyle(head.querySelector('h3')).lineHeight) || 20;
+    return {
+      titleShare: title.getBoundingClientRect().width / head.getBoundingClientRect().width,
+      headHeight: head.getBoundingClientRect().height,
+      titleLines: Math.round(head.querySelector('h3').getBoundingClientRect().height / lineHeight),
+      brokenWords,
+    };
+  });
+  try {
+  for (const viewport of [{ width: 390, height: 844, isMobile: true, hasTouch: true, maxHead: 240 }, { width: 1280, height: 640, maxHead: 170 }]) {
+    const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height }, isMobile: viewport.isMobile, hasTouch: viewport.hasTouch });
+    page.setDefaultTimeout(5_000);
+    try {
+      await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+      await page.route(/\/api\/tasks(?:\?.*)?$/, (route) => route.fulfill({ json: { tasks: [run], schedules: [], timeline: { attempts: [] }, workers: [], canWrite: true } }));
+      await page.route(/\/api\/task-runs(?:\?.*)?$/, (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        if (params.get('groupId') === 'RG-LONG01') return route.fulfill({ json: { tasks: [groupChild], total: 1, page: 1, lastPage: 1, size: 200, canWrite: true } });
+        return route.fulfill({ json: { tasks: [run], total: 1, page: 1, lastPage: 1, size: 25, canWrite: true } });
+      });
+      await page.route(/\/api\/tasks\/explore-task\?/, (route) => route.fulfill({ json: { task: run, attempts: [], events } }));
+      await page.goto(`${baseUrl}/?token=test-token#/tasks/FE-4OJ5R0`);
+      const details = page.getByRole('dialog', { name: 'Task details' });
+      const head = details.locator('.task-details-sticky');
+      // the title names two seeds; every seed is in the facts
+      await head.getByText('FE-4OJ5R0 pentax 67, mamiya rz67 +2 more').waitFor();
+      assert.equal(await head.locator('h3').getAttribute('title'), `FE-4OJ5R0 ${seeds.join(', ')}`);
+      await details.locator('.task-details-meta').getByText(seeds.join(', '), { exact: true }).waitFor();
+      await head.getByRole('button', { name: 'Make a schedule' }).waitFor();
+      await head.getByRole('button', { name: 'Resolve all' }).waitFor();
+
+      const shape = await measure(details);
+      assert.ok(shape.titleShare > 0.7, `${viewport.width}px: the title has ${Math.round(shape.titleShare * 100)}% of the head`);
+      assert.ok(shape.headHeight < viewport.maxHead, `${viewport.width}px: the head is ${Math.round(shape.headHeight)}px tall`);
+      assert.ok(shape.titleLines <= 2, `${viewport.width}px: the title is ${shape.titleLines} lines`);
+      assert.deepEqual(shape.brokenWords, [], `${viewport.width}px: no word is cut in two`);
+      // the actions sit on one row under the title
+      const buttons = await head.locator('.task-details-head-actions button').evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().top)));
+      assert.equal(new Set(buttons).size, 1, `${viewport.width}px: actions on one row: ${buttons}`);
+
+      // a description cut off at two lines opens with More
+      const more = head.getByRole('button', { name: 'More' });
+      if (viewport.width < 600) {
+        await more.click();
+        const description = head.locator('.task-details-description');
+        assert.ok(await description.evaluate((node) => node.scrollHeight <= node.clientHeight + 1), 'the whole description shows');
+        await head.getByRole('button', { name: 'Less' }).click();
+      }
+
+      // scrolled down, the head is one line: title, (status,) Close
+      await details.evaluate((dialog) => { dialog.scrollTop = 600; });
+      await page.waitForFunction(() => document.querySelector('.task-details-sticky')?.classList.contains('is-compact'));
+      const compact = await head.boundingBox();
+      assert.ok(compact.height < 64, `${viewport.width}px: the scrolled head is ${Math.round(compact.height)}px tall`);
+      const close = await head.getByRole('button', { name: 'Close' }).boundingBox();
+      const title = await head.locator('h3').boundingBox();
+      assert.ok(Math.abs((close.y + close.height / 2) - (title.y + title.height / 2)) < 12, 'Close beside the title');
+      await details.evaluate((dialog) => { dialog.scrollTop = 0; });
+      await page.waitForFunction(() => !document.querySelector('.task-details-sticky')?.classList.contains('is-compact'));
+      await head.getByRole('button', { name: 'Close' }).click();
+
+      // a resolve batch with a long name: the same head
+      await page.goto(`${baseUrl}/?token=test-token#/tasks/batches/RG-LONG01`);
+      await details.locator('.task-group-children-table').getByText('FD-LONG001').waitFor();
+      const batch = await measure(details);
+      assert.ok(batch.titleShare > 0.7, `${viewport.width}px: the batch title has ${Math.round(batch.titleShare * 100)}% of the head`);
+      assert.ok(batch.titleLines <= 2, `${viewport.width}px: the batch title is ${batch.titleLines} lines`);
+      await head.getByRole('button', { name: 'Retry failed' }).waitFor();
+    } finally {
+      await page.close();
+    }
+  }
   } finally {
     await browser.close();
     await mockServer.close();
