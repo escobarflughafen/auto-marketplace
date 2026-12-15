@@ -1,5 +1,5 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=details-head-20261215';
+import { bindTaskQueue } from './task-queue.js?v=resolve-query-form-20261215';
 import { auditFilterLabel, auditListParams, auditRouteHash, hasAuditListFilter, parseAuditRoute } from './audit-route.js?v=audit-links-20261208';
 import { bindLocalWorkers } from './local-workers.js?v=stable-refresh-20261210';
 import { bindBrowserHealth } from './browser-health.js?v=ebay-tasks-20261212';
