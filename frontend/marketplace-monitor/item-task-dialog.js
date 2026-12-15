@@ -43,28 +43,27 @@ export async function openItemTaskDialog({ fetchJson, listing, operation }) {
   const form = el('form', 'item-task-form');
   form.method = 'dialog';
   const head = el('div', 'item-task-head');
-  head.append(el('h3', '', spec.title));
-  const from = el('p', 'process-meta', `From: ${listing.title || listing.listing_id}`);
+  head.append(el('h3', '', spec.title), el('p', 'item-task-from', listing.title || `Listing ${listing.listing_id}`));
   const query = Object.assign(el('input'), { type: 'text', name: 'query', required: true, maxLength: 300, autocomplete: 'off', placeholder: 'Keywords' });
   const area = Object.assign(el('select'), { name: 'area' });
   const maxItems = Object.assign(el('input'), { type: 'number', name: 'maxItems', min: 1, max: 500, placeholder: 'default', inputMode: 'numeric' });
   const walks = Object.assign(el('input'), { type: 'number', name: 'walks', min: 0, max: 20, placeholder: '1 (default)', inputMode: 'numeric' });
-  const status = el('p', 'process-meta item-task-status');
+  const status = el('p', 'item-task-status');
   status.setAttribute('role', 'status');
   const actions = el('div', 'item-task-actions');
   const submit = Object.assign(el('button', '', spec.button), { type: 'submit' });
   const cancel = Object.assign(el('button', 'secondary', 'Close'), { type: 'button' });
   actions.append(submit, cancel);
+  const limits = el('div', 'item-task-row');
+  limits.append(field('Max listings', maxItems), ...(operation === 'explore' ? [field('Related-title walks per seed', walks)] : []));
   form.append(
     head,
-    from,
     field('Keywords', query),
-    el('p', 'process-meta', spec.hint),
+    el('p', 'item-task-hint', spec.hint),
     field('Area', area),
-    field('Max listings', maxItems),
-    ...(operation === 'explore' ? [field('Related-title walks per seed', walks)] : []),
-    actions,
+    limits,
     status,
+    actions,
   );
   dialog.append(form);
   document.body.append(dialog);

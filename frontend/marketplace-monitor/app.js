@@ -5,7 +5,7 @@ import { bindLocalWorkers } from './local-workers.js?v=stable-refresh-20261210';
 import { bindBrowserHealth } from './browser-health.js?v=ebay-tasks-20261212';
 import { refreshLocalRows } from './stable-table.js?v=stable-refresh-20261210';
 import { mergeWorkerRoster, rosterActions, rosterProfiles, rosterState, rosterType } from './workers-roster.js?v=worker-type-20261208';
-import { createListingsViewer } from './listings-viewer.js?v=item-tasks-20261214';
+import { createListingsViewer } from './listings-viewer.js?v=item-tasks-20261215';
 import { bindArrowNavigation, fetchListingDescription, isTopDialog, stepListItem, stepTableRow } from './modal-nav.js?v=arrow-nav-20261208';
 import {
   listingDisplayTitle,

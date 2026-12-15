@@ -5807,7 +5807,7 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   .listings-table-pane {
     --bulk-dock-top: calc(var(--sticky-banner-height) + var(--sticky-tabs-height) + 36px);
     display: grid;
-    /* the table, the full-height tab that opens and folds the actions, the actions */
+    /* the table, the actions, and at the far right the full-height tab they open from */
     grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: stretch;
   }
@@ -5819,7 +5819,7 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
     grid-row: 2;
     align-self: stretch;
   }
-  .listings-table-pane > .results-bulk-handle { grid-column: 2; }
+  .listings-table-pane > .results-bulk-bar { grid-column: 2; }
   .results-bulk-bar,
   .results-bulk-bar.has-status {
     display: block;
@@ -6175,11 +6175,17 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 }
 
 /* Search similar / Explore from this: the small dialog a listing's pane opens */
-.item-task-dialog { width: min(440px, calc(100vw - 32px)); }
-.item-task-form { display: grid; gap: 10px; }
+.item-task-dialog { width: min(460px, calc(100vw - 32px)); }
+.item-task-form { display: grid; gap: 12px; padding: 16px 18px 16px; }
+.item-task-head { display: grid; gap: 4px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .item-task-head h3 { margin: 0; font-size: 16px; }
-.item-task-form .settings-field { display: grid; gap: 4px; }
+.item-task-from { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.item-task-form .settings-field { display: grid; gap: 4px; margin: 0; }
 .item-task-form .settings-field input,
 .item-task-form .settings-field select { width: 100%; box-sizing: border-box; }
-.item-task-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.item-task-hint { margin: -6px 0 0; color: var(--muted); font-size: 12px; }
+.item-task-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.item-task-actions { display: flex; gap: 8px; justify-content: flex-end; padding-top: 4px; }
+.item-task-status { margin: 0; }
 .item-task-status:empty { display: none; }
+@media (max-width: 480px) { .item-task-row { grid-template-columns: 1fr; } }

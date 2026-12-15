@@ -24,7 +24,7 @@ import {
 import { foldTimeline, timelineLineHtml } from './listing-timeline.js?v=audit-links-20261208';
 import { auditRouteHash } from './audit-route.js?v=audit-links-20261208';
 import { patchKeyedHtml, refreshRemotePage } from './stable-table.js?v=stable-refresh-20261210';
-import { openItemTaskDialog } from './item-task-dialog.js?v=item-tasks-20261214';
+import { openItemTaskDialog } from './item-task-dialog.js?v=item-tasks-20261215';
 import { priceHistogram, typicalPriceRange } from './price-histogram.mjs?v=price-bins-20261208';
 import {
   applyColumnPrefs,
@@ -3857,8 +3857,11 @@ export function createListingsViewer(config = {}) {
       const itemTask = event.target.closest('[data-item-task]');
       if (itemTask) {
         const listingId = itemTask.dataset.listingId;
-        const row = state.rows.find((item) => item.listing_id === listingId);
-        void openItemTaskDialog({ fetchJson, listing: { listing_id: listingId, title: row ? listingDisplayTitle(row) : '' }, operation: itemTask.dataset.itemTask });
+        const row = state.rows.find((item) => item.listing_id === listingId)
+          || state.backlogRows.find((item) => item.listing_id === listingId);
+        // the pane's own title when the row is not on the loaded page (opened from a link)
+        const title = row ? listingDisplayTitle(row) : (els.snapshotTitle?.textContent || '').trim();
+        void openItemTaskDialog({ fetchJson, listing: { listing_id: listingId, title }, operation: itemTask.dataset.itemTask });
         return;
       }
       const button = event.target.closest('.snapshot-resolve-button');
