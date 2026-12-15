@@ -24,6 +24,7 @@ import {
 import { foldTimeline, timelineLineHtml } from './listing-timeline.js?v=audit-links-20261208';
 import { auditRouteHash } from './audit-route.js?v=audit-links-20261208';
 import { patchKeyedHtml, refreshRemotePage } from './stable-table.js?v=stable-refresh-20261210';
+import { openItemTaskDialog } from './item-task-dialog.js?v=item-tasks-20261215b';
 import { priceHistogram, typicalPriceRange } from './price-histogram.mjs?v=price-bins-20261208';
 import {
   applyColumnPrefs,
@@ -2195,6 +2196,9 @@ export function createListingsViewer(config = {}) {
 
     els.snapshotLinks.innerHTML = [
       row.listing_id ? `<button type="button" class="snapshot-resolve-button" data-listing-id="${escapeHtml(row.listing_id)}">${escapeHtml(listingResolveActionLabel(row))}</button>` : '',
+      // a search for the same item, or an explore from it (Facebook listings for now)
+      isFacebookListingId(row.listing_id) ? `<button type="button" class="secondary snapshot-item-task" data-item-task="search" data-listing-id="${escapeHtml(row.listing_id)}">Search similar</button>` : '',
+      isFacebookListingId(row.listing_id) ? `<button type="button" class="secondary snapshot-item-task" data-item-task="explore" data-listing-id="${escapeHtml(row.listing_id)}">Explore from this</button>` : '',
       listingSiteLink(row.href, escapeHtml),
       snapshotUrl ? `<a class="button-link" href="${escapeHtml(snapshotUrl)}" target="_blank" rel="noreferrer">Snapshot</a>` : '',
       screenshotUrl ? `<a class="button-link" href="${escapeHtml(screenshotUrl)}" target="_blank" rel="noreferrer">Screenshot</a>` : '',
@@ -3105,6 +3109,11 @@ export function createListingsViewer(config = {}) {
     scheduleResolvePoll(1000);
   }
 
+  // Facebook listing ids are bare numbers; eBay and Goofish ids carry their site
+  function isFacebookListingId(listingId) {
+    return /^\d{6,25}$/.test(String(listingId || ''));
+  }
+
   async function resolveListing(row) {
     if (!row?.listing_id) return;
     try {
@@ -3845,6 +3854,16 @@ export function createListingsViewer(config = {}) {
       applyQuery(drillButton.dataset.drillQuery);
     });
     els.snapshotLinks.addEventListener('click', (event) => {
+      const itemTask = event.target.closest('[data-item-task]');
+      if (itemTask) {
+        const listingId = itemTask.dataset.listingId;
+        const row = state.rows.find((item) => item.listing_id === listingId)
+          || state.backlogRows.find((item) => item.listing_id === listingId);
+        // the pane's own title when the row is not on the loaded page (opened from a link)
+        const title = row ? listingDisplayTitle(row) : (els.snapshotTitle?.textContent || '').trim();
+        void openItemTaskDialog({ fetchJson, listing: { listing_id: listingId, title }, operation: itemTask.dataset.itemTask });
+        return;
+      }
       const button = event.target.closest('.snapshot-resolve-button');
       if (!button) return;
       const row = state.rows.find((item) => item.listing_id === button.dataset.listingId)
@@ -3853,8 +3872,12 @@ export function createListingsViewer(config = {}) {
       showPaneResolve(button.dataset.listingId, 'Sending to a worker…');
       resolveListing(row || { listing_id: button.dataset.listingId, detail_status: 'done' });
     });
+    // a dialog opened from the item (Search similar, Explore) sits over it: its own taps and
+    // Escape close the dialog only, never the item beneath
+    const inDialog = (target) => Boolean(target?.closest?.('dialog'));
+    const dialogOpen = () => Boolean(document.querySelector('dialog[open]'));
     document.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape' || els.snapshotPanel.hidden) return;
+      if (event.key !== 'Escape' || els.snapshotPanel.hidden || dialogOpen() || inDialog(event.target)) return;
       state.selectedSnapshotListingId = '';
       renderSnapshotPanel(null);
     });
@@ -3865,10 +3888,10 @@ export function createListingsViewer(config = {}) {
       && window.innerWidth < 1180
     );
     document.addEventListener('pointerdown', (event) => {
-      downOutsideSnapshot = isModalSnapshot() && !els.snapshotPanel.contains(event.target);
+      downOutsideSnapshot = isModalSnapshot() && !els.snapshotPanel.contains(event.target) && !inDialog(event.target) && !dialogOpen();
     });
     document.addEventListener('click', (event) => {
-      const shouldClose = downOutsideSnapshot && isModalSnapshot() && !els.snapshotPanel.contains(event.target);
+      const shouldClose = downOutsideSnapshot && isModalSnapshot() && !els.snapshotPanel.contains(event.target) && !inDialog(event.target);
       downOutsideSnapshot = false;
       if (shouldClose) closeSnapshot();
     });

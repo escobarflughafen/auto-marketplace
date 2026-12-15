@@ -88,6 +88,19 @@ function shorten(text, length) {
   return value.length > length ? `${value.slice(0, length - 1)}…` : value;
 }
 
+// a task's title for its details head: an explore with many seeds names the first two
+function taskTitleLabel(run) {
+  const seeds = run.task?.payload?.seedQueries;
+  if (Array.isArray(seeds) && seeds.length > 2) return `${seeds.slice(0, 2).join(', ')} +${seeds.length - 2} more`;
+  return run.label || queryLabel(run.task);
+}
+
+// every seed of an explore, in the facts under the head (the title names two)
+function seedFacts(task) {
+  const seeds = task?.payload?.seedQueries;
+  return Array.isArray(seeds) && seeds.length > 1 ? [['Seeds', seeds.join(', ')]] : [];
+}
+
 function dateLabel(value) {
   const date = new Date(value);
   if (!value || !Number.isFinite(date.valueOf())) return '—';
@@ -462,16 +475,15 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (editDialog?.open) editDialog.close();
   }
 
-  function startEdit(schedule) {
-    if (activeTimelineTab !== 'schedules') switchTimelineTab('schedules');
-    editing = schedule;
-    const strategy = strategyOf(schedule.task) in KINDS ? strategyOf(schedule.task) : 'goofish_search';
+  // The form's task fields from a task (a schedule's, or one that ran)
+  function fillFormFromTask(task) {
+    const strategy = strategyOf(task) in KINDS ? strategyOf(task) : 'goofish_search';
     [site.value, kind.value] = strategy.split('_');
-    const payload = schedule.task?.payload || {};
+    const payload = task?.payload || {};
     if (KINDS[strategy].isExplore) {
       const seeds = Array.isArray(payload.seedQueries) && payload.seedQueries.length
         ? payload.seedQueries.join(', ')
-        : queryLabel(schedule.task);
+        : queryLabel(task);
       query.value = seeds;
       if (randomWalksBetweenSeeds) {
         randomWalksBetweenSeeds.value = Number.isInteger(payload.randomWalksBetweenSeeds)
@@ -479,15 +491,21 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
           : '';
       }
     } else {
-      query.value = KINDS[strategy].needsQuery ? queryLabel(schedule.task) : '';
+      query.value = KINDS[strategy].needsQuery ? queryLabel(task) : '';
       if (randomWalksBetweenSeeds) randomWalksBetweenSeeds.value = '';
     }
     const facebook = strategy.startsWith('facebook_');
     if (area) area.value = facebook && payload.area ? (areaLabels.get(payload.area) || payload.area) : '';
     if (radiusKm) radiusKm.value = facebook && Number.isInteger(payload.radiusKm) ? String(payload.radiusKm) : '';
     if (maxPrice) maxPrice.value = strategy.startsWith('ebay_') && Number.isFinite(payload.maxPrice) ? String(payload.maxPrice) : '';
-    const items = maxItemsOf(schedule.task);
+    const items = maxItemsOf(task);
     maxItems.value = items && items !== KINDS[strategy].defaultItems ? String(items) : '';
+  }
+
+  function startEdit(schedule) {
+    if (activeTimelineTab !== 'schedules') switchTimelineTab('schedules');
+    editing = schedule;
+    fillFormFromTask(schedule.task);
     const seconds = schedule.intervalMs / 1000;
     const preset = FREQUENCIES.some(([value]) => value === String(seconds));
     frequency.value = preset ? String(seconds) : 'custom';
@@ -502,6 +520,20 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     scheduleTable.reformat();
     if (!openEditDialog(schedule)) form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     query.focus({ preventScroll: true });
+  }
+
+  // A schedule that repeats a task that ran: the form filled from the task, set to daily,
+  // for the person to choose how often and save. The task itself is left as it was.
+  function startScheduleFromTask(run) {
+    if (editing) stopEdit();
+    fillFormFromTask(run.task);
+    frequency.value = '86400';
+    runAt.value = '';
+    delete runAt.dataset.initial;
+    syncForm();
+    status.textContent = `New schedule from ${run.ref || 'this task'}: choose how often and when it first runs, then Save schedule.`;
+    form.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    frequency.focus({ preventScroll: true });
   }
 
   function stopEdit() {
@@ -675,6 +707,13 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
         return { short: 'Listing Resolve', long: 'Resolve on a listing', scheduleId: '' };
       case 'tasks_page':
         return { short: 'Tasks page', long: 'Queued from the Tasks page', scheduleId: '' };
+      case 'listing':
+        return {
+          short: origin.operation === 'explore' ? 'Listing Explore' : 'Listing Search',
+          long: `${origin.operation === 'explore' ? 'Explore' : 'Search'} from a listing${origin.label ? ` · “${shorten(origin.label, 60)}”` : ''}`,
+          scheduleId: '',
+          listingId: origin.listingId || '',
+        };
       case 'api':
         return { short: 'API', long: 'Queued through the API', scheduleId: '' };
       case 'add_links':
@@ -1746,7 +1785,6 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       cancelled: children.filter((c) => c.status === 'cancelled').length,
     };
     const activeCount = (summary.queued || 0) + (summary.running || 0);
-    const head = el('div', 'task-details-head');
     const headActions = el('div', 'task-details-head-actions');
     const statusBanner = el('div', 'view-progress-banner');
     statusBanner.setAttribute('role', 'status');
@@ -1795,8 +1833,11 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       });
       headActions.append(retryBtn);
     }
-    headActions.append(closeButton());
-    head.append(el('h3', '', `${groupId} ${shorten(summary.label || groupId, 90)}`), headActions);
+    const stickyHead = detailsHead({
+      title: `${groupId} ${summary.label || groupId}`,
+      actions: [...headActions.children],
+      statusBanner,
+    });
 
     const filterBar = el('div', 'task-group-filter-bar');
     const pills = el('div', 'task-preset-group');
@@ -1843,9 +1884,8 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     failedBtn.addEventListener('click', () => { failedOnly = true; drawChildren(); });
     drawChildren();
 
-    const stickyHead = el('div', 'modal-sticky-head');
-    stickyHead.append(head, statusBanner);
     dialog.replaceChildren(stickyHead, filterBar, table);
+    watchCompactHead(stickyHead);
   }
 
   async function openDetails(taskId, { outcome = '', route = true } = {}) {
@@ -1861,7 +1901,6 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const { task: run, attempts = [], events = [] } = details;
     if (route) showRoute(taskRoutePath(run));
     else dialog.dataset.route = taskRoutePath(run);
-    const head = el('div', 'task-details-head');
     const headActions = el('div', 'task-details-head-actions');
     // a task from a resolve batch leads back to the batch
     const groupId = String(run.origin?.groupId || run.task?.payload?.groupId || '').trim();
@@ -1922,20 +1961,34 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       });
       headActions.append(resolveAllBtn);
     }
-    headActions.append(closeButton());
-    const titleBlock = el('div', 'task-details-title');
-    titleBlock.append(el('h3', '', `${run.ref || ''} ${shorten(run.label || queryLabel(run.task), 100)}`.trim()));
-    const description = el('p', 'task-details-description', taskDescriptionParts(run).join(' · '));
+    // repeat it on a schedule: the kinds the Tasks form makes (not resolves or health checks)
+    if (canWrite && strategyOf(run.task) in KINDS && run.task?.taskType !== 'resolve_backlog_listing') {
+      const scheduleBtn = el('button', 'secondary task-make-schedule', 'Make a schedule');
+      scheduleBtn.type = 'button';
+      scheduleBtn.title = 'A schedule that runs this task again, filled in from it';
+      scheduleBtn.addEventListener('click', () => {
+        dialog.close();
+        startScheduleFromTask(run);
+      });
+      headActions.append(scheduleBtn);
+    }
+    const description = [taskDescriptionParts(run).join(' · ')];
     if (run.task?.taskType === 'resolve_backlog_listing' && run.task.entityId) {
       const itemLink = Object.assign(el('a', '', 'Open item'), { href: `#/listings/${encodeURIComponent(run.task.entityId)}` });
-      description.append(' · ', itemLink);
+      description.push(' · ', itemLink);
     }
-    titleBlock.append(description);
-    head.append(titleBlock, headActions);
+    const stickyHead = detailsHead({
+      title: `${run.ref || ''} ${taskTitleLabel(run)}`.trim(),
+      fullTitle: `${run.ref || ''} ${run.label || queryLabel(run.task)}`.trim(),
+      description,
+      actions: [...headActions.children],
+      statusBanner,
+    });
     const meta = el('dl', 'task-details-meta');
     const facts = [
       ['Kind', kindLabel(run.task)],
       ['Site', marketplaceOf(run.task)],
+      ...seedFacts(run.task),
       ['Status', TASK_STATES[run.status] || run.status],
       ['Queued at', dateLabel(run.createdAt)],
       ...(run.status === 'queued' && Date.parse(run.readyAt) > Date.parse(run.createdAt) ? [['Available at', dateLabel(run.readyAt)]] : []),
@@ -1975,13 +2028,18 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     // where it came from, with a way to the schedule that made it
     const origin = taskOriginText(run);
     const originValue = el('dd', 'task-details-origin', origin.long);
+    if (origin.listingId) {
+      const itemLink = Object.assign(el('a', 'task-origin-link', 'Open item'), { href: `#/listings/${encodeURIComponent(origin.listingId)}` });
+      itemLink.addEventListener('click', () => dialog.close());
+      originValue.append(' · ', itemLink);
+    }
     if (origin.scheduleId) {
       const showButton = el('button', 'secondary task-origin-link', 'Show schedule');
       showButton.type = 'button';
       showButton.addEventListener('click', () => { dialog.close(); showSchedule(origin.scheduleId); });
       originValue.append(' ', showButton);
     }
-    meta.insertBefore(originValue, meta.children[6] || null);   // after Kind, Site, Status
+    meta.insertBefore(originValue, meta.children[(3 + seedFacts(run.task).length) * 2] || null);   // after Kind, Site, (Seeds,) Status
     meta.insertBefore(el('dt', '', 'Origin'), originValue);
     if (run.browserProfileId) {
       const browser = el('dd');
@@ -2003,8 +2061,6 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (!attempts.length) attemptBody.append(Object.assign(el('tr'), { innerHTML: '<td colspan="6">No worker has taken it yet.</td>' }));
     attemptList.append(attemptBody);
 
-    const stickyHead = el('div', 'modal-sticky-head');
-    stickyHead.append(head, statusBanner);
     const rounds = Array.isArray(run.result?.rounds) ? run.result.rounds : [];
     const searches = rounds.length ? [el('h4', '', `Searches (${rounds.length})`), exploreSearchesTable(rounds)] : [];
     const eventsHeading = el('h4', '', `Events (${events.length}${events.length >= 1000 ? ', the latest 1000' : ''})`);
@@ -2014,6 +2070,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const tiles = outcomes.length ? outcomeTiles(run.result.count, outcomes, eventsView, eventsHeading) : null;
     dialog.replaceChildren(stickyHead, ...(tiles ? [tiles] : []), meta, ...searches, el('h4', '', `Attempts (${attempts.length})`), attemptList,
       eventsHeading, ...eventsView.nodes);
+    watchCompactHead(stickyHead);
     if (outcome) requestAnimationFrame(() => eventsHeading.scrollIntoView({ block: 'start' }));
   }
 
@@ -2151,6 +2208,68 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       setOutcome,
       onOutcome(listener) { listeners.push(listener); listener(outcomeValue); },
     };
+  }
+
+  // The pinned head of a details dialog: the title (two lines at most, the whole of it on hover)
+  // with Close beside it, a description folded to two lines with More / Less, the actions on a
+  // row of their own under the title, and the status. -> the sticky head element
+  function detailsHead({ title, fullTitle = title, description = [], actions = [], statusBanner }) {
+    const head = el('div', 'task-details-head');
+    const titleBar = el('div', 'task-details-titlebar');
+    const titleBlock = el('div', 'task-details-title');
+    const heading = el('h3', '', title);
+    heading.title = fullTitle;
+    titleBlock.append(heading);
+    if (description.length) {
+      const text = el('p', 'task-details-description');
+      text.append(...description);
+      const more = el('button', 'link-button task-details-more', 'More');
+      more.type = 'button';
+      more.hidden = true;
+      more.setAttribute('aria-expanded', 'false');
+      more.addEventListener('click', () => {
+        const open = text.classList.toggle('is-expanded');
+        more.textContent = open ? 'Less' : 'More';
+        more.setAttribute('aria-expanded', String(open));
+      });
+      titleBlock.append(text, more);
+      // More only when the two lines cut something off
+      requestAnimationFrame(() => { more.hidden = text.scrollHeight <= text.clientHeight + 1; });
+    }
+    // Close beside the title: the word on a wide screen, ✕ on a phone
+    const close = closeButton();
+    close.classList.add('task-details-close');
+    close.setAttribute('aria-label', 'Close');
+    close.replaceChildren(Object.assign(el('span', '', '✕'), { ariaHidden: 'true' }), el('span', 'task-details-close-word', 'Close'));
+    titleBar.append(titleBlock, close);
+    head.append(titleBar);
+    if (actions.length) {
+      const row = el('div', 'task-details-head-actions');
+      row.append(...actions);
+      head.append(row);
+    }
+    const sticky = el('div', 'modal-sticky-head task-details-sticky');
+    sticky.append(head, ...(statusBanner ? [statusBanner] : []));
+    return sticky;
+  }
+
+  // Scrolled down, the pinned head folds to one line (title, status, Close); back at the top it
+  // opens again. The gap between the two thresholds keeps it from flickering, and a dialog with
+  // too little to scroll never folds (folding would take away the scroll that folded it).
+  let compactScrollHandler = null;
+  function watchCompactHead(sticky) {
+    if (compactScrollHandler) dialog.removeEventListener('scroll', compactScrollHandler);
+    compactScrollHandler = () => {
+      if (!sticky.isConnected) return;
+      const top = dialog.scrollTop;
+      const room = dialog.scrollHeight - dialog.clientHeight;
+      if (!sticky.classList.contains('is-compact')) {
+        if (top > 72 && room > sticky.offsetHeight + 20) sticky.classList.add('is-compact');
+      } else if (top < 8) {
+        sticky.classList.remove('is-compact');
+      }
+    };
+    dialog.addEventListener('scroll', compactScrollHandler, { passive: true });
   }
 
   function closeButton() {

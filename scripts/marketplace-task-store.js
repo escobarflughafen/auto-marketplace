@@ -243,7 +243,7 @@ function taskLabel(task) {
 // was added carry payload.origin; older ones are worked out from what they kept
 // (schedule id, manualTrigger, group, batch, requestedBy), marked derived: true.
 //   { kind, label?, scheduleId?, scheduleRef?, groupId?, groupLabel?, hook?, derived? }
-const ORIGIN_KINDS = new Set(['schedule', 'schedule_run_now', 'resolve_batch', 'resolve', 'tasks_page', 'add_links', 'hook', 'api', 'unknown']);
+const ORIGIN_KINDS = new Set(['listing', 'schedule', 'schedule_run_now', 'resolve_batch', 'resolve', 'tasks_page', 'add_links', 'hook', 'api', 'unknown']);
 function taskOrigin(task = {}, scheduleId = null) {
   const payload = task?.payload || {};
   const stamped = payload.origin && typeof payload.origin === 'object' && ORIGIN_KINDS.has(payload.origin.kind) ? payload.origin : null;
