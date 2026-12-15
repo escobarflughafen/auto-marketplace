@@ -1738,7 +1738,7 @@ test('a listing pane queues a search or explore for its item, and a task becomes
   }
 });
 
-test('on a phone, the actions open from a full-height tab, and closing an item\'s dialog keeps the item open', async () => {
+test('on a phone, the actions are a drawer over the list with a full-height bar to fold it, and closing an item\'s dialog keeps the item open', async () => {
   const mockServer = createMockMarketplaceMonitorServer();
   const baseUrl = await mockServer.start();
   const browser = await chromium.launch({ headless: true });
@@ -1756,15 +1756,21 @@ test('on a phone, the actions open from a full-height tab, and closing an item\'
     await page.goto(`${baseUrl}/?token=test-token#/listings`);
     await page.locator('#listingsTable .tabulator-row').first().waitFor();
 
-    // the tab runs down the right edge; the drawer opens to its left and the tab folds it
+    // folded: a small tab floating over the list at the right edge, taking no room
     const tab = await page.locator('#resultsBulkHandle').boundingBox();
     assert.equal(Math.round(tab.x + tab.width), 390);
-    assert.ok(tab.height > 600, `tab height ${tab.height}`);
+    assert.ok(tab.height < 200, `a small tab, ${tab.height}px tall`);
+    const table = await page.locator('#listingsTable').boundingBox();
+    assert.ok(table.x + table.width > 370, 'the list keeps the full width');
+    // open: the tab becomes a full-height bar at the drawer's right edge
     await page.locator('#resultsBulkHandle').tap();
+    const bar = await page.locator('#resultsBulkHandle').boundingBox();
+    assert.equal(Math.round(bar.x + bar.width), 390);
+    assert.equal(Math.round(bar.height), 844, 'the whole height');
     // the drawer slides in (0.2 s): measure it once it has stopped
-    await page.waitForFunction((tabX) => Math.abs(document.getElementById('resultsBulkBar').getBoundingClientRect().right - tabX) < 1, tab.x);
+    await page.waitForFunction((barX) => Math.abs(document.getElementById('resultsBulkBar').getBoundingClientRect().right - barX) < 1, bar.x);
     const drawer = await page.locator('#resultsBulkBar').boundingBox();
-    assert.equal(Math.round(drawer.x + drawer.width), Math.round(tab.x), 'the drawer ends where the tab starts');
+    assert.equal(Math.round(drawer.x + drawer.width), Math.round(bar.x), 'the drawer ends where the bar starts');
     assert.equal(await page.locator('#resultsBulkClose').isVisible(), false, 'no separate close button');
     await page.locator('#resultsBulkHandle').tap();
     await page.waitForFunction(() => !document.getElementById('resultsBulkBar').classList.contains('is-open'));

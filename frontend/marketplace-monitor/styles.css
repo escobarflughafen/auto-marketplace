@@ -5681,37 +5681,45 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .workers-card .remote-worker-command-bar { flex-wrap: wrap; }
 .workers-card .remote-worker-command-bar .worker-control-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
-/* Phones: the listing actions fold into a drawer opened from a full-height tab at the right
-   edge, as on wider screens: the drawer slides out to the tab's left and the tab folds it
-   again. The drawer moves with right (not transform), so the selection bar inside it stays
-   pinned to the bottom of the screen while rows are ticked. */
+/* Phones: the listing actions are a drawer over the page. Folded, a small tab floats at the
+   right edge over the list (taking no room); open, that tab becomes a full-height bar at the
+   drawer's right edge, and tapping it folds the drawer. The drawer moves with right (not
+   transform), so the selection bar inside it stays pinned to the bottom of the screen while
+   rows are ticked. */
 .results-bulk-handle,
 .results-bulk-drawer-head { display: none; }
 @media (max-width: 720px) {
-  .listings-table-pane { --bulk-tab-width: 26px; padding-right: var(--bulk-tab-width); }
+  .listings-table-pane { --bulk-tab-width: 28px; }
   .results-bulk-handle {
     position: fixed;
-    top: var(--sticky-banner-height, 0px); /* below the app's top bar */
-    bottom: 0;
     right: 0;
-    z-index: 220; /* above the open drawer, which it folds */
-    width: var(--bulk-tab-width);
-    display: flex;
+    top: 45%;
+    z-index: 150;
+    display: inline-flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
     gap: 4px;
-    padding: 0;
-    border: 0;
-    border-left: 1px solid var(--line);
-    border-radius: 0;
-    background: var(--fill);
+    padding: 10px 4px;
+    border: 2px solid var(--ink);
+    border-right: 0;
+    background: var(--panel);
     color: var(--ink);
     font-size: 11px;
     font-weight: 700;
     line-height: 1;
   }
-  .results-bulk-handle[aria-expanded="true"] { background: var(--panel); }
+  /* open: the drawer's right edge, the whole height, folds it */
+  .results-bulk-handle[aria-expanded="true"] {
+    top: 0;
+    bottom: 0;
+    z-index: 220; /* above the drawer (210) */
+    width: var(--bulk-tab-width);
+    justify-content: center;
+    padding: 0;
+    border: 0;
+    border-left: 1px solid var(--line);
+    background: var(--fill);
+  }
   .results-bulk-handle-label { writing-mode: vertical-rl; letter-spacing: 0.06em; text-transform: uppercase; }
   .results-bulk-handle-count {
     min-width: 18px;
