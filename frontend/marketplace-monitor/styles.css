@@ -5681,30 +5681,37 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .workers-card .remote-worker-command-bar { flex-wrap: wrap; }
 .workers-card .remote-worker-command-bar .worker-control-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
-/* Phones: the listing actions fold into a drawer at the right edge, opened from a tab.
-   The drawer moves with right (not transform), so the selection bar inside it stays pinned
-   to the bottom of the screen while rows are ticked. */
+/* Phones: the listing actions fold into a drawer opened from a full-height tab at the right
+   edge, as on wider screens: the drawer slides out to the tab's left and the tab folds it
+   again. The drawer moves with right (not transform), so the selection bar inside it stays
+   pinned to the bottom of the screen while rows are ticked. */
 .results-bulk-handle,
 .results-bulk-drawer-head { display: none; }
 @media (max-width: 720px) {
+  .listings-table-pane { --bulk-tab-width: 26px; padding-right: var(--bulk-tab-width); }
   .results-bulk-handle {
     position: fixed;
+    top: var(--sticky-banner-height, 0px); /* below the app's top bar */
+    bottom: 0;
     right: 0;
-    top: 45%;
-    z-index: 150;
-    display: inline-flex;
+    z-index: 220; /* above the open drawer, which it folds */
+    width: var(--bulk-tab-width);
+    display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     gap: 4px;
-    padding: 10px 4px;
-    border: 2px solid var(--ink);
-    border-right: 0;
-    background: var(--panel);
+    padding: 0;
+    border: 0;
+    border-left: 1px solid var(--line);
+    border-radius: 0;
+    background: var(--fill);
     color: var(--ink);
     font-size: 11px;
     font-weight: 700;
     line-height: 1;
   }
+  .results-bulk-handle[aria-expanded="true"] { background: var(--panel); }
   .results-bulk-handle-label { writing-mode: vertical-rl; letter-spacing: 0.06em; text-transform: uppercase; }
   .results-bulk-handle-count {
     min-width: 18px;
@@ -5728,7 +5735,7 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
     bottom: 0;
     right: calc(-1 * min(300px, 86vw) - 8px);
     z-index: 210; /* above the sticky top bar (200) */
-    width: min(300px, 86vw);
+    width: min(300px, calc(100vw - var(--bulk-tab-width) - 24px));
     flex-direction: column;
     flex-wrap: nowrap;
     align-items: stretch;
@@ -5743,9 +5750,11 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
     transition: right 0.2s ease;
   }
   .results-bulk-bar.is-open {
-    right: 0;
+    right: var(--bulk-tab-width);
     box-shadow: -6px 0 18px rgb(0 0 0 / 0.18);
   }
+  /* the tab folds the drawer: no separate close button */
+  .results-bulk-drawer-head .results-bulk-fold { display: none; }
   .results-bulk-drawer-head {
     display: flex;
     align-items: center;
@@ -5892,11 +5901,7 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
     background: var(--accent);
   }
   .listings-table-pane.bulk-folded > .results-bulk-bar { display: none; }
-  /* open: the tab's arrow points the way it folds */
-  .listings-table-pane:not(.bulk-folded) > .results-bulk-handle .results-bulk-handle-tab > span[aria-hidden] {
-    display: inline-block;
-    transform: scaleX(-1);
-  }
+
 }
 
 /* Every table's page controls stay at the bottom of the screen while its rows scroll by. */
@@ -6189,3 +6194,9 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .item-task-status { margin: 0; }
 .item-task-status:empty { display: none; }
 @media (max-width: 480px) { .item-task-row { grid-template-columns: 1fr; } }
+
+/* open (drawer or column): the tab's arrow points the way it folds */
+.results-bulk-handle[aria-expanded="true"] .results-bulk-handle-tab > span[aria-hidden] {
+  display: inline-block;
+  transform: scaleX(-1);
+}

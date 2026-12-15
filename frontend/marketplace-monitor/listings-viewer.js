@@ -24,7 +24,7 @@ import {
 import { foldTimeline, timelineLineHtml } from './listing-timeline.js?v=audit-links-20261208';
 import { auditRouteHash } from './audit-route.js?v=audit-links-20261208';
 import { patchKeyedHtml, refreshRemotePage } from './stable-table.js?v=stable-refresh-20261210';
-import { openItemTaskDialog } from './item-task-dialog.js?v=item-tasks-20261215';
+import { openItemTaskDialog } from './item-task-dialog.js?v=item-tasks-20261215b';
 import { priceHistogram, typicalPriceRange } from './price-histogram.mjs?v=price-bins-20261208';
 import {
   applyColumnPrefs,
@@ -3872,8 +3872,12 @@ export function createListingsViewer(config = {}) {
       showPaneResolve(button.dataset.listingId, 'Sending to a worker…');
       resolveListing(row || { listing_id: button.dataset.listingId, detail_status: 'done' });
     });
+    // a dialog opened from the item (Search similar, Explore) sits over it: its own taps and
+    // Escape close the dialog only, never the item beneath
+    const inDialog = (target) => Boolean(target?.closest?.('dialog'));
+    const dialogOpen = () => Boolean(document.querySelector('dialog[open]'));
     document.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape' || els.snapshotPanel.hidden) return;
+      if (event.key !== 'Escape' || els.snapshotPanel.hidden || dialogOpen() || inDialog(event.target)) return;
       state.selectedSnapshotListingId = '';
       renderSnapshotPanel(null);
     });
@@ -3884,10 +3888,10 @@ export function createListingsViewer(config = {}) {
       && window.innerWidth < 1180
     );
     document.addEventListener('pointerdown', (event) => {
-      downOutsideSnapshot = isModalSnapshot() && !els.snapshotPanel.contains(event.target);
+      downOutsideSnapshot = isModalSnapshot() && !els.snapshotPanel.contains(event.target) && !inDialog(event.target) && !dialogOpen();
     });
     document.addEventListener('click', (event) => {
-      const shouldClose = downOutsideSnapshot && isModalSnapshot() && !els.snapshotPanel.contains(event.target);
+      const shouldClose = downOutsideSnapshot && isModalSnapshot() && !els.snapshotPanel.contains(event.target) && !inDialog(event.target);
       downOutsideSnapshot = false;
       if (shouldClose) closeSnapshot();
     });

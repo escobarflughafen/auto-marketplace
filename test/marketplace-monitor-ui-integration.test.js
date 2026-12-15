@@ -1049,7 +1049,8 @@ test('moving columns keeps the Columns panel (and the phone drawer) open; a high
     assert.equal(await page.locator('#resultsBulkBar').evaluate((el) => el.classList.contains('is-open')), true, 'the drawer stays open');
     const order = await headers();
     assert.ok(order.indexOf('Status') > order.indexOf('Source'), `Status moved down: ${order.join(',')}`);
-    await page.locator('#resultsBulkClose').click();
+    await page.locator('#resultsBulkHandle').click();   // the tab folds the drawer
+    await page.waitForFunction(() => !document.getElementById('resultsBulkBar').classList.contains('is-open'));
 
     // open a listing, come back: its row is highlighted, with an opaque frozen title and no strip
     await page.locator('#listingsTable .tabulator-row').nth(1).locator('.title-cell').click();
@@ -1731,6 +1732,58 @@ test('a listing pane queues a search or explore for its item, and a task becomes
     assert.equal(await form.locator('select[name="frequency"]').inputValue(), '86400', 'starts daily');
     assert.equal(await form.locator('button[type="submit"]').textContent(), 'Save schedule');
     assert.match(await page.locator('[data-task-status]').textContent(), /New schedule from FE-ABC123/);
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('on a phone, the actions open from a full-height tab, and closing an item\'s dialog keeps the item open', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  page.setDefaultTimeout(5_000);
+  const row = {
+    listing_id: '994724306728290', title: 'Pentax 67 and lenses', card_title: 'Pentax 67 and lenses', detail_status: 'pending', source: 'search',
+    last_seen_rank: 1, numeric_price: 1060, detail_price: 'CA$1,060', detail_attempts: 0, last_seen_at: '2026-12-14T08:00:00.000Z',
+    href: 'https://www.facebook.com/marketplace/item/994724306728290/',
+  };
+  try {
+    await page.route(/\/api\/listings\?/, (route) => route.fulfill({ json: { rows: [row], total: 1, stats: { offset: 0, elapsedMs: 1 }, sort: '', sortDirection: '' } }));
+    await page.route(/\/api\/listings\/tasks/, (route) => route.fulfill({ json: { query: 'Pentax 67 and lenses', kind: 'facebook_search' } }));
+    await page.route(/\/api\/facebook-areas/, (route) => route.fulfill({ json: { defaultArea: 'vancouver', areas: [{ area: 'vancouver', label: 'Vancouver, British Columbia' }] } }));
+    await page.goto(`${baseUrl}/?token=test-token#/listings`);
+    await page.locator('#listingsTable .tabulator-row').first().waitFor();
+
+    // the tab runs down the right edge; the drawer opens to its left and the tab folds it
+    const tab = await page.locator('#resultsBulkHandle').boundingBox();
+    assert.equal(Math.round(tab.x + tab.width), 390);
+    assert.ok(tab.height > 600, `tab height ${tab.height}`);
+    await page.locator('#resultsBulkHandle').tap();
+    // the drawer slides in (0.2 s): measure it once it has stopped
+    await page.waitForFunction((tabX) => Math.abs(document.getElementById('resultsBulkBar').getBoundingClientRect().right - tabX) < 1, tab.x);
+    const drawer = await page.locator('#resultsBulkBar').boundingBox();
+    assert.equal(Math.round(drawer.x + drawer.width), Math.round(tab.x), 'the drawer ends where the tab starts');
+    assert.equal(await page.locator('#resultsBulkClose').isVisible(), false, 'no separate close button');
+    await page.locator('#resultsBulkHandle').tap();
+    await page.waitForFunction(() => !document.getElementById('resultsBulkBar').classList.contains('is-open'));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390, 'no sideways scroll');
+
+    await page.locator('#listingsTable .title-cell').first().tap();
+    await page.locator('#snapshotPanel:not([hidden])').waitFor();
+    await page.getByRole('button', { name: 'Search similar' }).tap();
+    const dialog = page.getByRole('dialog', { name: 'Search for this item' });
+    await page.waitForFunction(() => document.querySelector('.item-task-dialog input[name="query"]')?.value === 'Pentax 67 and lenses');
+    await dialog.getByRole('button', { name: 'Close' }).tap();
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(await page.locator('#snapshotPanel').isHidden(), false, 'Close shuts the dialog, not the item');
+
+    await page.getByRole('button', { name: 'Explore from this' }).tap();
+    await page.getByRole('dialog', { name: 'Explore from this item' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: 'Explore from this item' }).waitFor({ state: 'detached' });
+    assert.equal(await page.locator('#snapshotPanel').isHidden(), false, 'Escape shuts the dialog, not the item');
   } finally {
     await browser.close();
     await mockServer.close();
