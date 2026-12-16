@@ -313,6 +313,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const readiness = root.querySelector('[data-task-readiness]');
   const facebookReadiness = root.querySelector('[data-facebook-readiness]');
   const scheduleElement = root.querySelector('[data-task-schedules]');
+  const openSchedulesYamlBtn = root.querySelector('[data-open-schedules-yaml]');
   const taskElement = root.querySelector('[data-task-runs]');
   const timelineElement = root.querySelector('[data-task-timeline]');
   const timetableElement = root.querySelector('[data-task-timetable]');
@@ -2346,6 +2347,179 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   kind.addEventListener('change', () => syncForm('kind'));
   site.addEventListener('change', () => syncForm('site'));
   frequency.addEventListener('change', () => syncForm('frequency'));
+  openSchedulesYamlBtn?.addEventListener('click', () => { void openSchedulesYamlModal(); });
+
+  // ---------------- Schedules YAML viewer & check-before-apply modal
+  const yamlDialog = el('dialog', 'task-details-dialog schedules-yaml-dialog');
+  yamlDialog.setAttribute('aria-label', 'Schedules YAML');
+  yamlDialog.addEventListener('click', (event) => { if (event.target === yamlDialog) yamlDialog.close(); });
+  root.append(yamlDialog);
+
+  function formatYamlPlanLines(plan) {
+    const out = [];
+    for (const item of plan.create || []) {
+      out.push(`+ create  ${item.key}  (${item.kind} · every ${item.every}${item.enabled ? '' : ' · paused'})`);
+    }
+    for (const item of plan.update || []) {
+      const detail = (item.changes || []).map((c) => `${c.field}: ${JSON.stringify(c.from)} -> ${JSON.stringify(c.to)}`).join(', ');
+      out.push(`~ update  ${item.key}  (${detail})`);
+    }
+    for (const item of plan.prune || []) {
+      out.push(`- remove  ${item.key}  (${item.kind})`);
+    }
+    if (!out.length) out.push(`= no changes (${(plan.unchanged || []).length} unchanged)`);
+    return out.join('\n');
+  }
+
+  async function openSchedulesYamlModal() {
+    yamlDialog.replaceChildren(el('p', 'process-meta', 'Loading schedules YAML…'));
+    if (!yamlDialog.open) yamlDialog.showModal();
+    let exported;
+    try {
+      exported = await fetchJson('/api/task-schedules/export');
+    } catch (error) {
+      const closeBtn = el('button', 'secondary', 'Close');
+      closeBtn.type = 'button';
+      closeBtn.addEventListener('click', () => yamlDialog.close());
+      yamlDialog.replaceChildren(el('p', 'process-meta', `Could not load schedules YAML. ${error.message}`), closeBtn);
+      return;
+    }
+
+    const head = el('div', 'task-details-head');
+    const headActions = el('div', 'task-details-head-actions');
+    const checkBtn = el('button', 'secondary', 'Check');
+    checkBtn.type = 'button';
+    checkBtn.disabled = !canWrite;
+    const applyBtn = el('button', '', 'Apply');
+    applyBtn.type = 'button';
+    applyBtn.disabled = true;
+    const closeBtn = el('button', 'secondary', 'Close');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => yamlDialog.close());
+    headActions.append(checkBtn, applyBtn, closeBtn);
+    head.append(el('h3', '', `Schedules YAML (${exported.count || 0})`), headActions);
+
+    const banner = el('div', 'view-progress-banner');
+    banner.setAttribute('role', 'status');
+    banner.dataset.tone = 'done';
+    banner.textContent = canWrite ? 'Edit YAML and click Check before applying.' : 'Read-only view of schedules YAML.';
+
+    const stickyHead = el('div', 'modal-sticky-head');
+    stickyHead.append(head, banner);
+
+    const toolbar = el('div', 'schedules-yaml-toolbar');
+    const pruneLabel = el('label', 'timetable-check');
+    const pruneCheck = document.createElement('input');
+    pruneCheck.type = 'checkbox';
+    pruneCheck.disabled = !canWrite;
+    pruneLabel.append(pruneCheck, ' Remove schedules missing from YAML');
+    const copyBtn = el('button', 'secondary', 'Copy');
+    copyBtn.type = 'button';
+    const reloadBtn = el('button', 'secondary', 'Reload');
+    reloadBtn.type = 'button';
+    const toolbarRight = el('div', 'task-details-head-actions');
+    toolbarRight.append(copyBtn, reloadBtn);
+    toolbar.append(pruneLabel, toolbarRight);
+
+    const editor = el('textarea', 'schedules-yaml-editor');
+    editor.spellcheck = false;
+    editor.readOnly = !canWrite;
+    editor.value = exported.yaml || '';
+
+    const diffBox = el('pre', 'schedules-yaml-diff');
+    diffBox.hidden = true;
+
+    let checkedSig = '';
+    const currentSig = () => `${pruneCheck.checked ? '1' : '0'}:${editor.value}`;
+    const invalidateCheck = () => {
+      if (checkedSig && checkedSig !== currentSig()) {
+        checkedSig = '';
+        applyBtn.disabled = true;
+        banner.dataset.tone = 'processing';
+        banner.textContent = 'Modified — click Check before applying.';
+      }
+    };
+    editor.addEventListener('input', invalidateCheck);
+    pruneCheck.addEventListener('change', invalidateCheck);
+
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(editor.value);
+        banner.dataset.tone = 'done';
+        banner.textContent = 'Copied YAML to clipboard.';
+      } catch {
+        banner.dataset.tone = 'error';
+        banner.textContent = 'Could not access clipboard.';
+      }
+    });
+    reloadBtn.addEventListener('click', () => { void openSchedulesYamlModal(); });
+
+    checkBtn.addEventListener('click', async () => {
+      if (!canWrite) return;
+      checkBtn.disabled = true;
+      applyBtn.disabled = true;
+      banner.dataset.tone = 'processing';
+      banner.textContent = 'Checking YAML…';
+      try {
+        const res = await fetchJson('/api/task-schedules/import', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ yaml: editor.value, dryRun: true, prune: pruneCheck.checked }),
+        });
+        const p = res.plan || {};
+        const changeCount = (p.create?.length || 0) + (p.update?.length || 0) + (p.prune?.length || 0);
+        diffBox.textContent = formatYamlPlanLines(p);
+        diffBox.hidden = false;
+        banner.dataset.tone = 'done';
+        banner.textContent = changeCount
+          ? `Check passed: +${p.create.length} create · ~${p.update.length} update · -${p.prune.length} remove · ${p.unchanged.length} unchanged.`
+          : `Check passed: no changes (${p.unchanged?.length || 0} unchanged).`;
+        checkedSig = currentSig();
+        applyBtn.disabled = changeCount === 0;
+      } catch (error) {
+        checkedSig = '';
+        applyBtn.disabled = true;
+        banner.dataset.tone = 'error';
+        banner.textContent = error.message || 'Check failed.';
+        if (Array.isArray(error.payload?.errors) && error.payload.errors.length) {
+          diffBox.textContent = error.payload.errors.join('\n');
+          diffBox.hidden = false;
+        }
+      } finally {
+        checkBtn.disabled = !canWrite;
+      }
+    });
+
+    applyBtn.addEventListener('click', async () => {
+      if (!canWrite || checkedSig !== currentSig()) return;
+      applyBtn.disabled = true;
+      checkBtn.disabled = true;
+      banner.dataset.tone = 'processing';
+      banner.textContent = 'Applying schedule changes…';
+      try {
+        const res = await fetchJson('/api/task-schedules/import', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ yaml: editor.value, dryRun: false, prune: pruneCheck.checked }),
+        });
+        const a = res.applied || {};
+        const msg = `Applied YAML: +${a.created || 0} created · ~${a.updated || 0} updated · -${a.pruned || 0} removed.`;
+        banner.dataset.tone = 'done';
+        banner.textContent = msg;
+        status.textContent = msg;
+        checkedSig = '';
+        if (inFlight) await inFlight;
+        await refresh();
+      } catch (error) {
+        banner.dataset.tone = 'error';
+        banner.textContent = error.message || 'Apply failed.';
+      } finally {
+        checkBtn.disabled = !canWrite;
+      }
+    });
+
+    yamlDialog.replaceChildren(stickyHead, toolbar, editor, diffBox);
+  }
   for (const control of [query, randomWalksBetweenSeeds, intervalValue, intervalUnit].filter(Boolean)) control.addEventListener('input', syncLoadHint);
   intervalUnit.addEventListener('change', syncLoadHint);
   cancelEdit.addEventListener('click', stopEdit);

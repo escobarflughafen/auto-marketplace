@@ -1,5 +1,11 @@
 const { randomUUID } = require('node:crypto');
 const { summarizeHostHealth, TASK_KINDS: HEALTH_TASK_KINDS } = require('./marketplace-host-health');
+const {
+  exportSchedulesYaml,
+  parseSchedulesYaml,
+  scheduleEntryToApiBody,
+  planScheduleDiff,
+} = require('./marketplace-schedules-yaml');
 
 const GOOFISH_SEARCH = { workerType: 'collector', strategy: 'goofish_search' };
 const GOOFISH_RESOLVE = { workerType: 'resolver', strategy: 'goofish_detail' };
@@ -277,11 +283,13 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
     const pathname = url.pathname;
     const workerHealthRoute = pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/task-queue\/health$/);
     const workerRoute = workerHealthRoute ? null : pathname.match(/^\/api\/v2\/remote-workers\/sessions\/([^/]+)\/task-queue(?:\/([^/]+)\/(start|renew|sync|finish|late|defer))?$/);
-    const scheduleToggle = pathname.match(/^\/api\/task-schedules\/([^/]+)$/);
+    const scheduleExport = pathname === '/api/task-schedules/export';
+    const scheduleImport = pathname === '/api/task-schedules/import';
+    const scheduleToggle = (scheduleExport || scheduleImport) ? null : pathname.match(/^\/api\/task-schedules\/([^/]+)$/);
     const scheduleRun = pathname.match(/^\/api\/task-schedules\/([^/]+)\/run$/);
     const taskCancel = pathname.match(/^\/api\/tasks\/([^/]+)\/cancel$/);
     const taskRead = pathname.match(/^\/api\/tasks\/([^/]+)$/);
-    if (!workerHealthRoute && !workerRoute && !scheduleToggle && !scheduleRun && !taskCancel && !taskRead && !['/api/tasks', '/api/task-schedules', '/api/task-runs', '/api/browser-health', '/api/browser-health/check'].includes(pathname)) return false;
+    if (!workerHealthRoute && !workerRoute && !scheduleExport && !scheduleImport && !scheduleToggle && !scheduleRun && !taskCancel && !taskRead && !['/api/tasks', '/api/task-schedules', '/api/task-runs', '/api/browser-health', '/api/browser-health/check'].includes(pathname)) return false;
 
     const method = request.method;
     if (workerHealthRoute || workerRoute) {
@@ -443,6 +451,70 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         const readyAt = scheduledTime(body.runAt);
         if (readyAt) task.payload.scheduledFor = readyAt;
         writeJson(response, 201, { task: await (await getStore()).submit(task, { readyAt }) });
+      } else if (method === 'GET' && scheduleExport) {
+        const store = await getStore();
+        const { schedules = [] } = await store.list();
+        const yaml = exportSchedulesYaml(schedules);
+        if (url.searchParams.get('format') === 'yaml') {
+          response.writeHead(200, { 'Content-Type': 'text/yaml; charset=utf-8' });
+          response.end(yaml);
+        } else {
+          writeJson(response, 200, { yaml, count: schedules.length });
+        }
+      } else if (method === 'POST' && scheduleImport) {
+        const yamlText = typeof body.yaml === 'string' ? body.yaml : '';
+        const dryRun = body.dryRun !== false;
+        const prune = body.prune === true;
+        const parsed = parseSchedulesYaml(yamlText);
+        const errors = [...parsed.errors];
+        const prepared = [];
+        for (const entry of parsed.schedules) {
+          try {
+            const apiBody = scheduleEntryToApiBody(entry);
+            const id = requestId(apiBody.id);
+            const definition = normalizeWorkflow(apiBody);
+            const interval = intervalMs(apiBody);
+            const task = buildTask(id, definition);
+            prepared.push({ entry, id, interval, task });
+          } catch (err) {
+            errors.push(`${entry.key}: ${err.message}`);
+          }
+        }
+        const store = await getStore();
+        const { schedules: existing = [] } = await store.list();
+        const plan = planScheduleDiff(existing, parsed.schedules, { prune });
+        if (errors.length) {
+          writeJson(response, 400, { ok: false, dryRun: true, error: errors.join(' | '), errors, plan });
+          return true;
+        }
+        if (dryRun) {
+          writeJson(response, 200, { ok: true, dryRun: true, errors: [], plan });
+          return true;
+        }
+        const byKey = new Map(prepared.map((item) => [item.id, item]));
+        let created = 0;
+        let updated = 0;
+        let pruned = 0;
+        for (const item of plan.create) {
+          const spec = byKey.get(item.key);
+          if (!spec) continue;
+          await store.createSchedule({ id: spec.id, task: spec.task, intervalMs: spec.interval });
+          if (!spec.entry.enabled) await store.setScheduleEnabled(spec.id, false);
+          created += 1;
+        }
+        for (const item of plan.update) {
+          const spec = byKey.get(item.key);
+          if (!spec) continue;
+          await store.updateSchedule(spec.id, { task: spec.task, intervalMs: spec.interval });
+          await store.setScheduleEnabled(spec.id, spec.entry.enabled);
+          updated += 1;
+        }
+        if (prune) {
+          for (const item of plan.prune) {
+            if (await store.deleteSchedule(item.key)) pruned += 1;
+          }
+        }
+        writeJson(response, 200, { ok: true, dryRun: false, applied: { created, updated, pruned }, plan });
       } else if (method === 'POST' && pathname === '/api/task-schedules') {
         const definition = normalizeWorkflow(body);
         const id = requestId(body.id);
