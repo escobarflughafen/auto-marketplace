@@ -95,6 +95,12 @@ export function watchButtonLabel(listingId) {
 }
 
 // ---------------- the page
+// Facebook puts the listing's state before its title ("已售 · …", "交易中 · …", "Sold · …"); the
+// state has its own chip here
+function cleanTitle(title) {
+  return String(title || '').replace(/^\s*(?:已售|交易中|已预订|Sold|Pending|Reserved)\s*[·・:-]\s*/i, '').trim();
+}
+
 export function bindWatchlist({ root, fetchJson, onOpenListing = () => {}, canWrite = () => true }) {
   watchState.configure(fetchJson);
   if (!root) return { setActive() {} };
@@ -102,25 +108,37 @@ export function bindWatchlist({ root, fetchJson, onOpenListing = () => {}, canWr
   let timer = null;
   let lastSig = '';
   let items = [];
+  let checks = null;
   const openEvents = new Set();
 
-  const head = el('div', 'watchlist-head');
-  const title = el('h2', 'watchlist-title', 'Watchlist');
-  const summary = el('p', 'process-meta watchlist-summary');
-  summary.setAttribute('role', 'status');
+  // the section head, as the other pages: a label, a line on what this is, the actions
+  const card = el('div', 'card watchlist-card');
+  const header = el('div', 'process-header watchlist-header');
+  const intro = el('div');
+  intro.append(el('div', 'label', 'Watchlist'),
+    el('div', 'process-meta', 'Listings you follow. Each is re-checked on its own: sooner after a change, less often while it stays the same. What changed is marked until you look at it.'));
+  const headActions = el('div', 'watchlist-head-actions');
   const seenAll = button('Mark all seen');
   const refreshButton = button('Refresh');
-  const headActions = el('div', 'watchlist-head-actions');
   headActions.append(seenAll, refreshButton);
-  const titleBlock = el('div');
-  titleBlock.append(title, summary);
-  head.append(titleBlock, headActions);
+  header.append(intro, headActions);
+  const summary = el('p', 'process-meta watchlist-summary');
+  summary.setAttribute('role', 'status');
   // which schedule does the checking (Tasks page), and whether it runs
-  const checksLine = el('p', 'watchlist-checks');
-  const list = el('ul', 'watchlist-items');
-  const empty = el('p', 'empty-state watchlist-empty', 'Nothing watched yet. Open a listing and press ☆ Watch: it is then re-checked on its own, sooner after a change and less often while it stays the same.');
-  root.replaceChildren(head, checksLine, list, empty);
-  let checks = null;
+  const checksLine = el('p', 'process-meta watchlist-checks');
+  const table = el('table', 'watchlist-table');
+  table.setAttribute('aria-label', 'Watchlist');
+  const thead = el('thead');
+  const headRow = el('tr');
+  for (const name of ['Listing', 'Price', 'Target', 'Status', 'Note', 'Checks', '']) headRow.append(el('th', '', name));
+  thead.append(headRow);
+  const tbody = el('tbody');
+  table.append(thead, tbody);
+  const wrap = el('div', 'tablewrap watchlist-tablewrap');
+  wrap.append(table);
+  const empty = el('p', 'empty-state watchlist-empty', 'Nothing watched yet. Open a listing and press ☆ Watch.');
+  card.append(header, summary, checksLine, wrap, empty);
+  root.replaceChildren(card);
 
   const api = (route, method = 'GET', body) => fetchJson(route, {
     method,
@@ -141,28 +159,29 @@ export function bindWatchlist({ root, fetchJson, onOpenListing = () => {}, canWr
     }
   }
 
-  function changeLine(item) {
-    const parts = [];
-    if (Number.isFinite(item.baselineAmount) && Number.isFinite(item.amount) && item.amount !== item.baselineAmount) {
-      const pct = Math.round(((item.amount - item.baselineAmount) / item.baselineAmount) * 100);
-      parts.push({ text: `${pct < 0 ? '↓' : '↑'} ${Math.abs(pct)}% since added (${item.baselinePrice})`, tone: pct < 0 ? 'good' : 'bad' });
+  // the chips: changed, the listing's state, the price since added, the target met
+  function chips(item) {
+    const out = [];
+    if (item.unseen) out.push(el('span', 'status error', 'changed'));
+    const state = String(item.listingStatus || '').toLowerCase();
+    if (state === 'sold') out.push(el('span', 'status sold', 'sold'));
+    else if (state === 'removed') out.push(el('span', 'status failed', 'removed'));
+    else if (state === 'pending_sale') out.push(el('span', 'status pending_sale', 'pending sale'));
+    if (Number.isFinite(item.targetPrice) && Number.isFinite(item.amount) && item.amount <= item.targetPrice && !['sold', 'removed'].includes(state)) {
+      out.push(el('span', 'status done', 'at target'));
     }
-    if (Number.isFinite(item.targetPrice) && Number.isFinite(item.amount) && item.amount <= item.targetPrice) {
-      parts.push({ text: 'at or under your target', tone: 'good' });
-    }
-    return parts;
+    if (item.status && item.status !== 'watching') out.push(el('span', `status ${item.status === 'bought' ? 'done' : item.status === 'passed' ? 'sold' : 'processing'}`, item.status));
+    return out;
   }
 
-  function statusChip(item) {
-    const status = String(item.listingStatus || '').toLowerCase();
-    if (status === 'sold') return el('span', 'watchlist-chip is-bad', 'Sold');
-    if (status === 'removed') return el('span', 'watchlist-chip is-bad', 'Removed');
-    if (status === 'pending_sale') return el('span', 'watchlist-chip is-warn', 'Pending sale');
-    return null;
+  function priceChange(item) {
+    if (!Number.isFinite(item.baselineAmount) || !Number.isFinite(item.amount) || item.amount === item.baselineAmount) return null;
+    const pct = Math.round(((item.amount - item.baselineAmount) / item.baselineAmount) * 100);
+    return el('span', `watchlist-change ${pct < 0 ? 'is-down' : 'is-up'}`, `${pct < 0 ? '↓' : '↑'} ${Math.abs(pct)}% since added (${item.baselinePrice})`);
   }
 
   function scheduleLine(item) {
-    if (item.autoChecked === false) return 'Not re-checked on its own (eBay listings are not opened by a browser)';
+    if (item.autoChecked === false) return 'Not re-checked on its own (eBay)';
     if (item.endedAt || !item.nextCheckAt) {
       return item.lastCheckedAt ? `Checked ${relative(item.lastCheckedAt)} · no more checks` : 'No more checks';
     }
@@ -183,71 +202,84 @@ export function bindWatchlist({ root, fetchJson, onOpenListing = () => {}, canWr
     }
   }
 
-  function itemNode(item) {
+  const cell = (label, className = '') => {
+    const td = el('td', className);
+    td.dataset.label = label;   // the column name, shown beside the value when rows stack on a phone
+    return td;
+  };
+
+  function rowNodes(item) {
     const writable = canWrite();
-    const node = el('li', `watchlist-item${item.unseen ? ' has-changes' : ''}${item.endedAt ? ' is-ended' : ''}`);
-    node.dataset.listingId = item.listingId;
+    const row = el('tr', `watchlist-item${item.unseen ? ' has-changes' : ''}${item.endedAt ? ' is-ended' : ''}`);
+    row.dataset.listingId = item.listingId;
 
-    const top = el('div', 'watchlist-item-top');
-    const open = button(item.title || `Listing ${item.listingId}`, 'link-button watchlist-item-title');
+    const listing = cell('Listing', 'watchlist-listing');
+    const open = button(cleanTitle(item.title) || `Listing ${item.listingId}`, 'link-button watchlist-item-title');
     open.addEventListener('click', () => onOpenListing(item.listingId));
-    const price = el('div', 'watchlist-item-price', item.price || '—');
-    top.append(open, price);
+    const meta = el('div', 'process-meta', [item.location.replace(/\s+(保存|Save)$/, ''), `added ${relative(item.addedAt)}`].filter(Boolean).join(' · '));
+    const chipRow = el('div', 'watchlist-chips');
+    chipRow.append(...chips(item));
+    listing.append(open, meta, chipRow);
 
-    const facts = el('div', 'watchlist-item-facts');
-    if (item.unseen) facts.append(el('span', 'watchlist-chip is-new', 'Changed'));
-    const chip = statusChip(item);
-    if (chip) facts.append(chip);
-    for (const part of changeLine(item)) facts.append(el('span', `watchlist-chip is-${part.tone}`, part.text));
-    if (item.location) facts.append(el('span', 'process-meta', item.location));
-    facts.append(el('span', 'process-meta watchlist-schedule', scheduleLine(item)));
+    const price = cell('Price', 'watchlist-item-price');
+    price.append(el('strong', '', item.price || '—'));
+    const change = priceChange(item);
+    if (change) price.append(change);
 
-    const controls = el('div', 'watchlist-item-controls');
+    const target = Object.assign(el('input'), { type: 'number', min: 0, step: 1, inputMode: 'numeric', placeholder: '—', value: item.targetPrice ?? '' });
+    target.setAttribute('aria-label', 'Target price');
+    target.disabled = !writable;
+    target.addEventListener('change', () => saveField(item, { targetPrice: target.value === '' ? null : Number(target.value) }, target));
+    const targetCell = cell('Target');
+    targetCell.append(target);
+
     const status = el('select');
     status.setAttribute('aria-label', 'Status');
     for (const [value, label] of STATUSES) status.append(new Option(label, value));
     status.value = item.status;
     status.disabled = !writable;
     status.addEventListener('change', () => saveField(item, { status: status.value }, status));
-    const target = Object.assign(el('input'), { type: 'number', min: 0, step: 1, inputMode: 'numeric', placeholder: 'Target', value: item.targetPrice ?? '' });
-    target.setAttribute('aria-label', 'Target price');
-    target.disabled = !writable;
-    target.addEventListener('change', () => saveField(item, { targetPrice: target.value === '' ? null : Number(target.value) }, target));
-    const note = Object.assign(el('input'), { type: 'text', maxLength: 500, placeholder: 'Note', value: item.note || '' });
+    const statusCell = cell('Status');
+    statusCell.append(status);
+
+    const note = Object.assign(el('input'), { type: 'text', maxLength: 500, placeholder: '—', value: item.note || '' });
     note.setAttribute('aria-label', 'Note');
     note.disabled = !writable;
     note.addEventListener('change', () => saveField(item, { note: note.value }, note));
-    const statusLabel = el('label', 'watchlist-field', 'Status');
-    statusLabel.append(status);
-    const targetLabel = el('label', 'watchlist-field', 'Target');
-    targetLabel.append(target);
-    const noteLabel = el('label', 'watchlist-field watchlist-note', 'Note');
-    noteLabel.append(note);
-    controls.append(statusLabel, targetLabel, noteLabel);
+    const noteCell = cell('Note', 'watchlist-note');
+    noteCell.append(note);
 
-    const actions = el('div', 'watchlist-item-actions');
+    const checksCell = cell('Checks', 'process-meta watchlist-schedule');
+    checksCell.textContent = scheduleLine(item);
+
+    const actionsCell = cell('', 'watchlist-actions');
     const history = button(openEvents.has(item.listingId) ? 'Hide history' : 'History');
     history.setAttribute('aria-expanded', String(openEvents.has(item.listingId)));
     const check = button('Check soon');
-    check.disabled = !writable || Boolean(item.endedAt);
-    check.title = 'Re-check this listing at the next round (within a few minutes)';
+    check.disabled = !writable || Boolean(item.endedAt) || item.autoChecked === false;
+    check.title = 'Re-check it at the next round of the watchlist schedule';
     const remove = button('Remove');
     remove.disabled = !writable;
-    actions.append(history, check, remove);
+    actionsCell.append(history, check, remove);
 
+    row.append(listing, price, targetCell, statusCell, noteCell, checksCell, actionsCell);
+
+    const historyRow = el('tr', 'watchlist-history-row');
+    historyRow.hidden = !openEvents.has(item.listingId);
+    const historyCell = el('td');
+    historyCell.colSpan = 7;
     const events = el('ol', 'watchlist-events');
-    events.hidden = !openEvents.has(item.listingId);
+    historyCell.append(events);
+    historyRow.append(historyCell);
+
     history.addEventListener('click', async () => {
       if (openEvents.has(item.listingId)) openEvents.delete(item.listingId);
       else openEvents.add(item.listingId);
-      if (openEvents.has(item.listingId)) {
-        await fillEvents(item, events);
-        if (item.unseen && writable) {
-          await api('/api/watchlist/seen', 'POST', { listingId: item.listingId }).catch(() => {});
-          item.unseen = 0;
-          watchState.counts = { ...watchState.counts, changed: Math.max(0, watchState.counts.changed - 1) };
-          watchState.notify();
-        }
+      if (openEvents.has(item.listingId) && item.unseen && writable) {
+        await api('/api/watchlist/seen', 'POST', { listingId: item.listingId }).catch(() => {});
+        item.unseen = 0;
+        watchState.counts = { ...watchState.counts, changed: Math.max(0, watchState.counts.changed - 1) };
+        watchState.notify();
       }
       render({ force: true });
     });
@@ -256,7 +288,7 @@ export function bindWatchlist({ root, fetchJson, onOpenListing = () => {}, canWr
       try {
         const { item: updated } = await api(`/api/watchlist/${encodeURIComponent(item.listingId)}/check`, 'POST');
         Object.assign(item, updated);
-        summary.textContent = 'It will be checked within a few minutes.';
+        summary.textContent = 'It will be checked at the next round of the watchlist schedule.';
         render({ force: true });
       } catch (error) {
         summary.textContent = error.message;
@@ -275,9 +307,7 @@ export function bindWatchlist({ root, fetchJson, onOpenListing = () => {}, canWr
       }
     });
     if (openEvents.has(item.listingId)) void fillEvents(item, events);
-
-    node.append(top, facts, controls, actions, events);
-    return node;
+    return [row, historyRow];
   }
 
   async function fillEvents(item, target) {
@@ -286,8 +316,7 @@ export function bindWatchlist({ root, fetchJson, onOpenListing = () => {}, canWr
       target.replaceChildren(...events.map((event) => {
         const row = el('li');
         const what = EVENT_LABELS[event.kind] || event.kind;
-        const change = event.kind === 'status' ? `${event.from} → ${event.to}`
-          : (event.from && event.to ? `${event.from} → ${event.to}` : event.to || '');
+        const change = event.from && event.to ? `${event.from} → ${event.to}` : event.to || '';
         row.append(el('span', 'watchlist-event-kind', what), el('span', '', [change, event.detail].filter(Boolean).join(' · ')),
           el('time', 'process-meta', relative(event.at)));
         return row;
@@ -303,20 +332,19 @@ export function bindWatchlist({ root, fetchJson, onOpenListing = () => {}, canWr
     const sig = JSON.stringify(items.map((item) => [item.listingId, item.price, item.listingStatus, item.status, item.targetPrice, item.note, item.unseen, item.nextCheckAt, item.lastCheckedAt]))
       + [...openEvents].join(',') + JSON.stringify(checks && [checks.ref, checks.enabled, checks.intervalMs]);
     if (!force && sig === lastSig) {
-      for (const line of list.querySelectorAll('.watchlist-schedule')) {
+      for (const line of tbody.querySelectorAll('.watchlist-schedule')) {
         const item = items.find((candidate) => candidate.listingId === line.closest('.watchlist-item')?.dataset.listingId);
         if (item) line.textContent = scheduleLine(item);
       }
       return;
     }
-    if (!force && list.contains(document.activeElement) && document.activeElement.matches('input, select')) return;
+    if (!force && tbody.contains(document.activeElement) && document.activeElement.matches('input, select')) return;
     lastSig = sig;
     const changed = items.filter((item) => item.unseen).length;
-    summary.textContent = items.length
-      ? `${items.length} watched${changed ? ` · ${changed} changed` : ''} · each is re-checked on its own: sooner after a change, less often while quiet`
-      : '';
+    summary.textContent = items.length ? `${items.length} watched${changed ? ` · ${changed} changed` : ''}` : '';
     seenAll.disabled = !changed || !canWrite();
-    list.replaceChildren(...items.map(itemNode));
+    tbody.replaceChildren(...items.flatMap(rowNodes));
+    wrap.hidden = !items.length;
     empty.hidden = items.length > 0;
     renderChecks();
   }
@@ -326,9 +354,10 @@ export function bindWatchlist({ root, fetchJson, onOpenListing = () => {}, canWr
   function renderChecks() {
     checksLine.replaceChildren();
     checksLine.hidden = !items.length;
+    checksLine.classList.remove('is-off');
     if (!items.length) return;
     if (!checks) {
-      checksLine.className = 'watchlist-checks is-off';
+      checksLine.classList.add('is-off');
       checksLine.append('Checks are off: there is no watchlist schedule. ');
       const make = button('Make the schedule');
       make.disabled = !canWrite();
@@ -346,12 +375,11 @@ export function bindWatchlist({ root, fetchJson, onOpenListing = () => {}, canWr
       return;
     }
     const minutes = Math.round((checks.intervalMs || 0) / 60_000);
-    checksLine.className = `watchlist-checks${checks.enabled ? '' : ' is-off'}`;
+    if (!checks.enabled) checksLine.classList.add('is-off');
     checksLine.append(checks.enabled
       ? `Checked by the schedule ${checks.ref}: every ${minutes} min it queues the due listings (up to ${checks.maxItems}) as resolve tasks. `
       : `Checks are paused: the schedule ${checks.ref} is turned off. `);
-    const link = Object.assign(el('a', '', 'Open in Tasks'), { href: '#/tasks' });
-    checksLine.append(link);
+    checksLine.append(Object.assign(el('a', '', 'Open in Tasks'), { href: '#/tasks' }));
   }
 
   seenAll.addEventListener('click', async () => {

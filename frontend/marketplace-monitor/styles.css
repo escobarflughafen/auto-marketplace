@@ -3917,9 +3917,23 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   min-width: 10rem;
 }
 .task-queue-form input,
-.task-queue-form select {
+.task-queue-form select,
+.task-queue-form textarea {
   min-height: 36px;
 }
+/* the query: one line for keywords, several (monospace) for a KQL query */
+.task-queue-form textarea[name="query"] {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+  line-height: 1.4;
+}
+.task-queue-form textarea[name="query"].is-kql {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+.task-queue-form .task-query-field { flex: 1 1 18rem; }
 .task-queue-form button {
   min-height: 36px;
   padding: 6px 14px;
@@ -6008,7 +6022,7 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   gap: 12px 14px;
   align-items: end;
   margin: 0;
-  padding: 16px;
+  padding: 0;   /* the dialog pads */
   border: 0;
   border-radius: 0;
   background: none;
@@ -6016,12 +6030,22 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .schedule-edit-dialog .task-queue-form label { min-width: 0; }
 .schedule-edit-dialog .task-queue-form label:first-child { flex: none; }
 .schedule-edit-dialog .task-queue-form input,
-.schedule-edit-dialog .task-queue-form select { width: 100%; box-sizing: border-box; }
+.schedule-edit-dialog .task-queue-form select,
+.schedule-edit-dialog .task-queue-form textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+.schedule-edit-dialog .task-queue-form .task-label-field { grid-column: span 2; }
+.schedule-edit-dialog .task-queue-form .task-edit-preview { grid-column: 1 / -1; order: 9; }
 /* search words get the full width: seed lists are long */
 .schedule-edit-dialog .task-queue-form .task-query-field { grid-column: 1 / -1; }
 .schedule-edit-dialog .task-queue-form .task-load-hint { grid-column: 1 / -1; order: 10; }
 .schedule-edit-dialog .task-queue-form button[type="submit"] { grid-column: 3; order: 11; }
 .schedule-edit-dialog .task-queue-form [data-task-cancel-edit] { grid-column: 4; order: 12; }
+/* phones: two columns, the long fields and Save across both */
+@media (max-width: 720px) {
+  .schedule-edit-dialog .task-queue-form,
+  .schedule-edit-dialog .task-queue-form.is-editing { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .schedule-edit-dialog .task-queue-form button[type="submit"],
+  .schedule-edit-dialog .task-queue-form [data-task-cancel-edit] { grid-column: 1 / -1; }
+}
 .task-load-hint { flex-basis: 100%; margin: 0; }
 .task-load-hint:empty { display: none; }
 .task-load-hint.is-heavy { color: var(--bad, #b42318); font-weight: 600; }
@@ -6300,65 +6324,92 @@ dialog.modal > .history-dialog-body {
   text-align: center;
 }
 .tab-badge[hidden] { display: none; }
-.watchlist { display: grid; gap: 12px; }
-.watchlist-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px; }
-.watchlist-title { margin: 0; font-size: 18px; }
-.watchlist-summary { margin: 2px 0 0; }
-.watchlist-head-actions { display: flex; gap: 8px; }
-.watchlist-checks { margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-panel); font-size: 13px; }
-.watchlist-checks.is-off { border-color: var(--warm); color: var(--warm); }
+.watchlist-card { display: grid; gap: 10px; padding: 14px; min-width: 0; }
+.watchlist-head-actions { display: flex; flex: 0 0 auto; gap: 8px; }
+.watchlist-summary { margin: 0; }
+.watchlist-summary:empty { display: none; }
+.watchlist-checks { margin: 0; }
 .watchlist-checks[hidden] { display: none; }
+.watchlist-checks.is-off { color: var(--warm); font-weight: 600; }
 .watchlist-checks button { margin-left: 6px; }
-.watchlist-items { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
-.watchlist-item {
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-left: 4px solid var(--line);
-  border-radius: var(--radius-panel);
-}
-.watchlist-item.has-changes { border-left-color: var(--bad); }
-.watchlist-item.is-ended { opacity: 0.72; }
-.watchlist-item-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
+.watchlist-tablewrap[hidden] { display: none; }
+.watchlist-table { width: 100%; min-width: 0; }
+.watchlist-table td { vertical-align: top; }
+.watchlist-table th:nth-child(3), .watchlist-table td:nth-child(3) { width: 7rem; }
+.watchlist-table th:nth-child(4), .watchlist-table td:nth-child(4) { width: 9rem; }
+.watchlist-table th:nth-child(6), .watchlist-table td:nth-child(6) { width: 12rem; }
+.watchlist-table input,
+.watchlist-table select { width: 100%; box-sizing: border-box; }
+.watchlist-item.has-changes > td { background: var(--accent-soft); }
+.watchlist-item.is-ended > td { color: var(--muted); }
 .watchlist-item-title {
-  min-width: 0;
   padding: 0;
   border: 0;
   background: none;
   color: var(--ink);
-  font-size: 15px;
   font-weight: 700;
   text-align: left;
   overflow-wrap: anywhere;
   cursor: pointer;
 }
 .watchlist-item-title:hover { text-decoration: underline; }
-.watchlist-item-price { flex: 0 0 auto; font-size: 16px; font-weight: 700; white-space: nowrap; }
-.watchlist-item-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
-.watchlist-chip {
-  padding: 1px 7px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.watchlist-chip.is-new { color: #fff; background: var(--bad); border-color: var(--bad); }
-.watchlist-chip.is-good { color: var(--good); border-color: currentColor; }
-.watchlist-chip.is-bad { color: var(--bad); border-color: currentColor; }
-.watchlist-chip.is-warn { color: var(--warm); border-color: currentColor; }
-.watchlist-item-controls { display: grid; grid-template-columns: 9rem 8rem minmax(0, 1fr); gap: 8px; }
-.watchlist-field { display: grid; gap: 3px; margin: 0; color: var(--muted); font-size: 12px; font-weight: 600; }
-.watchlist-field input,
-.watchlist-field select { width: 100%; box-sizing: border-box; }
-.watchlist-item-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.watchlist-events { display: grid; gap: 4px; margin: 0; padding: 8px 0 0; border-top: 1px solid var(--line); list-style: none; font-size: 13px; }
-.watchlist-events[hidden] { display: none; }
+.watchlist-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.watchlist-chips:empty { display: none; }
+.watchlist-item-price strong { display: block; white-space: nowrap; }
+.watchlist-change { display: block; font-size: 12px; }
+.watchlist-change.is-down { color: var(--good); }
+.watchlist-change.is-up { color: var(--bad); }
+.watchlist-actions { white-space: nowrap; }
+.watchlist-actions button + button { margin-left: 6px; }
+.watchlist-history-row[hidden] { display: none; }
+.watchlist-history-row > td { background: var(--fill); }
+.watchlist-events { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
 .watchlist-events li { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .watchlist-event-kind { font-weight: 700; }
+/* phones: each listing a block, its fields labelled by their column */
 @media (max-width: 720px) {
-  .watchlist-item-controls { grid-template-columns: 1fr 1fr; }
-  .watchlist-note { grid-column: 1 / -1; }
+  .watchlist-table thead { display: none; }
+  .watchlist-table, .watchlist-table tbody { display: block; }
+  .watchlist-table tr.watchlist-item { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .watchlist-table tr.watchlist-item > td { display: grid; gap: 2px; width: auto; padding: 0; border: 0; }
+  .watchlist-table tr.watchlist-item > td[data-label]:not([data-label=""])::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+  }
+  .watchlist-table td.watchlist-listing,
+  .watchlist-table td.watchlist-note,
+  .watchlist-table td.watchlist-schedule,
+  .watchlist-table td.watchlist-actions { grid-column: 1 / -1; }
+  .watchlist-table td.watchlist-listing::before { display: none; }
+  .watchlist-table tr.watchlist-history-row { display: block; }
+  .watchlist-table tr.watchlist-history-row > td { display: block; }
+  .watchlist-actions { white-space: normal; display: flex; gap: 6px; }
+  .watchlist-actions button { flex: 1 1 0; width: auto; min-width: 0; }
+  .watchlist-actions button + button { margin-left: 0; }
+  .watchlist-item.has-changes > td { background: transparent; }
+  .watchlist-table tr.watchlist-item.has-changes { background: var(--accent-soft); padding-left: 8px; padding-right: 8px; }
 }
+
+/* the check of a schedule edit: what changes, what is wrong, what it would cover */
+.task-edit-preview {
+  flex-basis: 100%;
+  display: grid;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+  font-size: 13px;
+}
+.task-edit-preview[hidden] { display: none; }
+.task-edit-preview p { margin: 0; }
+.task-edit-preview.is-error { border-color: var(--bad); }
+.task-edit-preview.is-stale { opacity: 0.7; }
+.task-edit-heading { font-weight: 700; }
+.task-edit-changes { display: grid; gap: 2px; margin: 0; padding-left: 18px; }
+.task-edit-from { color: var(--muted); text-decoration: line-through; overflow-wrap: anywhere; }
+.task-edit-to { overflow-wrap: anywhere; }
+.task-edit-error { color: var(--bad); font-weight: 600; }
+.task-edit-stale { color: var(--warm); font-weight: 600; }

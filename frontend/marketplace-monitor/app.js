@@ -1,14 +1,14 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=modals-20261216';
+import { bindTaskQueue } from './task-queue.js?v=editor-20261217';
 import { installModalFocus } from './modal-shell.js?v=modals-20261216';
 import { auditFilterLabel, auditListParams, auditRouteHash, hasAuditListFilter, parseAuditRoute } from './audit-route.js?v=audit-links-20261208';
 import { bindLocalWorkers } from './local-workers.js?v=stable-refresh-20261210';
 import { bindBrowserHealth } from './browser-health.js?v=ebay-tasks-20261212';
 import { refreshLocalRows } from './stable-table.js?v=stable-refresh-20261210';
 import { mergeWorkerRoster, rosterActions, rosterProfiles, rosterState, rosterType } from './workers-roster.js?v=worker-type-20261208';
-import { createListingsViewer } from './listings-viewer.js?v=watchlist-20261217';
+import { createListingsViewer } from './listings-viewer.js?v=editor-20261217';
 import { openSavedQueriesYaml } from './saved-queries-yaml.js?v=modals-20261216';
-import { bindWatchlist, bindWatchlistBadge } from './watchlist.js?v=watchlist-20261217';
+import { bindWatchlist, bindWatchlistBadge } from './watchlist.js?v=editor-20261217';
 import { bindArrowNavigation, fetchListingDescription, isTopDialog, stepListItem, stepTableRow } from './modal-nav.js?v=arrow-nav-20261208';
 import {
   listingDisplayTitle,

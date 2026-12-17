@@ -289,7 +289,8 @@
     "collapseRgResolveBatchesIntoOne": "Collapse RG- resolve batches into one summary row",
     "grouped": "Grouped",
     "watchlist": "Watchlist",
-    "watchlistDueChecks": "Watchlist (due checks)"
+    "watchlistDueChecks": "Watchlist (due checks)",
+    "shownInTheListsOptional": "Shown in the lists (optional)"
   },
   "common": {
     "m": "M",

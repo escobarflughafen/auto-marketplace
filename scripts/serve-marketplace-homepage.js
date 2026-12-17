@@ -136,6 +136,8 @@ const { INACTIVE_STATUSES, classifyListingUrl, detailMediaItems, sharedListingCo
 const { EBAY_ITEM_URL, EBAY_LISTING_ID, buildEbayTask, ebayDetailRecord, isEbayStrategy, startEbayTaskWorker } = require('./marketplace-ebay-tasks');
 const { buildItemTaskRequest } = require('./marketplace-item-tasks');
 const { exportSavedQueriesYaml, parseSavedQueriesYaml, planSavedQueryDiff, planHasChanges } = require('./marketplace-saved-queries-yaml');
+const { looksLikeLiteKql } = require('./lite-kql-parser');
+const { planLiteKql } = require('./lite-kql-planner');
 const { createWatchlistStore, createWatchlistHook, WATCHLIST_SCOPE, SCHEDULE_DEFAULTS: WATCHLIST_SCHEDULE } = require('./marketplace-watchlist-store');
 const { createEbayBrowseClient } = require('./ebay-browse-client');
 const { planUrlIntake } = require('./marketplace-url-intake');
@@ -5726,6 +5728,59 @@ function createServer(options) {
     ensure: ensureWatchlistSchedule,
   };
 
+  // The look at a task before it is saved (an edit's check, and every save):
+  // -> { errors: what would stop it running, facts: what it would cover now }
+  async function checkMarketplaceTask(task) {
+    const payload = task?.payload || {};
+    const errors = [];
+    const facts = [];
+    const count = async (query) => (await countListingsWithStore(listingReadStore, query));
+    const plural = (n, word) => `${Number(n).toLocaleString('en-US')} ${word}${Number(n) === 1 ? '' : 's'}`;
+    if (task?.strategy === 'resolve_query') {
+      const scope = String(payload.scope || 'unresolved');
+      const cap = Number(payload.maxItems) || 50;
+      if (scope === WATCHLIST_SCOPE) {
+        const due = await watchlistStore.listDue({ limit: cap });
+        const { total } = await watchlistStore.counts();
+        facts.push(`${plural(total, 'watched listing')}, ${due.length.toLocaleString('en-US')} due for a check now (up to ${cap} a round).`);
+        return { errors, facts };
+      }
+      const query = String(payload.query || '').trim();
+      if (!query) return { errors: ['A resolve query needs a KQL query (or the watchlist scope).'], facts };
+      if (looksLikeLiteKql(query)) {
+        const diagnostics = (planLiteKql(query).diagnostics || []).filter((item) => item.severity === 'error');
+        for (const item of diagnostics) errors.push(`The query: ${item.message}`);
+        if (errors.length) return { errors, facts };
+      }
+      const matched = await count(query);
+      if (matched.error) {
+        errors.push(`The query could not run: ${matched.error}`);
+        return { errors, facts };
+      }
+      facts.push(`The query matches ${plural(matched.total, 'listing')}.`);
+      if (scope === 'unresolved') {
+        const ids = await getListingIdsByQueryAsync(db, { query, backlogOnly: true, limit: cap });
+        facts.push(`A run now would resolve ${ids.length.toLocaleString('en-US')} not yet resolved (up to ${cap} a run).`);
+      } else if (scope === 'recheck') {
+        facts.push(`Each run re-checks the due ones among them (up to ${cap}).`);
+      } else {
+        facts.push(`Each run resolves up to ${cap} of them${scope === 'force' ? ', even ones resolved in the last day' : ''}.`);
+      }
+      return { errors, facts };
+    }
+    // a search or explore: how many collected listings mention each keyword (up to five of them)
+    const seeds = Array.isArray(payload.seedQueries) && payload.seedQueries.length
+      ? payload.seedQueries
+      : [payload.query || (Array.isArray(payload.adapterArgs) ? payload.adapterArgs[payload.adapterArgs.indexOf('--query') + 1] : '')];
+    const keywords = seeds.map((seed) => String(seed || '').trim()).filter((seed) => seed && !seed.includes('"')).slice(0, 5);
+    const counted = await Promise.all(keywords.map((keyword) => count(`listings | where title contains "${keyword}"`)));
+    keywords.forEach((keyword, index) => {
+      const { total, error } = counted[index];
+      if (!error) facts.push(`"${keyword}": ${plural(total, 'collected listing')} ${total === 1 ? 'mentions' : 'mention'} it so far.`);
+    });
+    return { errors, facts };
+  }
+
   async function submitResolveTasks(listingIds, { force = false, batch = '', groupId = '', groupLabel = '', scheduleId = null, origin = null } = {}) {
     const ids = normalizeListingIds(listingIds);
     if (ids.length > RESOLVE_BATCH_MAX) {
@@ -5822,6 +5877,7 @@ function createServer(options) {
     writeJson,
     writeAuthError,
     buildTask: buildMarketplaceTask,
+    checkTask: checkMarketplaceTask,
     // a task's events are the listing events recorded under its ID as the run ID
     listTaskEvents: (taskId) => (db.pool
       ? db.stores.workerEvents.listRunEvents(taskId, { limit: 1000 })

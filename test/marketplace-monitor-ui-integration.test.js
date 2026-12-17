@@ -489,7 +489,10 @@ test('Tasks page queues and schedules every kind, edits and deletes schedules, a
       if (method === 'PATCH') {
         const schedule = schedules.find((entry) => entry.id === id);
         if (typeof body.enabled === 'boolean') schedule.enabled = body.enabled;
-        else {
+        else if (body.dryRun) {
+          // the edit's check: nothing saved
+          return route.fulfill({ json: { ok: true, dryRun: true, errors: [], facts: [], changes: [{ field: 'query', from: schedule.task.payload.query, to: body.query }] } });
+        } else {
           edits.push(body);
           Object.assign(schedule, { intervalMs: body.intervalSeconds * 1000, label: body.query, task: { strategy: body.kind, payload: { query: body.query } } });
         }
@@ -534,6 +537,10 @@ test('Tasks page queues and schedules every kind, edits and deletes schedules, a
     await page.getByLabel('Interval unit').selectOption('604800');
     await page.getByLabel('Next run', { exact: true }).fill('2030-06-01T10:15');
     const runAt = await page.evaluate(() => new Date('2030-06-01T10:15').toISOString());
+    // checked first, then saved
+    await page.getByRole('button', { name: 'Check changes' }).click();
+    await page.locator('.task-edit-changes').waitFor();
+    assert.equal(edits.length, 0, 'a check saves nothing');
     await page.getByRole('button', { name: 'Save changes' }).click();
     const edited = page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'Mamiya 7' });
     await edited.waitFor();
@@ -1188,8 +1195,15 @@ test('editing a schedule on a wide screen opens a dialog with its next run, mark
     await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
     await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [], schedules, timeline: { attempts: [] }, workers: [], canWrite: true } }));
     await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [], total: 0, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+    const checks = [];
     await page.route(/\/api\/task-schedules(?:\/[^?]+)?\?/, (route) => {
-      patches.push(route.request().postDataJSON());
+      const body = route.request().postDataJSON();
+      if (body.dryRun) {
+        checks.push(body);
+        return route.fulfill({ json: { ok: true, dryRun: true, errors: [], facts: ['"pentax 67": 1,234 collected listings mention it so far.'],
+          changes: [{ field: 'walks', from: 1, to: 0 }, { field: 'every', from: '15m', to: '1h' }] } });
+      }
+      patches.push(body);
       return route.fulfill({ json: { updated: true } });
     });
     await page.goto(`${baseUrl}/?token=test-token#/tasks`);
@@ -1215,6 +1229,19 @@ test('editing a schedule on a wide screen opens a dialog with its next run, mark
     assert.equal(await load.evaluate((el) => el.classList.contains('is-heavy')), true, 'heavy Facebook load is flagged');
     await dialog.getByLabel('Schedule', { exact: true }).selectOption('3600');
 
+    // an edit is checked before it is saved: what changes, and what it covers
+    await dialog.getByRole('button', { name: 'Check changes' }).click();
+    const preview = dialog.locator('.task-edit-preview');
+    await preview.locator('.task-edit-changes').waitFor();
+    assert.match(await preview.innerText(), /2 changes[\s\S]*Related-title walks: 1 → 0[\s\S]*Repeats: 15m → 1h[\s\S]*1,234 collected listings mention it/);
+    assert.equal(checks.length, 1);
+    assert.equal(patches.length, 0, 'a check saves nothing');
+    // a change after the check asks for a new one
+    await dialog.getByLabel('Schedule', { exact: true }).selectOption('14400');
+    await dialog.getByRole('button', { name: 'Check changes' }).waitFor();
+    assert.match(await preview.innerText(), /Changed since the check/);
+    await dialog.getByLabel('Schedule', { exact: true }).selectOption('3600');
+    await dialog.getByRole('button', { name: 'Check changes' }).click();
     await dialog.getByRole('button', { name: 'Save changes' }).click();
     await page.waitForFunction(() => !document.querySelector('[data-schedule-dialog]').open);
     assert.equal(patches.length, 1);
@@ -1587,7 +1614,7 @@ test('the Tasks form queues an eBay search or explore, with a max price and no F
     assert.equal(await form.locator('input[name=maxPrice]').isVisible(), true, 'eBay has a max price');
     assert.equal(await form.locator('input[name=area]').isVisible(), false, 'no Facebook area for eBay');
     assert.equal(await form.locator('select[name=kind] option[value="homepage"]').evaluate((option) => option.disabled), true, 'eBay has no feed');
-    await form.locator('input[name=query]').fill('mamiya rz67');
+    await form.locator('[name=query]').fill('mamiya rz67');
     await form.locator('input[name=maxPrice]').fill('1500');
     await form.locator('button[type=submit]').click();
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -1595,7 +1622,7 @@ test('the Tasks form queues an eBay search or explore, with a max price and no F
 
     await form.locator('select[name=kind]').selectOption('explore');
     assert.equal(await form.locator('input[name=randomWalksBetweenSeeds]').isVisible(), true);
-    await form.locator('input[name=query]').fill('pentax 67, mamiya 7');
+    await form.locator('[name=query]').fill('pentax 67, mamiya 7');
     await form.locator('input[name=randomWalksBetweenSeeds]').fill('2');
     await form.locator('button[type=submit]').click();
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -1728,7 +1755,7 @@ test('a listing pane queues a search or explore for its item, and a task becomes
     const form = page.locator('form.task-queue-form');
     assert.equal(await form.locator('select[name="marketplace"]').inputValue(), 'facebook');
     assert.equal(await form.locator('select[name="kind"]').inputValue(), 'explore');
-    assert.equal(await form.locator('input[name="query"]').inputValue(), 'pentax 67ii');
+    assert.equal(await form.locator('[name="query"]').inputValue(), 'pentax 67ii');
     assert.equal(await form.locator('input[name="maxItems"]').inputValue(), '20');
     assert.equal(await form.locator('select[name="frequency"]').inputValue(), '86400', 'starts daily');
     assert.equal(await form.locator('button[type="submit"]').textContent(), 'Save schedule');
@@ -2167,12 +2194,14 @@ test('a listing is watched from its pane, and the Watchlist shows what changed, 
       await page.goto(`${baseUrl}/?token=test-token#/watchlist`);
       const card = page.locator('.watchlist-item[data-listing-id="mock-listing-01"]');
       await card.waitFor();
-      assert.match(await card.locator('.watchlist-item-price').innerText(), /1,700/);
-      const facts = await card.locator('.watchlist-item-facts').innerText();
-      assert.match(facts, /Changed/);
-      assert.match(facts, /↓ 15% since added \(CA\$ 2,000\)/);
-      assert.match(facts, /at or under your target/);
-      assert.match(facts, /Checked 1h ago · next in 1h/);
+      const price = await card.locator('.watchlist-item-price').innerText();
+      assert.match(price, /1,700/);
+      assert.match(price, /↓ 15% since added \(CA\$ 2,000\)/);
+      const chipsText = await card.locator('.watchlist-chips').innerText();
+      assert.match(chipsText, /changed/);
+      assert.match(chipsText, /at target/);
+      assert.match(await card.locator('.watchlist-schedule').innerText(), /Checked 1h ago · next in 1h/);
+      assert.equal(await card.locator('.watchlist-chips .status').first().getAttribute('class'), 'status error', 'the app\'s own status chips');
       assert.ok(await card.evaluate((node) => node.classList.contains('has-changes')));
       // the checks are the Tasks page's schedule, named and linked
       assert.match(await page.locator('.watchlist-checks').innerText(), /Checked by the schedule S-WATCH1: every 15 min it queues the due listings \(up to 20\) as resolve tasks\. Open in Tasks/);
@@ -2198,6 +2227,58 @@ test('a listing is watched from its pane, and the Watchlist shows what changed, 
       await page.close();
       item.unseen = 1;
       item.status = 'watching';
+    }
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('a resolve query schedule opens in the editor with its own KQL and label, on a phone as on a wide screen', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const kql = 'listings | where title contains "pentax"\n  and status == "pending"\n| sort by first_seen_at desc';
+  const schedules = [{
+    id: 's-rq', ref: 'RQ-QUER01', label: 'Pentax lenses backlog',
+    task: { strategy: 'resolve_query', taskType: 'resolve_backlog_listing', payload: { kind: 'resolve_query', query: kql, scope: 'unresolved', maxItems: 40, workflowLabel: 'Pentax lenses backlog' } },
+    intervalMs: 14_400_000, nextRunAt: new Date(Date.now() + 7_200_000).toISOString(), enabled: true, latestTask: { status: 'succeeded' },
+  }];
+  try {
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      const page = await browser.newPage({ viewport });
+      page.setDefaultTimeout(6_000);
+      const sent = [];
+      await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+      await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [], schedules, timeline: { attempts: [] }, workers: [], canWrite: true } }));
+      await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [], total: 0, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+      await page.route(/\/api\/task-schedules\/s-rq/, (route) => {
+        const body = route.request().postDataJSON();
+        sent.push(body);
+        if (body.dryRun) return route.fulfill({ json: { ok: false, dryRun: true, changes: [{ field: 'query', from: kql, to: body.query }], errors: ['The query: Unknown field "nosuch" for listings.'], facts: [] } });
+        return route.fulfill({ json: { updated: true } });
+      });
+      await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+      await page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'RQ-QUER01' }).getByRole('button', { name: 'Edit' }).click();
+      const dialog = page.locator('[data-schedule-dialog]');
+      const query = dialog.getByLabel('KQL query');
+      await query.waitFor();
+      assert.equal(await query.inputValue(), kql, `${viewport.width}px: its own query, every line`);
+      assert.equal(await dialog.getByLabel('Label').inputValue(), 'Pentax lenses backlog');
+      assert.equal(await dialog.evaluate((node) => node.open), true, `${viewport.width}px: edited in the dialog`);
+      // a query that cannot run is shown by the check, and there is nothing to save
+      await query.fill('listings | where nosuch == 1');
+      await dialog.getByRole('button', { name: 'Check changes' }).click();
+      await dialog.locator('.task-edit-error').waitFor();
+      assert.match(await dialog.locator('.task-edit-error').innerText(), /Unknown field "nosuch"/);
+      assert.equal(await dialog.getByRole('button', { name: 'Check changes' }).isVisible(), true, 'still Check, not Save');
+      assert.equal(sent.filter((body) => !body.dryRun).length, 0);
+      assert.equal(sent[0].label, 'Pentax lenses backlog', 'the label goes with the edit');
+      assert.ok(await page.evaluate(() => {
+        const node = document.querySelector('[data-schedule-dialog]');
+        return node.getBoundingClientRect().right <= innerWidth && node.scrollWidth <= node.clientWidth + 1;
+      }), `${viewport.width}px: the editor fits`);
+      await page.close();
     }
   } finally {
     await browser.close();

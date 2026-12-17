@@ -430,6 +430,15 @@ function comparableEntry(entry) {
   return out;
 }
 
+// What an edit of one schedule changes, field by field: [{ field, from, to }]
+function scheduleChanges(beforeSchedule, afterSchedule) {
+  const before = comparableEntry(scheduleToEntry(beforeSchedule));
+  const after = comparableEntry(scheduleToEntry(afterSchedule));
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])]
+    .filter((field) => field !== 'enabled' && JSON.stringify(before[field]) !== JSON.stringify(after[field]))
+    .map((field) => ({ field, from: before[field] ?? null, to: after[field] ?? null }));
+}
+
 function planScheduleDiff(existingSchedules = [], desiredEntries = [], { prune = false } = {}) {
   const existingByKey = new Map();
   for (const sched of existingSchedules) {
@@ -482,4 +491,5 @@ module.exports = {
   parseSchedulesYaml,
   scheduleEntryToApiBody,
   planScheduleDiff,
+  scheduleChanges,
 };
