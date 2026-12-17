@@ -1007,13 +1007,17 @@ test('while selecting, a click anywhere on a row marks it instead of opening it'
     const count = () => page.locator('#selectedListingsCount').textContent();
 
     // the title cell, another cell, and the row's checkbox all mark the same way
+    const checked = row.locator('.listing-row-checkbox:checked');
+    const counted = (text) => page.waitForFunction((want) => document.querySelector('#selectedListingsCount')?.textContent === want, text);
     await row.locator('.title-cell').click();
-    assert.equal(await box.isChecked(), true, 'title click marks the row');
-    assert.equal(await count(), '1 selected');
+    await checked.waitFor();   // the title click marks the row
+    await counted('1 selected');
     await row.locator('.tabulator-cell[tabulator-field="numeric_price"]').click();
-    assert.equal(await box.isChecked(), false, 'a second click on another cell unmarks it');
+    await checked.waitFor({ state: 'detached' });   // a second click on another cell unmarks it
     await box.click();
-    assert.equal(await box.isChecked(), true, 'the checkbox marks it too');
+    await checked.waitFor();   // the checkbox marks it too
+    await counted('1 selected');
+    assert.equal(await box.isChecked(), true);
     assert.equal(await count(), '1 selected');
     assert.equal(await page.locator('#snapshotPanel').isHidden(), true, 'no row opened while selecting');
 
@@ -1381,14 +1385,13 @@ test('a task and a resolve batch have their own address, and a batch task leads 
       const found = children.find((entry) => route.request().url().includes(`/api/tasks/${entry.task.taskId}?`));
       return route.fulfill({ json: { task: found, attempts: [], events: [] } });
     });
-    const hash = () => page.evaluate(() => decodeURIComponent(location.hash));
     const details = page.getByRole('dialog', { name: 'Task details' });
 
     await page.goto(`${baseUrl}/?token=test-token#/tasks`);
     await page.getByRole('tab', { name: 'Task History' }).click();
     await page.getByRole('table', { name: 'Tasks' }).getByText('Filtered (2)').first().click();
     await details.getByText('RG-6PR9OR Filtered (2)').waitFor();
-    assert.equal(await hash(), '#/tasks/batches/RG-6PR9OR');
+    await page.waitForFunction(() => location.hash === '#/tasks/batches/RG-6PR9OR');
     // the ref keeps its own column: nothing spills into the task title
     const ref = details.locator('.task-group-children-table tbody tr td:first-child').first();
     assert.ok(await ref.evaluate((cell) => cell.scrollWidth <= cell.clientWidth), 'ref fits its column');
@@ -1397,11 +1400,11 @@ test('a task and a resolve batch have their own address, and a batch task leads 
     // a task of the batch: its own address, and a way back to the batch
     await details.getByText('FD-QZ0001').click();
     await details.getByText('FD-QZ0001 Resolve Mamiya ZE-2 Quartz').waitFor();
-    assert.equal(await hash(), '#/tasks/FD-QZ0001');
+    await page.waitForFunction(() => location.hash === '#/tasks/FD-QZ0001');
     await details.getByText('Resolve batch RG-6PR9OR · Filtered (2) (from Listings)').waitFor();
     await details.getByRole('button', { name: 'Back to resolve batch RG-6PR9OR' }).click();
     await details.getByText('RG-6PR9OR Filtered (2)').waitFor();
-    assert.equal(await hash(), '#/tasks/batches/RG-6PR9OR');
+    await page.waitForFunction(() => location.hash === '#/tasks/batches/RG-6PR9OR');
 
     // the browser's Back does the same
     await details.getByText('FD-QZ0002').click();
@@ -1411,7 +1414,7 @@ test('a task and a resolve batch have their own address, and a batch task leads 
     // closing leaves the address where it was before the batch
     await details.getByRole('button', { name: 'Close' }).click();
     await page.waitForFunction(() => location.hash === '#/tasks');
-    assert.equal(await details.isVisible(), false);
+    await details.waitFor({ state: 'hidden' });
 
     // the addresses open on their own: a task by its ref, and a batch
     await page.goto(`${baseUrl}/?token=test-token#/tasks/FD-QZ0001`);
@@ -1420,6 +1423,7 @@ test('a task and a resolve batch have their own address, and a batch task leads 
     await page.waitForFunction(() => location.hash === '#/tasks');
     await page.goto(`${baseUrl}/?token=test-token#/tasks/batches/RG-6PR9OR`);
     await details.getByText('RG-6PR9OR').first().waitFor();
+    await details.locator('.task-group-children-table tbody tr').nth(1).waitFor();
     assert.equal(await details.locator('.task-group-children-table tbody tr').count(), 2);
   } finally {
     await browser.close();
@@ -1892,10 +1896,13 @@ test('a task\'s details head leaves the title its width on a phone and a wide sc
       await details.evaluate((dialog) => { dialog.scrollTop = 0; });
       await page.waitForFunction(() => !document.querySelector('.task-details-sticky')?.classList.contains('is-compact'));
       await head.getByRole('button', { name: 'Close' }).click();
+      // closing writes #/tasks; let it land so it cannot close the batch opened next
+      await page.waitForFunction(() => location.hash === '#/tasks');
+      await details.waitFor({ state: 'hidden' });
 
       // a resolve batch with a long name: the same head
       await page.goto(`${baseUrl}/?token=test-token#/tasks/batches/RG-LONG01`);
-      await details.locator('.task-group-children-table').getByText('FD-LONG001').waitFor();
+      await details.locator('.task-group-children-table').getByText('FD-LONG001').waitFor({ timeout: 15_000 });
       const batch = await measure(details);
       assert.ok(batch.titleShare > 0.7, `${viewport.width}px: the batch title has ${Math.round(batch.titleShare * 100)}% of the head`);
       assert.ok(batch.titleLines <= 2, `${viewport.width}px: the batch title is ${batch.titleLines} lines`);
@@ -1904,6 +1911,103 @@ test('a task\'s details head leaves the title its width on a phone and a wide sc
       await page.close();
     }
   }
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('the saved views open as YAML from the overview, are checked before applying, and the tiles refresh after', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const yaml = [
+    'version: 1',
+    'queries:',
+    '  - key: saved-pentax-67',
+    '    label: PENTAX 67',
+    '    pinned: true',
+    '    query: |',
+    '      listings | where title contains "pentax 67"',
+    '',
+  ].join('\n');
+  const posts = [];
+  let summaries = 0;
+  let savedListReads = 0;
+  try {
+    await page.route(/\/api\/summary/, (route) => {
+      summaries += 1;
+      return route.fulfill({ json: {
+        totalRows: 10,
+        queueCounts: {},
+        resolveQueueCounts: {},
+        workerStats: { working: 0 },
+        savedQueryCards: [{ id: 'saved-pentax-67', label: 'PENTAX 67', query: 'listings | where title contains "pentax 67"', showInOverview: true, value: 3, error: '' }],
+        auth: { role: 'admin', capabilities: { canWrite: true } },
+      } });
+    });
+    await page.route(/\/api\/saved-queries(\?|$)/, (route) => {
+      savedListReads += 1;
+      return route.fulfill({ json: { queries: [] } });
+    });
+    await page.route(/\/api\/saved-queries\/yaml/, (route) => {
+      if (route.request().method() === 'GET') return route.fulfill({ json: { yaml, count: 1 } });
+      const body = route.request().postDataJSON();
+      posts.push(body);
+      if (body.yaml.includes('nosuch')) {
+        return route.fulfill({ status: 400, json: { ok: false, error: 'Line 9 (saved-contax-g): Unknown field "nosuch" for listings. | Line 12: unknown field "pinnd" (use key, label, pinned, query).' } });
+      }
+      const plan = { create: [{ key: 'saved-contax-g', label: 'Contax G', pinned: true }], update: [], unchanged: ['saved-pentax-67'], prune: [], order: null };
+      if (body.dryRun) return route.fulfill({ json: { ok: true, dryRun: true, plan } });
+      return route.fulfill({ json: { ok: true, dryRun: false, applied: { created: 1, updated: 0, pruned: 0, reordered: false }, plan } });
+    });
+    await page.goto(`${baseUrl}/?token=test-token#/listings`);
+    await page.locator('[data-summary-action="edit-saved-queries-yaml"]').click();
+    const dialog = page.locator('dialog.saved-queries-yaml-dialog');
+    const editor = dialog.locator('textarea');
+    await editor.waitFor();
+    assert.equal(await editor.inputValue(), yaml);
+    assert.match(await dialog.locator('h3').innerText(), /Saved views YAML \(1\)/);
+    const apply = dialog.getByRole('button', { name: 'Apply' });
+    assert.equal(await apply.isDisabled(), true, 'nothing to apply before a check');
+
+    const contax = '  - key: saved-contax-g\n    label: Contax G\n    pinned: true\n    query: title contains "contax g"\n';
+    await editor.fill(yaml + contax);
+    await dialog.getByRole('button', { name: 'Check' }).click();
+    await page.waitForFunction(() => !document.querySelector('dialog.saved-queries-yaml-dialog .schedules-yaml-diff')?.hidden);
+    assert.match(await dialog.locator('.schedules-yaml-diff').innerText(), /\+ add\s+saved-contax-g\s+"Contax G" · pinned/);
+    assert.match(await dialog.locator('[role="status"]').innerText(), /1 to add/);
+    assert.equal(await apply.isDisabled(), false);
+    assert.equal(posts.at(-1).dryRun, true);
+
+    // an edit after the check needs a new check
+    await editor.press('End');
+    await editor.type(' ');
+    assert.equal(await apply.isDisabled(), true);
+    assert.match(await dialog.locator('[role="status"]').innerText(), /Check again/);
+
+    // a document the server cannot take lists every problem
+    await editor.fill(`${yaml}  - key: saved-contax-g\n    label: Contax G\n    query: listings | where nosuch == 1\n  - key: x\n    pinnd: true\n`);
+    await dialog.getByRole('button', { name: 'Check' }).click();
+    await page.waitForFunction(() => /2 problems/.test(document.querySelector('dialog.saved-queries-yaml-dialog [role="status"]')?.textContent || ''));
+    const problems = await dialog.locator('.schedules-yaml-diff').innerText();
+    assert.match(problems, /Unknown field "nosuch"/);
+    assert.match(problems, /unknown field "pinnd"/);
+    assert.equal(await apply.isDisabled(), true);
+
+    await editor.fill(yaml + contax);
+    await dialog.getByRole('button', { name: 'Check' }).click();
+    await page.waitForFunction(() => /1 to add/.test(document.querySelector('dialog.saved-queries-yaml-dialog [role="status"]')?.textContent || ''));
+    const summariesBefore = summaries;
+    await apply.click();
+    await page.waitForFunction(() => /Applied: 1 added/.test(document.querySelector('dialog.saved-queries-yaml-dialog [role="status"]')?.textContent || ''));
+    assert.equal(posts.at(-1).dryRun, false);
+    assert.equal(posts.at(-1).yaml, yaml + contax, 'the apply sends the checked document');
+    assert.equal(posts.at(-1).prune, false);
+    for (let tries = 0; tries < 50 && summaries <= summariesBefore; tries += 1) await page.waitForTimeout(100);
+    assert.ok(summaries > summariesBefore, 'the tiles reload after the apply');
+    assert.ok(savedListReads >= 1, 'the saved views held by the page reload too');
   } finally {
     await browser.close();
     await mockServer.close();

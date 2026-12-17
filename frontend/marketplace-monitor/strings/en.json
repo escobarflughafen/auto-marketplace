@@ -272,7 +272,22 @@
     "bulkTableTitle": "Table",
     "scheduleRepeat": "Repeat on a schedule…",
     "columnsButton": "Show and order columns…",
-    "editSchedule": "Edit schedule"
+    "editSchedule": "Edit schedule",
+    "recheckDueSold": "Recheck due (sold)",
+    "every4Hours": "Every 4 hours",
+    "resolveQuery": "Resolve query",
+    "allSitesResolve": "All sites (resolve)",
+    "allSkip24h2": "All (skip <24h)",
+    "yaml": "YAML",
+    "taskViewPresets": "Task view presets",
+    "collections": "Collections",
+    "resolveBatches": "Resolve batches",
+    "soldChecks": "Sold checks",
+    "needsAttention": "Needs attention",
+    "timeRange": "Time range",
+    "n30d": "30d",
+    "collapseRgResolveBatchesIntoOne": "Collapse RG- resolve batches into one summary row",
+    "grouped": "Grouped"
   },
   "common": {
     "m": "M",
@@ -403,7 +418,10 @@
     "restore": "Restore",
     "deleteTheChosenSavedSnapshot": "Delete the chosen saved snapshot",
     "delete": "Delete",
-    "savedSnapshotsWorkLikeAPassword": "Saved snapshots work like a password and stay on the server under secrets/sessions/."
+    "savedSnapshotsWorkLikeAPassword": "Saved snapshots work like a password and stay on the server under secrets/sessions/.",
+    "typeOrPasteTextIntoFocused": "Type or paste text into focused field (captcha / 2FA / mobile)",
+    "sendText": "Send text",
+    "enter": "Enter"
   },
   "recording": {
     "recordingMarketplace": "Recording · Marketplace",

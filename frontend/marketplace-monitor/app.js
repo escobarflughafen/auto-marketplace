@@ -5,7 +5,8 @@ import { bindLocalWorkers } from './local-workers.js?v=stable-refresh-20261210';
 import { bindBrowserHealth } from './browser-health.js?v=ebay-tasks-20261212';
 import { refreshLocalRows } from './stable-table.js?v=stable-refresh-20261210';
 import { mergeWorkerRoster, rosterActions, rosterProfiles, rosterState, rosterType } from './workers-roster.js?v=worker-type-20261208';
-import { createListingsViewer } from './listings-viewer.js?v=item-tasks-20261215b';
+import { createListingsViewer } from './listings-viewer.js?v=saved-yaml-20261216';
+import { openSavedQueriesYaml } from './saved-queries-yaml.js?v=saved-yaml-20261216b';
 import { bindArrowNavigation, fetchListingDescription, isTopDialog, stepListItem, stepTableRow } from './modal-nav.js?v=arrow-nav-20261208';
 import {
   listingDisplayTitle,
@@ -4083,6 +4084,12 @@ function renderSummary() {
         + '<span class="label">Current</span>'
         + '<span class="value summary-action-value">Save</span>'
       + '</span>'
+    + '</button>'
+    + '<button type="button" class="card summary-card summary-add-card summary-kind-action" data-summary-action="edit-saved-queries-yaml" aria-label="Edit saved views as YAML">'
+      + '<span class="summary-card-content">'
+        + '<span class="label">Saved views</span>'
+        + '<span class="value summary-action-value">YAML</span>'
+      + '</span>'
     + '</button>';
 }
 
@@ -7410,6 +7417,17 @@ function bindEvents() {
       } catch (error) {
         alert(error.message || 'Saved query could not be saved.');
       }
+      return;
+    }
+    if (event.target.closest('[data-summary-action="edit-saved-queries-yaml"]')) {
+      void openSavedQueriesYaml({
+        fetchJson,
+        canWrite: store.summary?.auth?.capabilities?.canWrite !== false,
+        onApplied: async () => {
+          await listingsViewer.reloadSavedQueries();
+          await loadSummary();
+        },
+      });
       return;
     }
     const modeCard = event.target.closest('[data-summary-action="toggle-saved-query-mode"]');

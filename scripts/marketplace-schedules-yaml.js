@@ -470,6 +470,9 @@ function planScheduleDiff(existingSchedules = [], desiredEntries = [], { prune =
 }
 
 module.exports = {
+  yamlScalar,
+  stripInlineComment,
+  parseScalarValue,
   formatDuration,
   parseDurationSeconds,
   scheduleToEntry,

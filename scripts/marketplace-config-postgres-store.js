@@ -98,6 +98,7 @@ function normalizeSavedQueryRow(row) {
     query: row.query,
     showInOverview,
     show_in_overview: showInOverview,
+    position: Number(row.position) || 0,
     source: 'server',
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -146,6 +147,7 @@ function createMarketplaceConfigPostgresStore(options = {}) {
   const nowIso = typeof options.nowIso === 'function'
     ? options.nowIso
     : () => new Date().toISOString();
+  let savedQueryColumns = null;
 
   return {
     dialect: 'postgres',
@@ -304,16 +306,30 @@ function createMarketplaceConfigPostgresStore(options = {}) {
       return previous;
     },
 
+    // the tile order set from the saved-views YAML; 0 = not placed, after the placed ones.
+    // Added on first use, as the task store adds its columns.
+    ensureSavedQueryColumns() {
+      savedQueryColumns ||= pool.query('ALTER TABLE saved_queries ADD COLUMN IF NOT EXISTS "position" BIGINT NOT NULL DEFAULT 0')
+        .catch((error) => {
+          savedQueryColumns = null;
+          throw error;
+        });
+      return savedQueryColumns;
+    },
+
+    // placed views in their order, then the rest newest first
     async listSavedQueries() {
+      await this.ensureSavedQueryColumns();
       const rows = await queryRows(pool, `
         SELECT *
         FROM saved_queries
-        ORDER BY updated_at DESC, label ASC
+        ORDER BY CASE WHEN "position" > 0 THEN 0 ELSE 1 END, "position" ASC, updated_at DESC, label ASC
       `);
       return rows.map(normalizeSavedQueryRow);
     },
 
     async getSavedQuery(queryId) {
+      await this.ensureSavedQueryColumns();
       const row = await queryOne(pool, `
         SELECT *
         FROM saved_queries
@@ -334,6 +350,7 @@ function createMarketplaceConfigPostgresStore(options = {}) {
       );
       const previous = await this.getSavedQuery(queryId);
       const showInOverview = query.showInOverview ?? query.show_in_overview ?? previous?.showInOverview ?? false;
+      const position = Math.max(0, Math.trunc(Number(query.position ?? previous?.position ?? 0)) || 0);
 
       await pool.query(`
         INSERT INTO saved_queries (
@@ -342,12 +359,14 @@ function createMarketplaceConfigPostgresStore(options = {}) {
           query,
           show_in_overview,
           created_at,
-          updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6)
+          updated_at,
+          "position"
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7)
         ON CONFLICT(query_id) DO UPDATE SET
           label = excluded.label,
           query = excluded.query,
           show_in_overview = excluded.show_in_overview,
+          "position" = excluded."position",
           updated_at = excluded.updated_at
       `, [
         queryId,
@@ -356,6 +375,7 @@ function createMarketplaceConfigPostgresStore(options = {}) {
         showInOverview ? 1 : 0,
         previous?.created_at || query.createdAt || query.created_at || now,
         now,
+        position,
       ]);
       return this.getSavedQuery(queryId);
     },
@@ -369,6 +389,20 @@ function createMarketplaceConfigPostgresStore(options = {}) {
         WHERE query_id = $3
       `, [showInOverview ? 1 : 0, nowIso(), previous.query_id]);
       return this.getSavedQuery(previous.query_id);
+    },
+
+    // queryIds in tile order: each gets its place (1, 2, …); the others are left as they are
+    async setSavedQueryPositions(queryIds = []) {
+      await this.ensureSavedQueryColumns();
+      const ids = queryIds.map((id) => String(id || '').trim());
+      if (!ids.length) return 0;
+      const result = await pool.query(`
+        UPDATE saved_queries AS saved
+        SET "position" = placed.ord, updated_at = $2
+        FROM unnest($1::text[]) WITH ORDINALITY AS placed(query_id, ord)
+        WHERE saved.query_id = placed.query_id
+      `, [ids, nowIso()]);
+      return result.rowCount || 0;
     },
 
     async deleteSavedQuery(queryId) {

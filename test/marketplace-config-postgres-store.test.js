@@ -97,7 +97,7 @@ function createFakePool(initialState = {}) {
         return { rows: rows.map((row) => ({ ...row })) };
       }
       if (/INSERT INTO saved_queries/.test(sql)) {
-        const [queryId, label, query, showInOverview, createdAt, updatedAt] = params;
+        const [queryId, label, query, showInOverview, createdAt, updatedAt, position] = params;
         const previous = state.savedQueries.get(queryId) || {};
         state.savedQueries.set(queryId, {
           ...previous,
@@ -105,6 +105,7 @@ function createFakePool(initialState = {}) {
           label,
           query,
           show_in_overview: showInOverview,
+          position,
           created_at: previous.created_at || createdAt,
           updated_at: updatedAt,
         });
@@ -186,6 +187,7 @@ test('normalizes PostgreSQL config rows to existing SQLite helper shapes', () =>
     query: 'status:done',
     showInOverview: true,
     show_in_overview: true,
+    position: 0,
     source: 'server',
     created_at: '2026-01-01T00:00:00.000Z',
     updated_at: '2026-01-02T00:00:00.000Z',
@@ -262,7 +264,9 @@ test('saved queries preserve overview flag and support patch/delete operations',
     1,
     '2026-01-03T00:00:00.000Z',
     '2026-01-03T00:00:00.000Z',
+    0,
   ]);
+  assert.ok(pool.calls.some((call) => /ALTER TABLE saved_queries ADD COLUMN IF NOT EXISTS "position"/.test(call.sql)), 'the order column is added on first use');
 
   const hidden = await store.setSavedQueryOverview('saved-high-value', false);
   assert.equal(hidden.showInOverview, false);

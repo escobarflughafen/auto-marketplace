@@ -1020,6 +1020,16 @@ export function createListingsViewer(config = {}) {
     return state.savedQueries;
   }
 
+  // after a bulk edit (the saved-views YAML): the server's views replace the ones held here,
+  // so a removed view goes and the order is the server's
+  async function reloadSavedQueries() {
+    const payload = await fetchJson('/api/saved-queries');
+    state.savedQueries = state.savedQueries.filter((item) => item.source !== 'server');
+    state.savedQueriesLoaded = false;
+    mergeSavedQueries(payload.queries || []);
+    return state.savedQueries;
+  }
+
   function upsertSavedQueryInState(query) {
     const item = normalizeSavedQuery(query, query?.id || query?.query_id);
     if (!item) return null;
@@ -3970,6 +3980,7 @@ export function createListingsViewer(config = {}) {
     applyQuery,
     saveCurrentQuery,
     ensureSavedQueriesLoaded,
+    reloadSavedQueries,
     savedQueriesForOverview,
     toggleSavedQueryOverview,
     setListingView,
