@@ -4539,6 +4539,57 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .task-group-children-table tbody tr:hover {
   background: var(--surface-alt, rgba(255, 255, 255, 0.04));
 }
+.schedules-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+}
+.schedules-section-head h3 {
+  margin: 0;
+}
+.schedules-yaml-dialog {
+  width: min(860px, 95vw);
+}
+.schedules-yaml-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 10px 0 8px;
+}
+.schedules-yaml-editor {
+  width: 100%;
+  min-height: 340px;
+  max-height: 55vh;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--bg);
+  color: var(--ink);
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+}
+.schedules-yaml-diff {
+  margin: 10px 0 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--surface-alt, rgba(0, 0, 0, 0.04));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow: auto;
+}
 .task-details-head h3 {
   margin: 0;
   font-size: 15px;

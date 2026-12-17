@@ -2799,6 +2799,7 @@ async function getListingIdsByQueryAsync(db, options = {}) {
     sortDirection: options.sortDirection || options.sortDir || '',
     excludeListingIds: options.excludeListingIds || [],
     backlogOnly,
+    ...(options.limit ? { limit: options.limit } : {}),
   });
   const { rows } = await db.pool.query(query.sql, query.params);
   return rows.map((row) => row.listing_id);

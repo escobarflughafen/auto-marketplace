@@ -389,12 +389,28 @@ function buildLiteListingsQuery(options = {}) {
   };
 }
 
+function positiveIntOrNull(value) {
+  const n = Number.parseInt(value, 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 function buildLiteListingIdsQuery(options = {}) {
   const plan = ensurePlan(options.query || '', options);
   const placeholders = createPlaceholderState();
   const where = whereFromPlan(plan, options.excludeListingIds, placeholders);
   const extra = options.backlogOnly === false ? '' : "detail_status IN ('pending', 'error', 'processing')";
   const whereSql = [where.sql.replace(/^WHERE\s+/i, ''), extra].filter(Boolean).join(' AND ');
+  const planLimit = positiveIntOrNull(plan.limit);
+  const optionLimit = positiveIntOrNull(options.limit);
+  const effectiveLimit = planLimit && optionLimit
+    ? Math.min(planLimit, optionLimit)
+    : (planLimit || optionLimit);
+  const params = [...where.params];
+  let limitSql = '';
+  if (effectiveLimit) {
+    limitSql = `LIMIT ${placeholders.next()}`;
+    params.push(effectiveLimit);
+  }
   return {
     parsedQuery: { mode: 'lite-kql', dialect: 'postgres', source: plan.source, plan, diagnostics: plan.diagnostics, warnings: plan.warnings },
     sql: `
@@ -402,8 +418,9 @@ function buildLiteListingIdsQuery(options = {}) {
       FROM homepage_listings
       ${whereSql ? `WHERE ${whereSql}` : ''}
       ${orderByFromPlan(plan, options)}
+      ${limitSql}
     `,
-    params: where.params,
+    params,
   };
 }
 

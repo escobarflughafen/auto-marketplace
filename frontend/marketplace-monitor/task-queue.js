@@ -22,6 +22,7 @@ const KINDS = {
   // through eBay's API, run by the dashboard itself (no browser)
   ebay_search: { label: 'eBay search', needsQuery: true, defaultItems: 50, maxItems: 200 },
   ebay_explore: { label: 'eBay explore', needsQuery: true, defaultItems: 50, maxItems: 200, isExplore: true },
+  resolve_query: { label: 'Resolve query', needsQuery: true, defaultItems: 50, maxItems: 200, isResolveQuery: true },
 };
 const SITE_LABELS = { facebook: 'Facebook', goofish: 'Goofish', ebay: 'eBay', resolve: 'All sites' };
 const KIND_LABELS = { search: 'Search', homepage: 'Homepage', explore: 'Explore', detail: 'Resolve', query: 'Resolve query', group: 'Resolve group' };
@@ -33,7 +34,7 @@ const STRATEGY_LABELS = {
 };
 const FREQUENCIES = [
   ['', 'Run once'], ['300', 'Every 5 minutes'], ['900', 'Every 15 minutes'], ['1800', 'Every 30 minutes'],
-  ['3600', 'Hourly'], ['21600', 'Every 6 hours'], ['86400', 'Daily'], ['604800', 'Weekly'],
+  ['3600', 'Hourly'], ['14400', 'Every 4 hours'], ['21600', 'Every 6 hours'], ['86400', 'Daily'], ['604800', 'Weekly'],
   ['custom', 'Custom interval…'],
 ];
 const OUTCOME_COLORS = { succeeded: 'var(--good)', late_recorded: 'var(--good)', failed: 'var(--bad)', expired: 'var(--warm)', deferred: 'var(--muted)', cancelled: 'var(--muted)' };
@@ -282,7 +283,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const radiusKm = form.elements.namedItem('radiusKm');
   const areaOptions = form.querySelector('#facebookAreaOptions');
   const randomWalksBetweenSeeds = form.elements.namedItem('randomWalksBetweenSeeds');
+  const scopeSelect = form.elements.namedItem('scope');
   const exploreFields = [...form.querySelectorAll('[data-task-explore-field]')];
+  const resolveFields = [...form.querySelectorAll('[data-task-resolve-field]')];
   const facebookFields = [...form.querySelectorAll('[data-task-facebook-field]')];
   const ebayFields = [...form.querySelectorAll('[data-task-ebay-field]')];
   const maxPrice = form.elements.namedItem('maxPrice');
@@ -310,6 +313,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const readiness = root.querySelector('[data-task-readiness]');
   const facebookReadiness = root.querySelector('[data-facebook-readiness]');
   const scheduleElement = root.querySelector('[data-task-schedules]');
+  const openSchedulesYamlBtn = root.querySelector('[data-open-schedules-yaml]');
   const taskElement = root.querySelector('[data-task-runs]');
   const timelineElement = root.querySelector('[data-task-timeline]');
   const timetableElement = root.querySelector('[data-task-timetable]');
@@ -385,14 +389,27 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   }
 
   // ---------------- the form: queue once, schedule, or edit a schedule
-  function syncForm() {
-    homepage.disabled = !KINDS[`${site.value}_homepage`];
-    if (explore) explore.disabled = !KINDS[`${site.value}_explore`];
-    if ((homepage.disabled && kind.value === 'homepage') || (explore?.disabled && kind.value === 'explore')) {
+  function syncForm(changed = '') {
+    if (changed === 'kind') {
+      if (kind.value === 'query') site.value = 'resolve';
+      else if (site.value === 'resolve') site.value = 'facebook';
+    } else if (changed === 'site') {
+      if (site.value === 'resolve') kind.value = 'query';
+      else if (kind.value === 'query') kind.value = 'search';
+    } else if (kind.value === 'query') {
+      site.value = 'resolve';
+    } else if (site.value === 'resolve') {
+      kind.value = 'query';
+    }
+    const isResolveQuery = kind.value === 'query';
+    homepage.disabled = isResolveQuery || !KINDS[`${site.value}_homepage`];
+    if (explore) explore.disabled = isResolveQuery || !KINDS[`${site.value}_explore`];
+    if (!isResolveQuery && ((homepage.disabled && kind.value === 'homepage') || (explore?.disabled && kind.value === 'explore'))) {
       kind.value = 'search';
     }
-    const spec = KINDS[`${site.value}_${kind.value}`];
+    const spec = KINDS[`${site.value}_${kind.value}`] || KINDS.goofish_search;
     const isExplore = Boolean(spec.isExplore);
+    if (isResolveQuery && !frequency.value) frequency.value = '14400';
     const custom = frequency.value === 'custom';
     intervalValue.closest('label').hidden = !custom;
     intervalUnit.closest('label').hidden = !custom;
@@ -402,10 +419,13 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     runAt.title = editing ? 'Leave blank to keep the next run time' : 'Leave blank to run as soon as a worker is available';
     queryField.hidden = !spec.needsQuery;
     query.required = spec.needsQuery;
-    if (queryLabelEl) queryLabelEl.textContent = isExplore ? 'Seed keywords' : 'Search keywords';
-    query.placeholder = isExplore ? 'e.g. Pentax 67, Nikon FM2, Leica M6' : 'e.g. Pentax 67';
+    if (queryLabelEl) queryLabelEl.textContent = isResolveQuery ? 'KQL query' : (isExplore ? 'Seed keywords' : 'Search keywords');
+    query.placeholder = isResolveQuery
+      ? 'e.g. listings | where status == "pending" | sort by first_seen_at desc | take 100'
+      : (isExplore ? 'e.g. Pentax 67, Nikon FM2, Leica M6' : 'e.g. Pentax 67');
     const isFacebook = site.value === 'facebook';
     for (const field of exploreFields) field.hidden = !isExplore;
+    for (const field of resolveFields) field.hidden = !isResolveQuery;
     for (const field of facebookFields) field.hidden = !isFacebook;
     const isEbay = site.value === 'ebay';
     for (const field of ebayFields) field.hidden = !isEbay;
@@ -413,9 +433,10 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (area) area.disabled = !canWrite || !isFacebook;
     if (radiusKm) radiusKm.disabled = !canWrite || !isFacebook;
     if (randomWalksBetweenSeeds) randomWalksBetweenSeeds.disabled = !canWrite || !isExplore;
+    if (scopeSelect) scopeSelect.disabled = !canWrite || !isResolveQuery;
     maxItems.placeholder = `${spec.defaultItems} (default)`;
     maxItems.max = String(spec.maxItems);
-    frequency.options[0].disabled = Boolean(editing);   // a schedule cannot become a one-off
+    frequency.options[0].disabled = Boolean(editing || isResolveQuery);   // schedules & resolve_query need an interval
     submit.textContent = editing ? 'Save changes' : frequency.value ? 'Save schedule' : 'Queue task';
     cancelEdit.hidden = !editing;
     form.classList.toggle('is-editing', Boolean(editing));
@@ -433,6 +454,16 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     const strategy = `${site.value}_${kind.value}`;
     const spec = KINDS[strategy];
     if (!spec) { loadHint.textContent = ''; return; }
+    if (spec.isResolveQuery) {
+      const cap = Number(maxItems.value) || spec.defaultItems;
+      const seconds = frequency.value === 'custom' ? Number(intervalValue.value) * Number(intervalUnit.value) : Number(frequency.value);
+      const perDay = frequency.value && seconds > 0 ? Math.round((86_400 / seconds) * cap) : null;
+      loadHint.textContent = perDay == null
+        ? `Up to ${cap} listing resolves per run.`
+        : `Up to ${cap} listing resolves per run · up to ${perDay.toLocaleString()} a day.`;
+      loadHint.classList.toggle('is-heavy', perDay != null && perDay > 600);
+      return;
+    }
     let perRun = 1;
     if (spec.isExplore) {
       const seeds = query.value.split(',').map((part) => part.trim()).filter(Boolean).length || 1;
@@ -498,6 +529,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (area) area.value = facebook && payload.area ? (areaLabels.get(payload.area) || payload.area) : '';
     if (radiusKm) radiusKm.value = facebook && Number.isInteger(payload.radiusKm) ? String(payload.radiusKm) : '';
     if (maxPrice) maxPrice.value = strategy.startsWith('ebay_') && Number.isFinite(payload.maxPrice) ? String(payload.maxPrice) : '';
+    if (scopeSelect) scopeSelect.value = strategy === 'resolve_query' && payload.scope ? String(payload.scope) : 'unresolved';
     const items = maxItemsOf(task);
     maxItems.value = items && items !== KINDS[strategy].defaultItems ? String(items) : '';
   }
@@ -558,6 +590,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       if (randomWalksBetweenSeeds && randomWalksBetweenSeeds.value !== '') {
         body.randomWalksBetweenSeeds = Number(randomWalksBetweenSeeds.value);
       }
+    }
+    if (KINDS[body.kind].isResolveQuery && scopeSelect?.value) {
+      body.scope = scopeSelect.value;
     }
     if (maxItems.value) body.maxItems = Number(maxItems.value);
     if (frequency.value === 'custom') body.intervalSeconds = Number(intervalValue.value) * Number(intervalUnit.value);
@@ -1254,6 +1289,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
         marketplace,
         operation,
         ...(KINDS[strategy].needsQuery ? { query: queryLabel(schedule.task) } : {}),
+        ...(KINDS[strategy].isResolveQuery && schedule.task?.payload?.scope ? { scope: schedule.task.payload.scope } : {}),
         ...(maxItemsOf(schedule.task) ? { maxItems: maxItemsOf(schedule.task) } : {}),
         intervalSeconds,
         enabled: enabledCheck.checked,
@@ -2308,9 +2344,182 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     return inFlight;
   }
 
-  kind.addEventListener('change', syncForm);
-  site.addEventListener('change', syncForm);
-  frequency.addEventListener('change', syncForm);
+  kind.addEventListener('change', () => syncForm('kind'));
+  site.addEventListener('change', () => syncForm('site'));
+  frequency.addEventListener('change', () => syncForm('frequency'));
+  openSchedulesYamlBtn?.addEventListener('click', () => { void openSchedulesYamlModal(); });
+
+  // ---------------- Schedules YAML viewer & check-before-apply modal
+  const yamlDialog = el('dialog', 'task-details-dialog schedules-yaml-dialog');
+  yamlDialog.setAttribute('aria-label', 'Schedules YAML');
+  yamlDialog.addEventListener('click', (event) => { if (event.target === yamlDialog) yamlDialog.close(); });
+  root.append(yamlDialog);
+
+  function formatYamlPlanLines(plan) {
+    const out = [];
+    for (const item of plan.create || []) {
+      out.push(`+ create  ${item.key}  (${item.kind} · every ${item.every}${item.enabled ? '' : ' · paused'})`);
+    }
+    for (const item of plan.update || []) {
+      const detail = (item.changes || []).map((c) => `${c.field}: ${JSON.stringify(c.from)} -> ${JSON.stringify(c.to)}`).join(', ');
+      out.push(`~ update  ${item.key}  (${detail})`);
+    }
+    for (const item of plan.prune || []) {
+      out.push(`- remove  ${item.key}  (${item.kind})`);
+    }
+    if (!out.length) out.push(`= no changes (${(plan.unchanged || []).length} unchanged)`);
+    return out.join('\n');
+  }
+
+  async function openSchedulesYamlModal() {
+    yamlDialog.replaceChildren(el('p', 'process-meta', 'Loading schedules YAML…'));
+    if (!yamlDialog.open) yamlDialog.showModal();
+    let exported;
+    try {
+      exported = await fetchJson('/api/task-schedules/export');
+    } catch (error) {
+      const closeBtn = el('button', 'secondary', 'Close');
+      closeBtn.type = 'button';
+      closeBtn.addEventListener('click', () => yamlDialog.close());
+      yamlDialog.replaceChildren(el('p', 'process-meta', `Could not load schedules YAML. ${error.message}`), closeBtn);
+      return;
+    }
+
+    const head = el('div', 'task-details-head');
+    const headActions = el('div', 'task-details-head-actions');
+    const checkBtn = el('button', 'secondary', 'Check');
+    checkBtn.type = 'button';
+    checkBtn.disabled = !canWrite;
+    const applyBtn = el('button', '', 'Apply');
+    applyBtn.type = 'button';
+    applyBtn.disabled = true;
+    const closeBtn = el('button', 'secondary', 'Close');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => yamlDialog.close());
+    headActions.append(checkBtn, applyBtn, closeBtn);
+    head.append(el('h3', '', `Schedules YAML (${exported.count || 0})`), headActions);
+
+    const banner = el('div', 'view-progress-banner');
+    banner.setAttribute('role', 'status');
+    banner.dataset.tone = 'done';
+    banner.textContent = canWrite ? 'Edit YAML and click Check before applying.' : 'Read-only view of schedules YAML.';
+
+    const stickyHead = el('div', 'modal-sticky-head');
+    stickyHead.append(head, banner);
+
+    const toolbar = el('div', 'schedules-yaml-toolbar');
+    const pruneLabel = el('label', 'timetable-check');
+    const pruneCheck = document.createElement('input');
+    pruneCheck.type = 'checkbox';
+    pruneCheck.disabled = !canWrite;
+    pruneLabel.append(pruneCheck, ' Remove schedules missing from YAML');
+    const copyBtn = el('button', 'secondary', 'Copy');
+    copyBtn.type = 'button';
+    const reloadBtn = el('button', 'secondary', 'Reload');
+    reloadBtn.type = 'button';
+    const toolbarRight = el('div', 'task-details-head-actions');
+    toolbarRight.append(copyBtn, reloadBtn);
+    toolbar.append(pruneLabel, toolbarRight);
+
+    const editor = el('textarea', 'schedules-yaml-editor');
+    editor.spellcheck = false;
+    editor.readOnly = !canWrite;
+    editor.value = exported.yaml || '';
+
+    const diffBox = el('pre', 'schedules-yaml-diff');
+    diffBox.hidden = true;
+
+    let checkedSig = '';
+    const currentSig = () => `${pruneCheck.checked ? '1' : '0'}:${editor.value}`;
+    const invalidateCheck = () => {
+      if (checkedSig && checkedSig !== currentSig()) {
+        checkedSig = '';
+        applyBtn.disabled = true;
+        banner.dataset.tone = 'processing';
+        banner.textContent = 'Modified — click Check before applying.';
+      }
+    };
+    editor.addEventListener('input', invalidateCheck);
+    pruneCheck.addEventListener('change', invalidateCheck);
+
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(editor.value);
+        banner.dataset.tone = 'done';
+        banner.textContent = 'Copied YAML to clipboard.';
+      } catch {
+        banner.dataset.tone = 'error';
+        banner.textContent = 'Could not access clipboard.';
+      }
+    });
+    reloadBtn.addEventListener('click', () => { void openSchedulesYamlModal(); });
+
+    checkBtn.addEventListener('click', async () => {
+      if (!canWrite) return;
+      checkBtn.disabled = true;
+      applyBtn.disabled = true;
+      banner.dataset.tone = 'processing';
+      banner.textContent = 'Checking YAML…';
+      try {
+        const res = await fetchJson('/api/task-schedules/import', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ yaml: editor.value, dryRun: true, prune: pruneCheck.checked }),
+        });
+        const p = res.plan || {};
+        const changeCount = (p.create?.length || 0) + (p.update?.length || 0) + (p.prune?.length || 0);
+        diffBox.textContent = formatYamlPlanLines(p);
+        diffBox.hidden = false;
+        banner.dataset.tone = 'done';
+        banner.textContent = changeCount
+          ? `Check passed: +${p.create.length} create · ~${p.update.length} update · -${p.prune.length} remove · ${p.unchanged.length} unchanged.`
+          : `Check passed: no changes (${p.unchanged?.length || 0} unchanged).`;
+        checkedSig = currentSig();
+        applyBtn.disabled = changeCount === 0;
+      } catch (error) {
+        checkedSig = '';
+        applyBtn.disabled = true;
+        banner.dataset.tone = 'error';
+        banner.textContent = error.message || 'Check failed.';
+        if (Array.isArray(error.payload?.errors) && error.payload.errors.length) {
+          diffBox.textContent = error.payload.errors.join('\n');
+          diffBox.hidden = false;
+        }
+      } finally {
+        checkBtn.disabled = !canWrite;
+      }
+    });
+
+    applyBtn.addEventListener('click', async () => {
+      if (!canWrite || checkedSig !== currentSig()) return;
+      applyBtn.disabled = true;
+      checkBtn.disabled = true;
+      banner.dataset.tone = 'processing';
+      banner.textContent = 'Applying schedule changes…';
+      try {
+        const res = await fetchJson('/api/task-schedules/import', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ yaml: editor.value, dryRun: false, prune: pruneCheck.checked }),
+        });
+        const a = res.applied || {};
+        const msg = `Applied YAML: +${a.created || 0} created · ~${a.updated || 0} updated · -${a.pruned || 0} removed.`;
+        banner.dataset.tone = 'done';
+        banner.textContent = msg;
+        status.textContent = msg;
+        checkedSig = '';
+        if (inFlight) await inFlight;
+        await refresh();
+      } catch (error) {
+        banner.dataset.tone = 'error';
+        banner.textContent = error.message || 'Apply failed.';
+      } finally {
+        checkBtn.disabled = !canWrite;
+      }
+    });
+
+    yamlDialog.replaceChildren(stickyHead, toolbar, editor, diffBox);
+  }
   for (const control of [query, randomWalksBetweenSeeds, intervalValue, intervalUnit].filter(Boolean)) control.addEventListener('input', syncLoadHint);
   intervalUnit.addEventListener('change', syncLoadHint);
   cancelEdit.addEventListener('click', stopEdit);

@@ -497,6 +497,13 @@ function buildListingIdsQuery(options = {}) {
   const extraClauses = [];
   if (options.backlogOnly !== false) extraClauses.push("detail_status IN ('pending', 'error', 'processing')");
   const whereSql = [where.sql.replace(/^WHERE\s+/i, ''), ...extraClauses].filter(Boolean).join(' AND ');
+  const parsedLimit = Number.parseInt(options.limit, 10);
+  const params = [...where.params];
+  let limitSql = '';
+  if (Number.isFinite(parsedLimit) && parsedLimit > 0) {
+    limitSql = `LIMIT ${placeholders.next()}`;
+    params.push(parsedLimit);
+  }
   return {
     parsedQuery: { ...parsedQuery, dialect: 'postgres' },
     sql: `
@@ -504,8 +511,9 @@ function buildListingIdsQuery(options = {}) {
       FROM homepage_listings
       ${whereSql ? `WHERE ${whereSql}` : ''}
       ${buildOrderBy(parsedQuery.sort, parsedQuery.sortDirection)}
+      ${limitSql}
     `,
-    params: where.params,
+    params,
   };
 }
 

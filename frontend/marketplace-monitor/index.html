@@ -35,7 +35,7 @@
   <link rel="icon" type="image/png" sizes="16x16" href="/app/icons/favicon-16.png?v=logo-20261212">
   <link rel="icon" type="image/png" sizes="192x192" href="/app/icons/icon-192.png?v=logo-20261212">
   <link rel="apple-touch-icon" href="/app/icons/apple-touch-icon.png?v=logo-20261212">
-  <link rel="stylesheet" href="/app/styles.css?v=details-head-20261215">
+  <link rel="stylesheet" href="/app/styles.css?v=schedules-yaml-20261215">
   <link rel="stylesheet" href="/app/terminal.css?v=logo-icon-20261212">
 </head>
 <body>
@@ -167,6 +167,7 @@
                       <option value="900">{{t:index.every15Minutes}}</option>
                       <option value="1800" selected>{{t:index.every30Minutes}}</option>
                       <option value="3600">{{t:index.hourly}}</option>
+                      <option value="14400">Every 4 hours</option>
                       <option value="21600">{{t:index.every6Hours}}</option>
                       <option value="86400">{{t:index.daily}}</option>
                     </select>
@@ -525,6 +526,7 @@
                 <option value="search">{{t:index.search}}</option>
                 <option value="homepage">{{t:index.homepage}}</option>
                 <option value="explore">{{t:index.explore}}</option>
+                <option value="query">Resolve query</option>
               </select>
             </label>
             <label class="settings-field">{{t:common.site}}
@@ -532,6 +534,7 @@
                 <option value="goofish">{{t:common.goofish}}</option>
                 <option value="facebook">{{t:common.facebook}}</option>
                 <option value="ebay">{{t:common.ebay}}</option>
+                <option value="resolve">All sites (resolve)</option>
               </select>
             </label>
             <label class="settings-field task-query-field"><span data-task-query-label>{{t:index.searchKeywords}}</span><input type="text" name="query" required maxlength="300" placeholder="{{t:index.eGPentax67}}" disabled></label>
@@ -539,6 +542,14 @@
             <label class="settings-field" data-task-facebook-field hidden>{{t:index.radiusKm}}<input type="number" name="radiusKm" min="1" max="500" step="1" inputmode="numeric" placeholder="{{t:index.n65FacebookDefault}}" disabled></label>
             <label class="settings-field" data-task-ebay-field hidden>{{t:index.maxPriceCad}}<input type="number" name="maxPrice" min="0" step="1" inputmode="decimal" placeholder="{{t:index.anyPrice}}" disabled></label>
             <label class="settings-field" data-task-explore-field hidden>{{t:index.randomWalksSeed}}<input type="number" name="randomWalksBetweenSeeds" min="0" max="20" step="1" inputmode="numeric" placeholder="{{t:index.n1Default}}" disabled></label>
+            <label class="settings-field" data-task-resolve-field hidden>Scope
+              <select name="scope" disabled>
+                <option value="unresolved" selected>Unresolved</option>
+                <option value="all">All (skip &lt;24h)</option>
+                <option value="force">Force all</option>
+                <option value="recheck">Recheck due (sold)</option>
+              </select>
+            </label>
             <label class="settings-field">{{t:index.maxListings}}<input type="number" name="maxItems" min="1" step="1" inputmode="numeric" disabled></label>
             <label class="settings-field"><span id="taskScheduleLabel">{{t:index.schedule}}</span>
               <select name="frequency" aria-labelledby="taskScheduleLabel" disabled></select>
@@ -574,7 +585,10 @@
           <p class="process-meta" data-task-readiness>{{t:index.checkingWorkerAvailability}}</p>
           <p class="process-meta" data-facebook-readiness>{{t:index.checkingFacebookWorkerAvailability}}</p>
 
-          <h3>{{t:index.schedules}}</h3>
+          <div class="schedules-section-head">
+            <h3>{{t:index.schedules}}</h3>
+            <button type="button" class="secondary" data-open-schedules-yaml>YAML</button>
+          </div>
           <div class="utility-table" data-task-schedules aria-label="{{t:index.schedules}}"></div>
           </div>
 
@@ -1011,6 +1025,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=item-tasks-20261215b"></script>
+  <script type="module" src="/app/app.js?v=schedules-yaml-20261215"></script>
 </body>
 </html>
