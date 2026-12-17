@@ -35,7 +35,7 @@
   <link rel="icon" type="image/png" sizes="16x16" href="/app/icons/favicon-16.png?v=logo-20261212">
   <link rel="icon" type="image/png" sizes="192x192" href="/app/icons/icon-192.png?v=logo-20261212">
   <link rel="apple-touch-icon" href="/app/icons/apple-touch-icon.png?v=logo-20261212">
-  <link rel="stylesheet" href="/app/styles.css?v=modals-20261216">
+  <link rel="stylesheet" href="/app/styles.css?v=watchlist-20261217">
   <link rel="stylesheet" href="/app/terminal.css?v=logo-icon-20261212">
 </head>
 <body>
@@ -102,6 +102,7 @@
       <nav class="tabs workspace-row">
         <button type="button" class="tab active" data-panel="listingsPanel">{{t:common.listings}}</button>
         <button type="button" class="tab" data-panel="historyPanel">{{t:common.tradeMatch}}</button>
+        <button type="button" class="tab" data-panel="watchlistPanel">{{t:index.watchlist}} <span class="tab-badge" id="watchlistBadge" hidden></span></button>
         <button type="button" class="tab" data-panel="reviewPanel">{{t:common.review}}</button>
         <button type="button" class="tab" data-panel="opsPanel">{{t:common.tasks}}</button>
         <button type="button" class="tab" data-panel="workersPanel">{{t:common.workers}}</button>
@@ -470,6 +471,10 @@
         </section>
       </section>
 
+      <section class="panel" id="watchlistPanel">
+        <div class="watchlist" id="watchlist"></div>
+      </section>
+
       <section class="panel" id="reviewPanel">
         <div class="history-document-bar">
           <label class="inline-control">
@@ -548,6 +553,7 @@
                 <option value="all">{{t:index.allSkip24h2}}</option>
                 <option value="force">{{t:index.forceAll}}</option>
                 <option value="recheck">{{t:index.recheckDueSold}}</option>
+                <option value="watchlist">{{t:index.watchlistDueChecks}}</option>
               </select>
             </label>
             <label class="settings-field">{{t:index.maxListings}}<input type="number" name="maxItems" min="1" step="1" inputmode="numeric" disabled></label>
@@ -979,6 +985,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=modals-20261216"></script>
+  <script type="module" src="/app/app.js?v=watchlist-20261217"></script>
 </body>
 </html>

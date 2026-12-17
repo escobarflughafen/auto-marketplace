@@ -418,8 +418,10 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     intervalValue.disabled = intervalUnit.disabled = !canWrite || !custom;
     runAtLabel.textContent = editing ? 'Next run' : frequency.value ? 'First run' : 'Run at';
     runAt.title = editing ? 'Leave blank to keep the next run time' : 'Leave blank to run as soon as a worker is available';
-    queryField.hidden = !spec.needsQuery;
-    query.required = spec.needsQuery;
+    // a watchlist resolve has no query: its listings are the watched ones that are due
+    const watchlistScope = isResolveQuery && scopeSelect?.value === 'watchlist';
+    queryField.hidden = !spec.needsQuery || watchlistScope;
+    query.required = spec.needsQuery && !watchlistScope;
     if (queryLabelEl) queryLabelEl.textContent = isResolveQuery ? 'KQL query' : (isExplore ? 'Seed keywords' : 'Search keywords');
     query.placeholder = isResolveQuery
       ? 'e.g. listings | where status == "pending" | sort by first_seen_at desc | take 100'
@@ -1041,7 +1043,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       const scope = payload.scope || 'unresolved';
       const cap = Number.isInteger(payload.maxItems) ? payload.maxItems : 50;
       const q = payload.query || payload.workflowLabel || 'Filtered listings';
-      searchText = shorten(`${q} · ${scope} · cap ${cap}`, 100);
+      searchText = scope === 'watchlist'
+        ? `Watchlist · the due checks · up to ${cap} a round`
+        : shorten(`${q} · ${scope} · cap ${cap}`, 100);
     }
     if (taskKind(schedule.task) === 'explore') {
       const seeds = Array.isArray(payload.seedQueries) && payload.seedQueries.length ? payload.seedQueries.join(', ') : name;
@@ -2277,6 +2281,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   }
 
   kind.addEventListener('change', () => syncForm('kind'));
+  scopeSelect?.addEventListener('change', () => syncForm('scope'));
   site.addEventListener('change', () => syncForm('site'));
   frequency.addEventListener('change', () => syncForm('frequency'));
   openSchedulesYamlBtn?.addEventListener('click', () => { void openSchedulesYamlModal(); });

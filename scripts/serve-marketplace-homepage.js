@@ -136,6 +136,7 @@ const { INACTIVE_STATUSES, classifyListingUrl, detailMediaItems, sharedListingCo
 const { EBAY_ITEM_URL, EBAY_LISTING_ID, buildEbayTask, ebayDetailRecord, isEbayStrategy, startEbayTaskWorker } = require('./marketplace-ebay-tasks');
 const { buildItemTaskRequest } = require('./marketplace-item-tasks');
 const { exportSavedQueriesYaml, parseSavedQueriesYaml, planSavedQueryDiff, planHasChanges } = require('./marketplace-saved-queries-yaml');
+const { createWatchlistStore, createWatchlistHook, WATCHLIST_SCOPE, SCHEDULE_DEFAULTS: WATCHLIST_SCHEDULE } = require('./marketplace-watchlist-store');
 const { createEbayBrowseClient } = require('./ebay-browse-client');
 const { planUrlIntake } = require('./marketplace-url-intake');
 const { createMarketplaceHomepageListingsPostgresStore } = require('./marketplace-homepage-listings-postgres-store');
@@ -3983,6 +3984,62 @@ async function setSavedQueryPositionsAsync(db, queryIds) {
   return setSavedQueryPositions(db, queryIds);
 }
 
+// The watchlist API.
+//   GET    /api/watchlist                 the items (with their listing) and counts
+//   GET    /api/watchlist/ids             the watched listing ids (for the Watch buttons)
+//   POST   /api/watchlist                 { listingId, note?, targetPrice? } follow a listing
+//   PATCH  /api/watchlist/:id             { note?, status?, targetPrice? }
+//   DELETE /api/watchlist/:id             stop following
+//   POST   /api/watchlist/:id/check       check it at the next timer round
+//   POST   /api/watchlist/seen            { listingId? } the changes were looked at
+//   GET    /api/watchlist/:id/events      what changed, newest first
+//   POST   /api/watchlist/schedule        make the checking schedule again (after it was deleted)
+// Following a listing makes the checking schedule when there is none.
+async function handleWatchlist(request, response, requestUrl, access, store, checks) {
+  const path = requestUrl.pathname.slice('/api/watchlist'.length).replace(/^\//, '');
+  const [rawId, action] = path.split('/');
+  const listingId = rawId ? decodeURIComponent(rawId) : '';
+  const write = !['GET', 'HEAD'].includes(request.method);
+  if (write && !access.canWrite) {
+    writeAuthError(response, access);
+    return;
+  }
+  const notFound = () => writeJson(response, 404, { error: `Not on the watchlist: ${listingId}` });
+  if (request.method === 'GET' && !listingId) {
+    writeJson(response, 200, { items: await store.list(), counts: await store.counts(), checks: await checks.describe() });
+  } else if (request.method === 'GET' && listingId === 'ids') {
+    writeJson(response, 200, { ids: await store.watchedIds(), counts: await store.counts() });
+  } else if (request.method === 'POST' && !listingId) {
+    const body = await readRequestJson(request);
+    const item = await store.add({ listingId: body.listingId, note: body.note, targetPrice: body.targetPrice });
+    const { created } = await checks.ensure();
+    writeJson(response, 201, { item, checks: await checks.describe(), scheduleCreated: created });
+  } else if (request.method === 'POST' && listingId === 'schedule') {
+    const { created } = await checks.ensure();
+    writeJson(response, created ? 201 : 200, { checks: await checks.describe(), scheduleCreated: created });
+  } else if (request.method === 'POST' && listingId === 'seen') {
+    const body = await readRequestJson(request);
+    await store.markSeen(body.listingId || null);
+    writeJson(response, 200, { counts: await store.counts() });
+  } else if (request.method === 'GET' && action === 'events') {
+    writeJson(response, 200, { events: await store.listEvents(listingId) });
+  } else if (request.method === 'POST' && action === 'check') {
+    const item = await store.checkSoon(listingId);
+    if (!item) return notFound();
+    writeJson(response, 200, { item });
+  } else if (request.method === 'PATCH' && listingId && !action) {
+    const item = await store.update(listingId, await readRequestJson(request));
+    if (!item) return notFound();
+    writeJson(response, 200, { item });
+  } else if (request.method === 'DELETE' && listingId && !action) {
+    const item = await store.remove(listingId);
+    if (!item) return notFound();
+    writeJson(response, 200, { removed: item });
+  } else {
+    writeJson(response, 405, { error: `${request.method} ${requestUrl.pathname} is not a watchlist action.` });
+  }
+}
+
 // The saved views as YAML (GET), or a YAML document checked (dryRun, the default) or applied
 // (POST). An apply writes the planned creates and updates, the tile order, then any prune.
 async function handleSavedQueriesYaml(request, response, requestUrl, db, access) {
@@ -4393,11 +4450,13 @@ function buildMarketplaceTask(id, body = {}) {
   }
   if (kind === 'resolve_query') {
     const query = String(body.query || '').trim().slice(0, 1000);
-    const scope = ['unresolved', 'all', 'force', 'recheck'].includes(String(body.scope || 'unresolved').trim().toLowerCase())
+    const scope = ['unresolved', 'all', 'force', 'recheck', WATCHLIST_SCOPE].includes(String(body.scope || 'unresolved').trim().toLowerCase())
       ? String(body.scope || 'unresolved').trim().toLowerCase()
       : 'unresolved';
     const maxItems = taskMaxItems(body, 50, 200);
-    const label = String(body.label || body.groupLabel || (query ? `Resolve: ${query.slice(0, 60)}` : `Resolve filtered (${maxItems})`)).trim().slice(0, 120);
+    // the watchlist scope is not a search: its listings are the watched ones that are due
+    const label = String(body.label || body.groupLabel || (scope === WATCHLIST_SCOPE ? WATCHLIST_SCHEDULE.label
+      : (query ? `Resolve: ${query.slice(0, 60)}` : `Resolve filtered (${maxItems})`))).trim().slice(0, 120);
     const dedupeInput = { query, scope, maxItems };
     return normalizeTaskEnvelope({
       exchangeType: 'task',
@@ -5457,8 +5516,11 @@ function createServer(options) {
   const listingReadStore = createListingReadStore(options, db);
   const stopPurchaseHistoryMatchScanner = startPurchaseHistoryMatchScanner(db);
   const taskHooks = options.taskHooks || createTaskHookRegistry();
+  // the watchlist: listings followed, each re-checked on its own schedule (a resolve of it)
+  const watchlistStore = createWatchlistStore(db);
   if (!options.taskHooks) {
     taskHooks.register(createSoldTrackerHook());
+    taskHooks.register(createWatchlistHook({ store: watchlistStore }));
   }
   let taskStore;
   const taskPostgresProjection = db.pool ? createRemoteWorkerPostgresStore({ pool: db.pool }) : null;
@@ -5546,7 +5608,9 @@ function createServer(options) {
         const scope = String(payload.scope || 'unresolved').trim().toLowerCase();
         const limit = Math.min(Math.max(1, Number(payload.maxItems) || 50), RESOLVE_BATCH_MAX);
         const queryLimit = scope === 'recheck' ? Math.min(limit * 4, RESOLVE_BATCH_MAX) : limit;
-        let ids = await getListingIdsByQueryAsync(db, {
+        // a watchlist round has no query (an empty one would match every listing): the
+        // watchlist hook names the due listings
+        let ids = scope === WATCHLIST_SCOPE ? [] : await getListingIdsByQueryAsync(db, {
           query: queryText,
           backlogOnly: scope === 'unresolved',
           limit: queryLimit,
@@ -5635,6 +5699,33 @@ function createServer(options) {
   }
 
   // Many listings: skip ones resolved in the last day unless forced, and cap the batch.
+  // The one repeating schedule that checks the watchlist (a resolve query of scope watchlist).
+  async function findWatchlistSchedule() {
+    const { schedules = [] } = await (await getTaskStore()).list();
+    return schedules.find((schedule) => schedule.task?.strategy === 'resolve_query'
+      && String(schedule.task?.payload?.scope || '') === WATCHLIST_SCOPE) || null;
+  }
+  // Made when the first listing is watched (or on request); one that exists, paused or not,
+  // is left as the person set it.
+  async function ensureWatchlistSchedule() {
+    const existing = await findWatchlistSchedule();
+    if (existing) return { schedule: existing, created: false };
+    const id = crypto.randomUUID();
+    const task = buildMarketplaceTask(id, { kind: 'resolve_query', scope: WATCHLIST_SCOPE, maxItems: WATCHLIST_SCHEDULE.maxItems, label: WATCHLIST_SCHEDULE.label, requestedBy: 'watchlist' });
+    task.payload.origin = { kind: 'watchlist' };
+    const schedule = await (await getTaskStore()).createSchedule({ id, task, intervalMs: WATCHLIST_SCHEDULE.intervalMs });
+    return { schedule, created: true };
+  }
+  const watchlistChecks = {
+    async describe() {
+      const schedule = await findWatchlistSchedule();
+      return schedule
+        ? { scheduleId: schedule.id, ref: schedule.ref, enabled: schedule.enabled, intervalMs: schedule.intervalMs, nextRunAt: schedule.nextRunAt, maxItems: schedule.task?.payload?.maxItems || WATCHLIST_SCHEDULE.maxItems }
+        : null;
+    },
+    ensure: ensureWatchlistSchedule,
+  };
+
   async function submitResolveTasks(listingIds, { force = false, batch = '', groupId = '', groupLabel = '', scheduleId = null, origin = null } = {}) {
     const ids = normalizeListingIds(listingIds);
     if (ids.length > RESOLVE_BATCH_MAX) {
@@ -6139,6 +6230,15 @@ function createServer(options) {
         writeJson(response, 200, { query: savedQuery });
       } catch (error) {
         writeJson(response, error.statusCode || 400, { error: error.message });
+      }
+      return;
+    }
+
+    if (requestUrl.pathname === '/api/watchlist' || requestUrl.pathname.startsWith('/api/watchlist/')) {
+      try {
+        await handleWatchlist(request, response, requestUrl, access, watchlistStore, watchlistChecks);
+      } catch (error) {
+        writeJson(response, error.statusCode || 500, { error: error.message });
       }
       return;
     }
@@ -7452,6 +7552,7 @@ function createServer(options) {
   server.liveView = liveView;
   server.localWorkers = localWorkers;
   serverRef = server;
+  server.watchlist = { store: watchlistStore, checks: watchlistChecks };
   server.on('close', () => {
     liveView.close();
     localWorkers.close();

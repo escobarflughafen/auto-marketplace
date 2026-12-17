@@ -2111,3 +2111,96 @@ test('every modal has the same frame and head, names itself, starts on its first
     await mockServer.close();
   }
 });
+
+test('a listing is watched from its pane, and the Watchlist shows what changed, its status, target and history', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+      const page = await browser.newPage({ viewport });
+      page.setDefaultTimeout(8_000);
+      const now = Date.now();
+      const item = {
+        listingId: 'mock-listing-01', title: 'Nikon Z7 II body', href: '', location: 'Burnaby, BC', listingStatus: 'done',
+        addedAt: new Date(now - 86_400_000).toISOString(), note: '', status: 'watching', targetPrice: 1800,
+        baselinePrice: 'CA$ 2,000', baselineAmount: 2000, price: 'CA$ 1,700', amount: 1700,
+        lastCheckedAt: new Date(now - 3_600_000).toISOString(), nextCheckAt: new Date(now + 3_600_000).toISOString(),
+        intervalS: 7200, unseen: 1, endedAt: '', updatedAt: new Date(now).toISOString(),
+      };
+      const watched = new Set();
+      const calls = [];
+      await page.route(/\/api\/watchlist/, async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const body = request.postDataJSON?.() || null;
+        calls.push({ method: request.method(), path: url.pathname, body });
+        if (url.pathname === '/api/watchlist/ids') return route.fulfill({ json: { ids: [...watched], counts: { total: watched.size, changed: watched.size ? 1 : 0 } } });
+        if (url.pathname === '/api/watchlist' && request.method() === 'POST') { watched.add(body.listingId); return route.fulfill({ status: 201, json: { item } }); }
+        if (url.pathname === '/api/watchlist' && request.method() === 'GET') {
+          return route.fulfill({ json: { items: watched.size ? [item] : [], counts: { total: watched.size, changed: item.unseen },
+            checks: { scheduleId: 'wl', ref: 'S-WATCH1', enabled: true, intervalMs: 900_000, maxItems: 20 } } });
+        }
+        if (/\/events$/.test(url.pathname)) {
+          return route.fulfill({ json: { events: [
+            { kind: 'at_target', from: 'CA$ 2,000', to: 'CA$ 1,700', detail: 'target 1800', at: new Date(now - 3_600_000).toISOString() },
+            { kind: 'price_drop', from: 'CA$ 2,000', to: 'CA$ 1,700', detail: '-15%', at: new Date(now - 3_600_000).toISOString() },
+            { kind: 'added', from: '', to: 'CA$ 2,000', detail: '', at: item.addedAt },
+          ] } });
+        }
+        if (url.pathname === '/api/watchlist/seen') { item.unseen = 0; return route.fulfill({ json: { counts: { total: 1, changed: 0 } } }); }
+        if (request.method() === 'PATCH') { Object.assign(item, body); return route.fulfill({ json: { item } }); }
+        if (request.method() === 'DELETE') { watched.delete('mock-listing-01'); return route.fulfill({ json: { removed: item } }); }
+        return route.fulfill({ status: 404, json: { error: 'unexpected' } });
+      });
+
+      // the pane's Watch button follows the listing
+      await page.goto(`${baseUrl}/?token=test-token#/listings/mock-listing-01`);
+      const watch = page.locator('#snapshotPanel [data-watch-toggle]');
+      await watch.waitFor();
+      assert.equal(await watch.innerText(), '☆ Watch');
+      await watch.click();
+      await page.waitForFunction(() => document.querySelector('#snapshotPanel [data-watch-toggle]')?.textContent === '★ Watching');
+      assert.deepEqual(calls.find((call) => call.method === 'POST' && call.path === '/api/watchlist').body, { listingId: 'mock-listing-01' });
+
+      // the Watchlist page: the change since added, the target met, the schedule
+      await page.goto(`${baseUrl}/?token=test-token#/watchlist`);
+      const card = page.locator('.watchlist-item[data-listing-id="mock-listing-01"]');
+      await card.waitFor();
+      assert.match(await card.locator('.watchlist-item-price').innerText(), /1,700/);
+      const facts = await card.locator('.watchlist-item-facts').innerText();
+      assert.match(facts, /Changed/);
+      assert.match(facts, /↓ 15% since added \(CA\$ 2,000\)/);
+      assert.match(facts, /at or under your target/);
+      assert.match(facts, /Checked 1h ago · next in 1h/);
+      assert.ok(await card.evaluate((node) => node.classList.contains('has-changes')));
+      // the checks are the Tasks page's schedule, named and linked
+      assert.match(await page.locator('.watchlist-checks').innerText(), /Checked by the schedule S-WATCH1: every 15 min it queues the due listings \(up to 20\) as resolve tasks\. Open in Tasks/);
+
+      // status and target save on change
+      await card.getByLabel('Status').selectOption('contacted');
+      await page.waitForFunction(() => document.querySelector('.watchlist-item select')?.value === 'contacted');
+      assert.deepEqual(calls.filter((call) => call.method === 'PATCH').at(-1).body, { status: 'contacted' });
+
+      // the history: what changed, and looking at it marks it seen
+      await card.getByRole('button', { name: 'History' }).click();
+      await page.locator('.watchlist-events li').first().waitFor();
+      const history = await page.locator('.watchlist-events').innerText();
+      assert.match(history, /At your target/);
+      assert.match(history, /Price drop\s+CA\$ 2,000 → CA\$ 1,700 · -15%/);
+      assert.ok(calls.some((call) => call.path === '/api/watchlist/seen' && call.body?.listingId === 'mock-listing-01'));
+      await page.waitForFunction(() => !document.querySelector('.watchlist-item')?.classList.contains('has-changes'));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${viewport.width}px: fits`);
+
+      // Remove takes it off the list
+      await card.getByRole('button', { name: 'Remove' }).click();
+      await page.locator('.watchlist-empty:not([hidden])').waitFor();
+      await page.close();
+      item.unseen = 1;
+      item.status = 'watching';
+    }
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
