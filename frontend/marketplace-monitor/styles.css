@@ -1682,31 +1682,6 @@ button:not(:disabled):hover,
   padding: 4px 7px;
   font-size: 12px;
 }
-.history-edit-dialog {
-  z-index: var(--modal-layer);
-  width: min(760px, calc(100vw - 24px));
-  max-height: calc(100vh - 24px);
-  padding: 0;
-  color: var(--ink);
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-panel);
-  box-shadow: var(--shadow-floating);
-}
-.history-compact-dialog {
-  width: min(520px, calc(100vw - 24px));
-}
-.history-edit-dialog::backdrop {
-  z-index: var(--modal-backdrop-layer);
-  background: rgba(15, 23, 42, 0.42);
-}
-.history-edit-form,
-.history-dialog-body {
-  padding: 0 12px 12px;
-  max-height: calc(100vh - 24px);
-  overflow: auto;
-  overscroll-behavior: auto;
-}
 .history-dialog-body .history-notes-field {
   display: grid;
   gap: 4px;
@@ -1714,20 +1689,6 @@ button:not(:disabled):hover,
   font-size: 12px;
   font-weight: 600;
   text-transform: none;
-}
-.history-edit-title {
-  position: sticky;
-  top: 0;
-  z-index: 30;
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 0 -12px 10px;
-  padding: 12px 12px 10px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
 }
 .modal-sticky-head {
   position: sticky;
@@ -1738,14 +1699,6 @@ button:not(:disabled):hover,
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
-.history-dialog-body > .modal-sticky-head {
-  margin: 0 -12px 12px;
-  padding: 12px 12px 10px;
-}
-.task-details-dialog > .modal-sticky-head {
-  margin: 0 -18px 12px;
-  padding: 14px 18px 12px;
-}
 .snapshot-sticky-head {
   margin: 0 -16px 12px;
   padding: 12px 16px 10px;
@@ -1753,7 +1706,6 @@ button:not(:disabled):hover,
 body.listing-standalone-page .snapshot-sticky-head {
   top: calc(var(--sticky-banner-height) + var(--sticky-tabs-height));
 }
-.modal-sticky-head .task-details-head,
 .modal-sticky-head .snapshot-header,
 .modal-sticky-head .snapshot-topbar {
   margin: 0;
@@ -3531,12 +3483,12 @@ body.listing-standalone-page #listingsMain.snapshot-open {
   color: var(--button-hover-ink);
   background: var(--button-hover-bg);
 }
-:root[data-theme="escobarflughafen-noir"] .history-edit-dialog,
+:root[data-theme="escobarflughafen-noir"] dialog.modal,
 :root[data-theme="escobarflughafen-noir"] .worker-inspector {
   color: var(--ink);
   background: var(--surface-overlay);
 }
-:root[data-theme="escobarflughafen-noir"] .history-edit-dialog::backdrop,
+:root[data-theme="escobarflughafen-noir"] dialog.modal::backdrop,
 :root[data-theme="escobarflughafen-noir"] .worker-inspector-backdrop {
   background: var(--backdrop-bg);
 }
@@ -3777,10 +3729,6 @@ body.listing-standalone-page #listingsMain.snapshot-open {
   .history-document-bar select {
     width: 100%;
   }
-  .history-edit-title {
-    align-items: stretch;
-    flex-direction: column;
-  }
   .history-link-form,
   .history-linked-listing {
     grid-template-columns: 1fr;
@@ -3800,7 +3748,6 @@ body.listing-standalone-page #listingsMain.snapshot-open {
   .inventory-stat:last-child {
     border-bottom: 0;
   }
-  .history-edit-title button,
   .history-toggle-stats-button,
   .history-actions button {
     width: 100%;
@@ -4465,35 +4412,6 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   white-space: normal;
   max-width: 280px;
 }
-.task-details-dialog {
-  width: min(760px, 94vw);
-}
-/* the details head: title with Close beside it, the actions on their own row under it */
-.task-details-head {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-}
-.task-details-titlebar {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  min-width: 0;
-}
-.task-details-titlebar > button { flex: 0 0 auto; }
-.task-details-close { display: inline-flex; align-items: center; gap: 6px; }
-@media (max-width: 720px) {
-  .task-details-close { min-width: 36px; padding-left: 8px; padding-right: 8px; justify-content: center; }
-  .task-details-close-word { display: none; }
-}
-.task-details-head-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 8px;
-}
 .task-history-bar {
   display: flex;
   flex-wrap: wrap;
@@ -4549,9 +4467,6 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .schedules-section-head h3 {
   margin: 0;
 }
-.schedules-yaml-dialog {
-  width: min(860px, 95vw);
-}
 .schedules-yaml-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -4560,6 +4475,7 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   gap: 8px;
   margin: 10px 0 8px;
 }
+.schedules-yaml-toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .schedules-yaml-editor {
   width: 100%;
   min-height: 340px;
@@ -4589,10 +4505,6 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
   white-space: pre-wrap;
   max-height: 200px;
   overflow: auto;
-}
-.task-details-head h3 {
-  margin: 0;
-  font-size: 15px;
 }
 .task-details-meta {
   display: grid;
@@ -4665,11 +4577,6 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 }
 .task-queue-form [hidden] {
   display: none;
-}
-.task-details-dialog {
-  padding: 0 18px 16px;
-  box-sizing: border-box;
-  overflow: auto;
 }
 .task-details-events li {
   white-space: nowrap;
@@ -5726,82 +5633,6 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .query-chart-row.is-outlier .query-chart-bar { opacity: 0.45; }
 .query-chart-row.is-outlier .query-chart-label { font-style: italic; }
 
-/* task details: what the task does, in a sentence under its title */
-.task-details-title { flex: 1 1 auto; min-width: 0; }
-.task-details-title h3 {
-  margin-bottom: 2px;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: break-word;
-}
-.task-details-description {
-  margin: 0;
-  color: var(--muted);
-  font-size: 13px;
-  overflow-wrap: break-word;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-}
-.task-details-description.is-expanded { display: block; overflow: visible; }
-.task-details-more {
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
-  text-decoration: underline;
-  cursor: pointer;
-}
-.task-details-more[hidden] { display: none; }
-/* scrolled down: one line - title, status, Close */
-.task-details-sticky { transition: padding 0.12s ease; }
-.task-details-sticky.is-compact {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding-top: 8px;
-  padding-bottom: 8px;
-}
-.task-details-sticky.is-compact .task-details-head,
-.task-details-sticky.is-compact .task-details-titlebar { display: contents; }
-.task-details-sticky.is-compact .task-details-title { order: 1; }
-.task-details-sticky.is-compact .task-details-titlebar > button { order: 3; }
-.task-details-sticky.is-compact .task-details-title h3 { -webkit-line-clamp: 1; line-clamp: 1; margin: 0; }
-.task-details-sticky.is-compact .task-details-description,
-.task-details-sticky.is-compact .task-details-more,
-.task-details-sticky.is-compact .task-details-head-actions { display: none; }
-.task-details-sticky.is-compact .view-progress-banner {
-  order: 2;
-  flex: 0 1 auto;
-  max-width: 40%;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  padding-top: 2px;
-  padding-bottom: 2px;
-}
-@media (max-width: 720px) {
-  /* phones: the actions in one row that scrolls sideways rather than stacking */
-  .task-details-head-actions {
-    flex-wrap: nowrap;
-    justify-content: flex-start;
-    overflow-x: auto;
-    scrollbar-width: none;
-    margin: 0 -2px;
-    padding: 0 2px 2px;
-  }
-  .task-details-head-actions > * { flex: 0 0 auto; }
-  .task-details-head-actions::-webkit-scrollbar { display: none; }
-  .task-details-sticky.is-compact .view-progress-banner { display: none; }
-}
 
 /* Workers page: one card, the "add a worker here" form folded above the one list */
 .workers-card .local-workers { margin: 8px 0 10px; }
@@ -6168,44 +5999,8 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 /* Tasks page: editing a schedule. Wide screens edit in a dialog over the list (the task form
    moves into it), laid out as a grid so every field has room; the schedule being edited stays
    marked in the list. The load line says how much searching the task means. */
-.schedule-edit-dialog {
-  z-index: var(--modal-layer);
-  width: min(820px, calc(100vw - 32px));
-  max-height: calc(100vh - 32px);
-  padding: 0;
-  overflow: auto;
-  color: var(--ink);
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-panel);
-  box-shadow: var(--shadow-floating);
-}
-.schedule-edit-dialog::backdrop {
-  z-index: var(--modal-backdrop-layer);
-  background: rgba(15, 23, 42, 0.42);
-}
-.schedule-edit-dialog-head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
-}
-.schedule-edit-dialog-head h2 {
-  margin: 0;
-  font-size: 15px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.schedule-edit-dialog-head button { min-width: 32px; padding: 2px 8px; font-size: 18px; line-height: 1; }
 .schedule-edit-dialog-status:empty { display: none; }
-.schedule-edit-dialog-status { margin: 10px 16px 0; color: var(--bad, #b42318); font-weight: 600; }
+.schedule-edit-dialog-status { margin: 0 0 10px; color: var(--bad, #b42318); font-weight: 600; }
 .schedule-edit-dialog .task-queue-form,
 .schedule-edit-dialog .task-queue-form.is-editing {
   display: grid;
@@ -6320,11 +6115,8 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 }
 
 /* Search similar / Explore from this: the small dialog a listing's pane opens */
-.item-task-dialog { width: min(460px, calc(100vw - 32px)); }
-.item-task-form { display: grid; gap: 12px; padding: 16px 18px 16px; }
-.item-task-head { display: grid; gap: 4px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
-.item-task-head h3 { margin: 0; font-size: 16px; }
-.item-task-from { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.item-task-form { display: grid; gap: 12px; }
+.item-task-form > .modal-head { margin-bottom: 0; }
 .item-task-form .settings-field { display: grid; gap: 4px; margin: 0; }
 .item-task-form .settings-field input,
 .item-task-form .settings-field select { width: 100%; box-sizing: border-box; }
@@ -6339,4 +6131,156 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
 .results-bulk-handle[aria-expanded="true"] .results-bulk-handle-tab > span[aria-hidden] {
   display: inline-block;
   transform: scaleX(-1);
+}
+
+/* ---------------- Modals: one frame, one head (modal-shell.js) ----------------
+   <dialog class="modal [modal-sm|modal-lg]"> scrolls as a whole; its .modal-head stays at the
+   top: the title (two lines at most) with Close beside it, an optional subtitle or folded
+   description, the actions on a row of their own, then a status banner. On a phone Close is ✕
+   and the actions are one row that scrolls sideways. Scrolled down, a long dialog's head folds
+   to one line (title, status, Close). */
+dialog.modal {
+  z-index: var(--modal-layer);
+  box-sizing: border-box;
+  width: min(760px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 0 16px 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-floating);
+}
+dialog.modal.modal-sm { width: min(520px, calc(100vw - 24px)); }
+dialog.modal.modal-lg { width: min(860px, calc(100vw - 24px)); }
+dialog.modal::backdrop {
+  z-index: var(--modal-backdrop-layer);
+  background: rgba(15, 23, 42, 0.42);
+}
+/* a form or body wrapper inside the frame: the frame pads and scrolls, not the wrapper */
+dialog.modal > .history-edit-form,
+dialog.modal > .history-dialog-body {
+  padding: 0;
+  max-height: none;
+  overflow: visible;
+}
+.modal-head {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: grid;
+  gap: 10px;
+  margin: 0 -16px 12px;
+  padding: 12px 16px 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  transition: padding 0.12s ease;
+}
+.history-form > .modal-head { grid-column: 1 / -1; }
+.modal-head-main { display: grid; gap: 8px; min-width: 0; }
+.modal-titlebar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.modal-title { flex: 1 1 auto; min-width: 0; }
+.modal-title h2 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: break-word;
+}
+.modal-title .label { margin-bottom: 2px; }
+.modal-subtitle,
+.modal-description {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: break-word;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.modal-subtitle:empty { display: none; }
+.modal-description.is-expanded { display: block; overflow: visible; }
+.modal-more {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.modal-more[hidden] { display: none; }
+.modal-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+.modal-head .view-progress-banner { position: static; margin: 0; }
+.modal-head.is-compact {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+.modal-head.is-compact .modal-head-main,
+.modal-head.is-compact .modal-titlebar { display: contents; }
+.modal-head.is-compact .modal-title { order: 1; }
+.modal-head.is-compact .modal-close { order: 3; }
+.modal-head.is-compact .modal-title h2 { -webkit-line-clamp: 1; line-clamp: 1; }
+.modal-head.is-compact .modal-subtitle,
+.modal-head.is-compact .modal-description,
+.modal-head.is-compact .modal-more,
+.modal-head.is-compact .modal-actions { display: none; }
+.modal-head.is-compact .view-progress-banner {
+  order: 2;
+  flex: 0 1 auto;
+  max-width: 40%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+@media (max-width: 720px) {
+  dialog.modal { padding: 0 12px 12px; }
+  .modal-head { margin: 0 -12px 10px; padding: 10px 12px 8px; }
+  .modal-close { min-width: 36px; padding-left: 8px; padding-right: 8px; justify-content: center; }
+  .modal-close-word { display: none; }
+  /* the actions in one row that scrolls sideways rather than stacking */
+  .modal-actions {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin: 0 -2px;
+    padding: 0 2px 2px;
+  }
+  .modal-actions > * { flex: 0 0 auto; }
+  .modal-actions::-webkit-scrollbar { display: none; }
+  .modal-head.is-compact .view-progress-banner { display: none; }
 }

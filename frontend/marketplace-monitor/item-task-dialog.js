@@ -7,6 +7,8 @@ const OPERATIONS = {
   explore: { kind: 'facebook_explore', title: 'Explore from this item', button: 'Queue explore', hint: 'Searches these keywords, then follows related titles from the results.' },
 };
 
+import { modalHead } from './modal-shell.js?v=modals-20261216';
+
 let dialog;
 let areasLoaded;
 
@@ -38,12 +40,11 @@ export async function openItemTaskDialog({ fetchJson, listing, operation }) {
   const spec = OPERATIONS[operation];
   if (!spec || !listing?.listing_id) return;
   dialog?.remove();
-  dialog = el('dialog', 'history-edit-dialog item-task-dialog');
+  dialog = el('dialog', 'modal modal-sm item-task-dialog');
   dialog.setAttribute('aria-label', spec.title);
   const form = el('form', 'item-task-form');
   form.method = 'dialog';
-  const head = el('div', 'item-task-head');
-  head.append(el('h3', '', spec.title), el('p', 'item-task-from', listing.title || `Listing ${listing.listing_id}`));
+  const head = modalHead({ title: spec.title, subtitle: listing.title || `Listing ${listing.listing_id}` });
   const query = Object.assign(el('input'), { type: 'text', name: 'query', required: true, maxLength: 300, autocomplete: 'off', placeholder: 'Keywords' });
   const area = Object.assign(el('select'), { name: 'area' });
   const maxItems = Object.assign(el('input'), { type: 'number', name: 'maxItems', min: 1, max: 500, placeholder: 'default', inputMode: 'numeric' });
@@ -52,8 +53,7 @@ export async function openItemTaskDialog({ fetchJson, listing, operation }) {
   status.setAttribute('role', 'status');
   const actions = el('div', 'item-task-actions');
   const submit = Object.assign(el('button', '', spec.button), { type: 'submit' });
-  const cancel = Object.assign(el('button', 'secondary', 'Close'), { type: 'button' });
-  actions.append(submit, cancel);
+  actions.append(submit);
   const limits = el('div', 'item-task-row');
   limits.append(field('Max listings', maxItems), ...(operation === 'explore' ? [field('Related-title walks per seed', walks)] : []));
   form.append(
@@ -67,7 +67,6 @@ export async function openItemTaskDialog({ fetchJson, listing, operation }) {
   );
   dialog.append(form);
   document.body.append(dialog);
-  cancel.addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => dialog.remove());
   dialog.showModal();
 

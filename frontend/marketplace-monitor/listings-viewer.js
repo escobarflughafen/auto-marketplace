@@ -24,7 +24,7 @@ import {
 import { foldTimeline, timelineLineHtml } from './listing-timeline.js?v=audit-links-20261208';
 import { auditRouteHash } from './audit-route.js?v=audit-links-20261208';
 import { patchKeyedHtml, refreshRemotePage } from './stable-table.js?v=stable-refresh-20261210';
-import { openItemTaskDialog } from './item-task-dialog.js?v=item-tasks-20261215b';
+import { openItemTaskDialog } from './item-task-dialog.js?v=modals-20261216';
 import { priceHistogram, typicalPriceRange } from './price-histogram.mjs?v=price-bins-20261208';
 import {
   applyColumnPrefs,

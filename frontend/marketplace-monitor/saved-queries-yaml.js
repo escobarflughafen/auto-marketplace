@@ -2,6 +2,8 @@
 // are pinned and their order, then Check (the server's plan) and Apply. The same flow and
 // look as the Schedules YAML on the Tasks page (POST /api/saved-queries/yaml).
 
+import { modalHead } from './modal-shell.js?v=modals-20261216';
+
 let dialog;
 
 function el(tag, className = '', text = '') {
@@ -38,10 +40,10 @@ function changeCount(plan = {}) {
 // apply; onApplied: refresh the tiles after an apply.
 export async function openSavedQueriesYaml({ fetchJson, canWrite = true, onApplied = async () => {} }) {
   dialog?.remove();
-  dialog = el('dialog', 'task-details-dialog schedules-yaml-dialog saved-queries-yaml-dialog');
+  dialog = el('dialog', 'modal modal-lg schedules-yaml-dialog saved-queries-yaml-dialog');
   dialog.setAttribute('aria-label', 'Saved views YAML');
   dialog.addEventListener('close', () => dialog.remove());
-  dialog.append(el('p', 'process-meta', 'Loading saved views…'));
+  dialog.append(modalHead({ title: 'Saved views YAML' }), el('p', 'process-meta', 'Loading saved views…'));
   document.body.append(dialog);
   dialog.showModal();
 
@@ -49,22 +51,14 @@ export async function openSavedQueriesYaml({ fetchJson, canWrite = true, onAppli
   try {
     exported = await fetchJson('/api/saved-queries/yaml');
   } catch (error) {
-    const close = button('Close');
-    close.addEventListener('click', () => dialog.close());
-    dialog.replaceChildren(el('p', 'process-meta', `Could not load the saved views. ${error.message}`), close);
+    dialog.replaceChildren(modalHead({ title: 'Saved views YAML' }), el('p', 'process-meta', `Could not load the saved views. ${error.message}`));
     return;
   }
 
   const check = button('Check');
   const apply = button('Apply', '');
-  const close = button('Close');
   check.disabled = !canWrite;
   apply.disabled = true;
-  close.addEventListener('click', () => dialog.close());
-  const actions = el('div', 'task-details-head-actions');
-  actions.append(check, apply, close);
-  const head = el('div', 'task-details-head');
-  head.append(el('h3', '', `Saved views YAML (${exported.count || 0})`), actions);
 
   const banner = el('div', 'view-progress-banner');
   banner.setAttribute('role', 'status');
@@ -75,15 +69,14 @@ export async function openSavedQueriesYaml({ fetchJson, canWrite = true, onAppli
   say('done', canWrite
     ? 'The list order is the tile order. Edit, then Check before applying.'
     : 'Read-only: you can copy the YAML but not apply it.');
-  const sticky = el('div', 'modal-sticky-head');
-  sticky.append(head, banner);
+  const sticky = modalHead({ title: `Saved views YAML (${exported.count || 0})`, actions: [check, apply], banner });
 
   const prune = Object.assign(document.createElement('input'), { type: 'checkbox', disabled: !canWrite });
   const pruneLabel = el('label', 'timetable-check');
   pruneLabel.append(prune, ' Delete saved views missing from the YAML');
   const copy = button('Copy');
   const reload = button('Reload');
-  const toolbarRight = el('div', 'task-details-head-actions');
+  const toolbarRight = el('div', 'schedules-yaml-toolbar-actions');
   toolbarRight.append(copy, reload);
   const toolbar = el('div', 'schedules-yaml-toolbar');
   toolbar.append(pruneLabel, toolbarRight);

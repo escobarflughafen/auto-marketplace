@@ -35,7 +35,7 @@
   <link rel="icon" type="image/png" sizes="16x16" href="/app/icons/favicon-16.png?v=logo-20261212">
   <link rel="icon" type="image/png" sizes="192x192" href="/app/icons/icon-192.png?v=logo-20261212">
   <link rel="apple-touch-icon" href="/app/icons/apple-touch-icon.png?v=logo-20261212">
-  <link rel="stylesheet" href="/app/styles.css?v=schedules-yaml-20261215">
+  <link rel="stylesheet" href="/app/styles.css?v=modals-20261216">
   <link rel="stylesheet" href="/app/terminal.css?v=logo-icon-20261212">
 </head>
 <body>
@@ -574,11 +574,8 @@
             <p class="process-meta task-load-hint" data-task-load role="note"></p>
           </form>
           <!-- wide screens edit a schedule here, over the list; the form above moves in while editing -->
-          <dialog class="schedule-edit-dialog" data-schedule-dialog aria-labelledby="scheduleEditDialogTitle">
-            <div class="schedule-edit-dialog-head">
-              <h2 id="scheduleEditDialogTitle" data-schedule-dialog-title>{{t:index.editSchedule}}</h2>
-              <button type="button" class="secondary" data-schedule-dialog-close aria-label="{{t:index.close}}">×</button>
-            </div>
+          <dialog class="modal schedule-edit-dialog" data-schedule-dialog aria-labelledby="scheduleEditDialogTitle">
+            <div class="modal-head"><div class="modal-head-main"><div class="modal-titlebar"><div class="modal-title"><h2 id="scheduleEditDialogTitle" data-schedule-dialog-title>{{t:index.editSchedule}}</h2></div><button type="button" class="secondary modal-close" data-schedule-dialog-close aria-label="{{t:index.close}}"><span aria-hidden="true">✕</span><span class="modal-close-word">{{t:index.close}}</span></button></div></div></div>
             <p class="process-meta schedule-edit-dialog-status" data-schedule-dialog-status role="status"></p>
             <div data-schedule-dialog-body></div>
           </dialog>
@@ -750,12 +747,9 @@
     </section>
   </div>
 
-  <dialog class="history-edit-dialog" id="historyItemDialog">
+  <dialog class="modal" id="historyItemDialog" aria-labelledby="historyItemDialogTitle">
     <form id="historyForm" class="history-form history-edit-form" method="dialog">
-      <div class="history-edit-title">
-        <div class="worker-control-section-title">{{t:index.newItem}}</div>
-        <button type="button" class="secondary" id="historyItemCloseButton">{{t:index.close}}</button>
-      </div>
+      <div class="modal-head"><div class="modal-head-main"><div class="modal-titlebar"><div class="modal-title"><h2 id="historyItemDialogTitle">{{t:index.newItem}}</h2></div><button type="button" class="secondary modal-close" id="historyItemCloseButton" aria-label="{{t:index.close}}"><span aria-hidden="true">✕</span><span class="modal-close-word">{{t:index.close}}</span></button></div></div></div>
       <label>{{t:index.item}}<input id="historyTitle" name="title" type="text" required></label>
       <label>{{t:index.kind}}<select id="historySubcategory" name="subcategory">
         <option value="camera_body">{{t:index.cameraBody}}</option>
@@ -801,12 +795,9 @@
     </form>
   </dialog>
 
-  <dialog class="history-edit-dialog history-compact-dialog" id="manualListingDialog">
+  <dialog class="modal modal-sm" id="manualListingDialog" aria-labelledby="manualListingDialogTitle">
     <form id="manualListingForm" class="history-form history-edit-form" method="dialog">
-      <div class="history-edit-title">
-        <div class="worker-control-section-title">{{t:index.addListingUrl}}</div>
-        <button type="button" class="secondary" id="manualListingCloseButton">{{t:index.close}}</button>
-      </div>
+      <div class="modal-head"><div class="modal-head-main"><div class="modal-titlebar"><div class="modal-title"><h2 id="manualListingDialogTitle">{{t:index.addListingUrl}}</h2></div><button type="button" class="secondary modal-close" id="manualListingCloseButton" aria-label="{{t:index.close}}"><span aria-hidden="true">✕</span><span class="modal-close-word">{{t:index.close}}</span></button></div></div></div>
       <label class="history-notes-field">{{t:index.facebookUrl}}<input id="manualListingDialogUrl" name="url" type="url" placeholder="{{t:index.httpsWwwFacebookComMarketplaceItem}}" required></label>
       <label class="checkbox inline-checkbox history-notes-field"><input id="manualListingDialogFetchNow" name="fetch_now" type="checkbox"> {{t:index.fetchNow}}</label>
       <div class="history-actions">
@@ -816,12 +807,9 @@
     </form>
   </dialog>
 
-  <dialog class="history-edit-dialog history-compact-dialog" id="historyImportDialog">
+  <dialog class="modal modal-sm" id="historyImportDialog" aria-labelledby="historyImportDialogTitle">
     <div class="history-form history-edit-form">
-      <div class="history-edit-title">
-        <div class="worker-control-section-title">{{t:index.importCsv}}</div>
-        <button type="button" class="secondary" id="historyImportCloseButton">{{t:index.close}}</button>
-      </div>
+      <div class="modal-head"><div class="modal-head-main"><div class="modal-titlebar"><div class="modal-title"><h2 id="historyImportDialogTitle">{{t:index.importCsv}}</h2></div><button type="button" class="secondary modal-close" id="historyImportCloseButton" aria-label="{{t:index.close}}"><span aria-hidden="true">✕</span><span class="modal-close-word">{{t:index.close}}</span></button></div></div></div>
       <label class="history-notes-field">{{t:index.file}}<input id="historyImportFile" type="file" accept=".csv,text/csv"></label>
       <label>{{t:index.destination}}<select id="historyImportMode">
         <option value="current">{{t:index.currentDocument}}</option>
@@ -830,12 +818,9 @@
     </div>
   </dialog>
 
-  <dialog class="history-edit-dialog history-compact-dialog" id="historyManageDialog">
+  <dialog class="modal modal-sm" id="historyManageDialog" aria-labelledby="historyManageDialogTitle">
     <div class="history-form history-edit-form">
-      <div class="history-edit-title">
-        <div class="worker-control-section-title">{{t:index.historyTools}}</div>
-        <button type="button" class="secondary" id="historyManageCloseButton">{{t:index.close}}</button>
-      </div>
+      <div class="modal-head"><div class="modal-head-main"><div class="modal-titlebar"><div class="modal-title"><h2 id="historyManageDialogTitle">{{t:index.historyTools}}</h2></div><button type="button" class="secondary modal-close" id="historyManageCloseButton" aria-label="{{t:index.close}}"><span aria-hidden="true">✕</span><span class="modal-close-word">{{t:index.close}}</span></button></div></div></div>
       <div class="history-tool-grid">
         <button type="button" class="secondary" id="historyOpenImportButton">{{t:index.importCsv}}</button>
         <button type="button" class="secondary" id="historyExportButton">{{t:index.exportCsv}}</button>
@@ -852,13 +837,10 @@
     </div>
   </dialog>
 
-  <dialog class="history-edit-dialog" id="historyEditDialog">
+  <dialog class="modal" id="historyEditDialog" aria-labelledby="historyEditDialogTitle">
     <form id="historyEditForm" class="history-form history-edit-form" method="dialog">
       <input id="historyEditRecordId" name="record_id" type="hidden">
-      <div class="history-edit-title">
-        <div class="worker-control-section-title">{{t:index.editItem}}</div>
-        <button type="button" class="secondary" id="historyEditCloseButton">{{t:index.close}}</button>
-      </div>
+      <div class="modal-head"><div class="modal-head-main"><div class="modal-titlebar"><div class="modal-title"><h2 id="historyEditDialogTitle">{{t:index.editItem}}</h2></div><button type="button" class="secondary modal-close" id="historyEditCloseButton" aria-label="{{t:index.close}}"><span aria-hidden="true">✕</span><span class="modal-close-word">{{t:index.close}}</span></button></div></div></div>
       <label>{{t:index.item}}<input id="historyEditTitle" name="title" type="text" required></label>
       <label>{{t:index.kind}}<select id="historyEditSubcategory" name="subcategory">
         <option value="camera_body">{{t:index.cameraBody}}</option>
@@ -923,19 +905,9 @@
     </form>
   </dialog>
 
-  <dialog class="history-edit-dialog listing-detail-dialog" id="recommendationDetailDialog">
+  <dialog class="modal listing-detail-dialog" id="recommendationDetailDialog" aria-labelledby="recommendationDetailTitle">
     <div class="history-dialog-body">
-      <div class="modal-sticky-head">
-        <div class="snapshot-header">
-          <div>
-            <div class="label">{{t:index.recommendationDetail}}</div>
-            <h2 id="recommendationDetailTitle">{{t:common.listingDetail}}</h2>
-            <div class="process-meta" id="recommendationDetailMeta"></div>
-          </div>
-          <button type="button" class="secondary" id="recommendationDetailCloseButton">{{t:index.close}}</button>
-        </div>
-        <div class="view-progress-banner" id="recommendationResolveStatus" role="status" hidden></div>
-      </div>
+      <div class="modal-head"><div class="modal-head-main"><div class="modal-titlebar"><div class="modal-title"><div class="label">{{t:index.recommendationDetail}}</div><h2 id="recommendationDetailTitle">{{t:common.listingDetail}}</h2><p class="modal-subtitle" id="recommendationDetailMeta"></p></div><button type="button" class="secondary modal-close" id="recommendationDetailCloseButton" aria-label="{{t:index.close}}"><span aria-hidden="true">✕</span><span class="modal-close-word">{{t:index.close}}</span></button></div></div><div class="view-progress-banner" id="recommendationResolveStatus" role="status" hidden></div></div>
       <div class="snapshot-grid">
         <div class="snapshot-image-wrap" id="recommendationDetailImage"></div>
         <div>
@@ -951,15 +923,9 @@
     </div>
   </dialog>
 
-  <dialog class="history-edit-dialog" id="recommendationActionDialog">
+  <dialog class="modal" id="recommendationActionDialog" aria-labelledby="recommendationActionTitle">
     <form id="recommendationActionForm" class="history-form history-edit-form" method="dialog">
-      <div class="history-edit-title">
-        <div>
-          <div class="worker-control-section-title" id="recommendationActionTitle">{{t:index.recommendationFeedback}}</div>
-          <div class="process-meta" id="recommendationActionMeta"></div>
-        </div>
-        <button type="button" class="secondary" id="recommendationActionCloseButton">{{t:index.close}}</button>
-      </div>
+      <div class="modal-head"><div class="modal-head-main"><div class="modal-titlebar"><div class="modal-title"><h2 id="recommendationActionTitle">{{t:index.recommendationFeedback}}</h2><p class="modal-subtitle" id="recommendationActionMeta"></p></div><button type="button" class="secondary modal-close" id="recommendationActionCloseButton" aria-label="{{t:index.close}}"><span aria-hidden="true">✕</span><span class="modal-close-word">{{t:index.close}}</span></button></div></div></div>
       <label id="recommendationActionReasonLabel">{{t:index.rejectionReason}}<select id="recommendationActionReason">
         <option value="already_owned">{{t:index.alreadyOwnedDuplicate}}</option>
         <option value="not_same_model">{{t:index.notTheSameModel}}</option>
@@ -975,15 +941,9 @@
     </form>
   </dialog>
 
-  <dialog class="history-edit-dialog audit-detail-dialog" id="auditDetailDialog">
+  <dialog class="modal audit-detail-dialog" id="auditDetailDialog" aria-labelledby="auditDetailDialogTitle">
     <div class="history-dialog-body">
-      <div class="history-edit-title">
-        <div>
-          <div class="worker-control-section-title">{{t:index.auditLog}}</div>
-          <div class="process-meta" id="auditDetailMeta"></div>
-        </div>
-        <button type="button" class="secondary" id="auditDetailCloseButton">{{t:index.close}}</button>
-      </div>
+      <div class="modal-head"><div class="modal-head-main"><div class="modal-titlebar"><div class="modal-title"><h2 id="auditDetailDialogTitle">{{t:index.auditLog}}</h2><p class="modal-subtitle" id="auditDetailMeta"></p></div><button type="button" class="secondary modal-close" id="auditDetailCloseButton" aria-label="{{t:index.close}}"><span aria-hidden="true">✕</span><span class="modal-close-word">{{t:index.close}}</span></button></div></div></div>
       <label class="history-notes-field">{{t:index.syslog}}<textarea id="auditSyslogOutput" rows="4" readonly></textarea></label>
       <div class="tablewrap compact-tablewrap">
         <table class="compact-kv-table">
@@ -994,15 +954,9 @@
     </div>
   </dialog>
 
-  <dialog class="history-edit-dialog history-compact-dialog" id="queryResultDetailDialog">
+  <dialog class="modal modal-sm" id="queryResultDetailDialog" aria-labelledby="queryResultDetailDialogTitle">
     <div class="history-dialog-body">
-      <div class="history-edit-title">
-        <div>
-          <div class="worker-control-section-title">{{t:index.resultQuery}}</div>
-          <div class="process-meta" id="queryResultDetailMeta"></div>
-        </div>
-        <button type="button" class="secondary" id="queryResultDetailCloseButton">{{t:index.close}}</button>
-      </div>
+      <div class="modal-head"><div class="modal-head-main"><div class="modal-titlebar"><div class="modal-title"><h2 id="queryResultDetailDialogTitle">{{t:index.resultQuery}}</h2><p class="modal-subtitle" id="queryResultDetailMeta"></p></div><button type="button" class="secondary modal-close" id="queryResultDetailCloseButton" aria-label="{{t:index.close}}"><span aria-hidden="true">✕</span><span class="modal-close-word">{{t:index.close}}</span></button></div></div></div>
       <div class="history-notes-field query-result-field">
         <div>{{t:common.query}}</div>
         <div class="query-editor query-result-editor" tabindex="0" aria-label="{{t:index.formattedQuery}}">
@@ -1025,6 +979,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/app/app.js?v=saved-yaml-20261216c"></script>
+  <script type="module" src="/app/app.js?v=modals-20261216"></script>
 </body>
 </html>
