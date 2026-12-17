@@ -25,6 +25,7 @@ const COVERED_POSTGRES_EXPORTS = new Set([
   'getSavedQuery',
   'upsertSavedQuery',
   'setSavedQueryOverview',
+  'setSavedQueryPositions',
   'deleteSavedQuery',
   'insertWorkflowRun',
   'updateWorkflowRun',

@@ -675,6 +675,8 @@ function ensureSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_saved_queries_overview_updated
     ON saved_queries (show_in_overview, updated_at DESC);
   `);
+  // the tile order set from the saved-views YAML; 0 = not placed, after the placed ones
+  ensureColumn(db, 'saved_queries', 'position', 'INTEGER NOT NULL DEFAULT 0');
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS query_count_cache (
@@ -4240,6 +4242,7 @@ function normalizeSavedQueryRow(row) {
     query: row.query,
     showInOverview: row.show_in_overview === 1,
     show_in_overview: row.show_in_overview === 1,
+    position: Number(row.position) || 0,
     source: 'server',
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -4539,11 +4542,12 @@ function normalizeSavedQueryId(value, fallback = '') {
   return fallback || `saved-query-${crypto.randomBytes(8).toString('hex')}`;
 }
 
+// placed views in their order, then the rest newest first
 function listSavedQueries(db) {
   return db.prepare(`
     SELECT *
     FROM saved_queries
-    ORDER BY updated_at DESC, label ASC
+    ORDER BY CASE WHEN position > 0 THEN 0 ELSE 1 END, position ASC, updated_at DESC, label ASC
   `).all().map(normalizeSavedQueryRow);
 }
 
@@ -4571,6 +4575,7 @@ function upsertSavedQuery(db, query) {
   );
   const previous = getSavedQuery(db, queryId);
   const showInOverview = query.showInOverview ?? query.show_in_overview ?? previous?.showInOverview ?? false;
+  const position = Math.max(0, Math.trunc(Number(query.position ?? previous?.position ?? 0)) || 0);
 
   db.prepare(`
     INSERT INTO saved_queries (
@@ -4578,19 +4583,22 @@ function upsertSavedQuery(db, query) {
       label,
       query,
       show_in_overview,
+      position,
       created_at,
       updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(query_id) DO UPDATE SET
       label = excluded.label,
       query = excluded.query,
       show_in_overview = excluded.show_in_overview,
+      position = excluded.position,
       updated_at = excluded.updated_at
   `).run(
     queryId,
     label,
     queryText,
     showInOverview ? 1 : 0,
+    position,
     previous?.created_at || query.createdAt || query.created_at || now,
     now,
   );
@@ -4607,6 +4615,19 @@ function setSavedQueryOverview(db, queryId, showInOverview) {
     WHERE query_id = ?
   `).run(showInOverview ? 1 : 0, new Date().toISOString(), previous.query_id);
   return getSavedQuery(db, previous.query_id);
+}
+
+// queryIds in tile order: each gets its place (1, 2, …); the others are left as they are
+function setSavedQueryPositions(db, queryIds = []) {
+  const now = new Date().toISOString();
+  const update = db.prepare('UPDATE saved_queries SET position = ?, updated_at = ? WHERE query_id = ?');
+  return runTransaction(db, () => {
+    let changed = 0;
+    queryIds.forEach((id, index) => {
+      changed += update.run(index + 1, now, String(id || '').trim()).changes || 0;
+    });
+    return changed;
+  });
 }
 
 function deleteSavedQuery(db, queryId) {
@@ -5717,6 +5738,7 @@ module.exports = {
   getSavedQuery,
   upsertSavedQuery,
   setSavedQueryOverview,
+  setSavedQueryPositions,
   deleteSavedQuery,
   resolveWorkerEventIdsForRun,
   listWorkerListingEvents,

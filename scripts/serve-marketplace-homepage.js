@@ -72,6 +72,7 @@ const {
   listSavedQueries,
   upsertSavedQuery,
   setSavedQueryOverview,
+  setSavedQueryPositions,
   deleteSavedQuery,
   resolveWorkerEventIdsForRun,
   listWorkerAuditEvents,
@@ -134,6 +135,7 @@ const { createMarketplaceWorkerEventsPostgresStore } = require('./marketplace-wo
 const { INACTIVE_STATUSES, classifyListingUrl, detailMediaItems, sharedListingContent, siteById, storeListingDetail } = require('./marketplace-sites');
 const { EBAY_ITEM_URL, EBAY_LISTING_ID, buildEbayTask, ebayDetailRecord, isEbayStrategy, startEbayTaskWorker } = require('./marketplace-ebay-tasks');
 const { buildItemTaskRequest } = require('./marketplace-item-tasks');
+const { exportSavedQueriesYaml, parseSavedQueriesYaml, planSavedQueryDiff, planHasChanges } = require('./marketplace-saved-queries-yaml');
 const { createEbayBrowseClient } = require('./ebay-browse-client');
 const { planUrlIntake } = require('./marketplace-url-intake');
 const { createMarketplaceHomepageListingsPostgresStore } = require('./marketplace-homepage-listings-postgres-store');
@@ -3976,6 +3978,62 @@ async function setSavedQueryOverviewAsync(db, queryId, showInOverview) {
   return setSavedQueryOverview(db, queryId, showInOverview);
 }
 
+async function setSavedQueryPositionsAsync(db, queryIds) {
+  if (isPostgresRuntimeDb(db)) return db.stores.config.setSavedQueryPositions(queryIds);
+  return setSavedQueryPositions(db, queryIds);
+}
+
+// The saved views as YAML (GET), or a YAML document checked (dryRun, the default) or applied
+// (POST). An apply writes the planned creates and updates, the tile order, then any prune.
+async function handleSavedQueriesYaml(request, response, requestUrl, db, access) {
+  if (request.method === 'GET') {
+    const queries = await listSavedQueriesAsync(db);
+    const yaml = exportSavedQueriesYaml(queries);
+    if (requestUrl.searchParams.get('format') === 'yaml') {
+      response.writeHead(200, { 'Content-Type': 'text/yaml; charset=utf-8' });
+      response.end(yaml);
+    } else {
+      writeJson(response, 200, { yaml, count: queries.length });
+    }
+    return;
+  }
+  if (!access.canWrite) {
+    writeAuthError(response, access);
+    return;
+  }
+  const body = await readRequestJson(request);
+  const dryRun = body.dryRun !== false;
+  const prune = body.prune === true;
+  const parsed = parseSavedQueriesYaml(typeof body.yaml === 'string' ? body.yaml : '');
+  const existing = await listSavedQueriesAsync(db);
+  const plan = planSavedQueryDiff(existing, parsed.queries, { prune });
+  if (parsed.errors.length) {
+    writeJson(response, 400, { ok: false, dryRun: true, error: parsed.errors.join(' | '), errors: parsed.errors, plan });
+    return;
+  }
+  if (dryRun || !planHasChanges(plan)) {
+    writeJson(response, 200, { ok: true, dryRun: true, errors: [], plan });
+    return;
+  }
+  const desired = new Map(parsed.queries.map((entry) => [entry.key, entry]));
+  const placed = new Map(plan.positions.map((key, index) => [key, index + 1]));
+  for (const { key } of [...plan.create, ...plan.update]) {
+    const entry = desired.get(key);
+    await upsertSavedQueryAsync(db, { id: key, label: entry.label, query: entry.query, showInOverview: entry.pinned, position: placed.get(key) });
+  }
+  let pruned = 0;
+  for (const { key } of plan.prune) {
+    if (await deleteSavedQueryAsync(db, key)) pruned += 1;
+  }
+  await setSavedQueryPositionsAsync(db, plan.positions);
+  writeJson(response, 200, {
+    ok: true,
+    dryRun: false,
+    applied: { created: plan.create.length, updated: plan.update.length, pruned, reordered: Boolean(plan.order) },
+    plan,
+  });
+}
+
 async function deleteSavedQueryAsync(db, queryId) {
   if (isPostgresRuntimeDb(db)) return db.stores.config.deleteSavedQuery(queryId);
   return deleteSavedQuery(db, queryId);
@@ -6079,6 +6137,15 @@ function createServer(options) {
           showInOverview: body.showInOverview ?? body.show_in_overview,
         });
         writeJson(response, 200, { query: savedQuery });
+      } catch (error) {
+        writeJson(response, error.statusCode || 400, { error: error.message });
+      }
+      return;
+    }
+
+    if (requestUrl.pathname === '/api/saved-queries/yaml' && ['GET', 'POST'].includes(request.method)) {
+      try {
+        await handleSavedQueriesYaml(request, response, requestUrl, db, access);
       } catch (error) {
         writeJson(response, error.statusCode || 400, { error: error.message });
       }

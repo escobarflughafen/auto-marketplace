@@ -2352,7 +2352,6 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   // ---------------- Schedules YAML viewer & check-before-apply modal
   const yamlDialog = el('dialog', 'task-details-dialog schedules-yaml-dialog');
   yamlDialog.setAttribute('aria-label', 'Schedules YAML');
-  yamlDialog.addEventListener('click', (event) => { if (event.target === yamlDialog) yamlDialog.close(); });
   root.append(yamlDialog);
 
   function formatYamlPlanLines(plan) {
