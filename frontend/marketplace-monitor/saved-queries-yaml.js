@@ -40,7 +40,6 @@ export async function openSavedQueriesYaml({ fetchJson, canWrite = true, onAppli
   dialog?.remove();
   dialog = el('dialog', 'task-details-dialog schedules-yaml-dialog saved-queries-yaml-dialog');
   dialog.setAttribute('aria-label', 'Saved views YAML');
-  dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
   dialog.addEventListener('close', () => dialog.remove());
   dialog.append(el('p', 'process-meta', 'Loading saved views…'));
   document.body.append(dialog);
