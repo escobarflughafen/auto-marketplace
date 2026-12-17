@@ -1,12 +1,13 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=saved-yaml-20261216c';
+import { bindTaskQueue } from './task-queue.js?v=modals-20261216';
+import { installModalFocus } from './modal-shell.js?v=modals-20261216';
 import { auditFilterLabel, auditListParams, auditRouteHash, hasAuditListFilter, parseAuditRoute } from './audit-route.js?v=audit-links-20261208';
 import { bindLocalWorkers } from './local-workers.js?v=stable-refresh-20261210';
 import { bindBrowserHealth } from './browser-health.js?v=ebay-tasks-20261212';
 import { refreshLocalRows } from './stable-table.js?v=stable-refresh-20261210';
 import { mergeWorkerRoster, rosterActions, rosterProfiles, rosterState, rosterType } from './workers-roster.js?v=worker-type-20261208';
-import { createListingsViewer } from './listings-viewer.js?v=saved-yaml-20261216';
-import { openSavedQueriesYaml } from './saved-queries-yaml.js?v=saved-yaml-20261216c';
+import { createListingsViewer } from './listings-viewer.js?v=modals-20261216';
+import { openSavedQueriesYaml } from './saved-queries-yaml.js?v=modals-20261216';
 import { bindArrowNavigation, fetchListingDescription, isTopDialog, stepListItem, stepTableRow } from './modal-nav.js?v=arrow-nav-20261208';
 import {
   listingDisplayTitle,
@@ -418,6 +419,8 @@ async function fetchJson(url, options) {
   }
   return payload;
 }
+
+installModalFocus();
 
 const taskQueue = bindTaskQueue({
   root: document.getElementById('taskQueue'),
@@ -7484,6 +7487,7 @@ function bindEvents() {
     });
   }
   // Clicking the backdrop outside any open <dialog> modal closes it (ignoring drags from inside).
+  // This is the one handler for every modal, the ones built in script included.
   let backdropDownDialog = null;
   const isOutsideDialog = (dialog, event) => {
     const rect = dialog.getBoundingClientRect();
@@ -7637,22 +7641,6 @@ function bindEvents() {
   els.historyEditForm?.addEventListener('submit', saveHistoryEdit);
   document.getElementById('historyEditCloseButton')?.addEventListener('click', () => els.historyEditDialog?.close());
   document.getElementById('historyEditCancelButton')?.addEventListener('click', () => els.historyEditDialog?.close());
-  for (const modalDialog of document.querySelectorAll('dialog')) {
-    let downOutside = false;
-    const isOutside = (event) => {
-      const rect = modalDialog.getBoundingClientRect();
-      return event.clientX < rect.left || event.clientX > rect.right
-        || event.clientY < rect.top || event.clientY > rect.bottom;
-    };
-    modalDialog.addEventListener('pointerdown', (event) => {
-      downOutside = event.target === modalDialog && isOutside(event);
-    });
-    modalDialog.addEventListener('click', (event) => {
-      const shouldClose = downOutside && event.target === modalDialog && isOutside(event);
-      downOutside = false;
-      if (shouldClose && modalDialog.open) modalDialog.close();
-    });
-  }
   els.historyLinkAddButton?.addEventListener('click', addHistoryListingLink);
   els.historyPrintButton?.addEventListener('click', printPurchaseHistory);
   document.getElementById('eventRegistryRefreshButton')?.addEventListener('click', async () => {

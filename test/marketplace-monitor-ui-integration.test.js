@@ -1822,10 +1822,10 @@ test('a task\'s details head leaves the title its width on a phone and a wide sc
   };
   // the title's share of the head, the head's height, and words cut in two
   const measure = (details) => details.evaluate((dialog) => {
-    const head = dialog.querySelector('.task-details-sticky');
-    const title = head.querySelector('.task-details-title');
+    const head = dialog.querySelector('.modal-head');
+    const title = head.querySelector('.modal-title');
     const brokenWords = [];
-    for (const node of head.querySelectorAll('h3, .task-details-description')) {
+    for (const node of head.querySelectorAll('h2, .modal-description')) {
       const text = node.firstChild;
       if (!text || text.nodeType !== 3) continue;
       for (const match of text.data.matchAll(/\S+/g)) {
@@ -1836,11 +1836,11 @@ test('a task\'s details head leaves the title its width on a phone and a wide sc
         if (lines.size > 1) brokenWords.push(match[0]);
       }
     }
-    const lineHeight = parseFloat(getComputedStyle(head.querySelector('h3')).lineHeight) || 20;
+    const lineHeight = parseFloat(getComputedStyle(head.querySelector('h2')).lineHeight) || 20;
     return {
       titleShare: title.getBoundingClientRect().width / head.getBoundingClientRect().width,
       headHeight: head.getBoundingClientRect().height,
-      titleLines: Math.round(head.querySelector('h3').getBoundingClientRect().height / lineHeight),
+      titleLines: Math.round(head.querySelector('h2').getBoundingClientRect().height / lineHeight),
       brokenWords,
     };
   });
@@ -1859,10 +1859,10 @@ test('a task\'s details head leaves the title its width on a phone and a wide sc
       await page.route(/\/api\/tasks\/explore-task\?/, (route) => route.fulfill({ json: { task: run, attempts: [], events } }));
       await page.goto(`${baseUrl}/?token=test-token#/tasks/FE-4OJ5R0`);
       const details = page.getByRole('dialog', { name: 'Task details' });
-      const head = details.locator('.task-details-sticky');
+      const head = details.locator('.modal-head');
       // the title names two seeds; every seed is in the facts
       await head.getByText('FE-4OJ5R0 pentax 67, mamiya rz67 +2 more').waitFor();
-      assert.equal(await head.locator('h3').getAttribute('title'), `FE-4OJ5R0 ${seeds.join(', ')}`);
+      assert.equal(await head.locator('h2').getAttribute('title'), `FE-4OJ5R0 ${seeds.join(', ')}`);
       await details.locator('.task-details-meta').getByText(seeds.join(', '), { exact: true }).waitFor();
       await head.getByRole('button', { name: 'Make a schedule' }).waitFor();
       await head.getByRole('button', { name: 'Resolve all' }).waitFor();
@@ -1873,28 +1873,28 @@ test('a task\'s details head leaves the title its width on a phone and a wide sc
       assert.ok(shape.titleLines <= 2, `${viewport.width}px: the title is ${shape.titleLines} lines`);
       assert.deepEqual(shape.brokenWords, [], `${viewport.width}px: no word is cut in two`);
       // the actions sit on one row under the title
-      const buttons = await head.locator('.task-details-head-actions button').evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().top)));
+      const buttons = await head.locator('.modal-actions button').evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().top)));
       assert.equal(new Set(buttons).size, 1, `${viewport.width}px: actions on one row: ${buttons}`);
 
       // a description cut off at two lines opens with More
       const more = head.getByRole('button', { name: 'More' });
       if (viewport.width < 600) {
         await more.click();
-        const description = head.locator('.task-details-description');
+        const description = head.locator('.modal-description');
         assert.ok(await description.evaluate((node) => node.scrollHeight <= node.clientHeight + 1), 'the whole description shows');
         await head.getByRole('button', { name: 'Less' }).click();
       }
 
       // scrolled down, the head is one line: title, (status,) Close
       await details.evaluate((dialog) => { dialog.scrollTop = 600; });
-      await page.waitForFunction(() => document.querySelector('.task-details-sticky')?.classList.contains('is-compact'));
+      await page.waitForFunction(() => document.querySelector('.task-details-dialog .modal-head')?.classList.contains('is-compact'));
       const compact = await head.boundingBox();
       assert.ok(compact.height < 64, `${viewport.width}px: the scrolled head is ${Math.round(compact.height)}px tall`);
       const close = await head.getByRole('button', { name: 'Close' }).boundingBox();
-      const title = await head.locator('h3').boundingBox();
+      const title = await head.locator('h2').boundingBox();
       assert.ok(Math.abs((close.y + close.height / 2) - (title.y + title.height / 2)) < 12, 'Close beside the title');
       await details.evaluate((dialog) => { dialog.scrollTop = 0; });
-      await page.waitForFunction(() => !document.querySelector('.task-details-sticky')?.classList.contains('is-compact'));
+      await page.waitForFunction(() => !document.querySelector('.task-details-dialog .modal-head')?.classList.contains('is-compact'));
       await head.getByRole('button', { name: 'Close' }).click();
       // closing writes #/tasks; let it land so it cannot close the batch opened next
       await page.waitForFunction(() => location.hash === '#/tasks');
@@ -1968,7 +1968,7 @@ test('the saved views open as YAML from the overview, are checked before applyin
     const editor = dialog.locator('textarea');
     await editor.waitFor();
     assert.equal(await editor.inputValue(), yaml);
-    assert.match(await dialog.locator('h3').innerText(), /Saved views YAML \(1\)/);
+    assert.match(await dialog.locator('h2').innerText(), /Saved views YAML \(1\)/);
     const apply = dialog.getByRole('button', { name: 'Apply' });
     assert.equal(await apply.isDisabled(), true, 'nothing to apply before a check');
 
@@ -2008,6 +2008,104 @@ test('the saved views open as YAML from the overview, are checked before applyin
     for (let tries = 0; tries < 50 && summaries <= summariesBefore; tries += 1) await page.waitForTimeout(100);
     assert.ok(summaries > summariesBefore, 'the tiles reload after the apply');
     assert.ok(savedListReads >= 1, 'the saved views held by the page reload too');
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+// Every modal is the one shell (modal-shell.js): a frame of the same border and padding, a
+// head that names the dialog, Close beside the title (✕ alone on a phone), the focus on the
+// first field rather than on Close, and nothing wider than the screen. A new dialog that
+// drifts from it fails here.
+test('every modal has the same frame and head, names itself, starts on its first field, and fits a phone', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const yaml = 'version: 1\nqueries:\n  - key: saved-a\n    label: A\n    pinned: true\n    query: |\n      listings | where title contains "a"\n';
+  const check = () => {
+    const dialog = [...document.querySelectorAll('dialog')].find((node) => node.open);
+    if (!dialog) return { missing: true };
+    const style = getComputedStyle(dialog);
+    const head = dialog.querySelector('.modal-head');
+    const heading = head?.querySelector('.modal-title h2');
+    const close = head?.querySelector('.modal-close');
+    const labelledBy = dialog.getAttribute('aria-labelledby');
+    const name = dialog.getAttribute('aria-label') || (labelledBy && document.getElementById(labelledBy)?.textContent.trim()) || '';
+    const box = dialog.getBoundingClientRect();
+    const mid = (node) => { const rect = node.getBoundingClientRect(); return rect.top + rect.height / 2; };
+    const fields = [...dialog.querySelectorAll('input:not([type="hidden"]), select, textarea')].filter((node) => !node.closest('.modal-head') && !node.disabled && node.offsetParent !== null);
+    return {
+      frame: dialog.classList.contains('modal'),
+      border: style.borderTopWidth,
+      name,
+      headingIsName: Boolean(heading) && (dialog.hasAttribute('aria-label') || labelledBy === heading.id),
+      closeLabel: close?.getAttribute('aria-label') || '',
+      closeBeside: Boolean(heading && close) && Math.abs(mid(close) - mid(heading)) < 14,
+      closeWordShown: Boolean(close?.querySelector('.modal-close-word')?.offsetParent),
+      sticky: head ? getComputedStyle(head).position === 'sticky' : false,
+      focusOnClose: document.activeElement === close,
+      hasField: fields.length > 0,
+      fits: box.left >= 0 && box.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth,
+    };
+  };
+  const htmlDialogs = ['historyItemDialog', 'manualListingDialog', 'historyImportDialog', 'historyManageDialog', 'historyEditDialog',
+    'recommendationDetailDialog', 'recommendationActionDialog', 'auditDetailDialog', 'queryResultDetailDialog'];
+  try {
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+      const phone = viewport.width < 720;
+      const page = await browser.newPage({ viewport });
+      page.setDefaultTimeout(8_000);
+      await page.route(/\/api\/listings\/tasks/, (route) => route.fulfill({ json: { query: 'Pentax 67II body AE' } }));
+      await page.route(/\/api\/saved-queries\/yaml/, (route) => route.fulfill({ json: { yaml, count: 1 } }));
+      await page.route(/\/api\/task-schedules\/export/, (route) => route.fulfill({ json: { yaml: 'version: 1\nschedules: []\n', count: 0 } }));
+      const results = {};
+      const take = async (label) => {
+        await page.waitForTimeout(150);
+        results[label] = await page.evaluate(check);
+        await page.getByRole('dialog').getByRole('button', { name: 'Close' }).first().click();
+        await page.waitForFunction(() => ![...document.querySelectorAll('dialog')].some((node) => node.open));
+      };
+      await page.goto(`${baseUrl}/?token=test-token#/listings`);
+      await page.locator('#listingsTable .tabulator-row').first().waitFor();
+      for (const id of htmlDialogs) {
+        await page.evaluate((dialogId) => document.getElementById(dialogId).showModal(), id);
+        await take(id);
+      }
+      await page.evaluate(async () => {
+        const { openItemTaskDialog } = await import('/app/item-task-dialog.js?v=modals-20261216');
+        const fetchJson = async (url, options) => (await fetch(`${url}${url.includes('?') ? '&' : '?'}token=test-token`, options)).json();
+        openItemTaskDialog({ fetchJson, listing: { listing_id: '1409996804518692', title: 'Pentax 67II body with AE finder' }, operation: 'explore' });
+      });
+      await page.locator('dialog.item-task-dialog input[name="query"]:focus').waitFor();
+      await take('itemTask');
+      await page.locator('[data-summary-action="edit-saved-queries-yaml"]').click();
+      await page.locator('dialog.saved-queries-yaml-dialog textarea').waitFor();
+      await take('savedViewsYaml');
+      await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+      await page.locator('[data-open-schedules-yaml]').click();
+      await page.locator('dialog.schedules-yaml-dialog textarea').waitFor();
+      await take('schedulesYaml');
+      // the schedule editor lives on the Tasks page (the task form moves into it)
+      await page.evaluate(() => document.querySelector('[data-schedule-dialog]').showModal());
+      await take('scheduleEdit');
+
+      for (const [label, result] of Object.entries(results)) {
+        const where = `${viewport.width}px ${label}`;
+        assert.equal(result.missing, undefined, `${where}: opened`);
+        assert.ok(result.frame, `${where}: a .modal`);
+        assert.equal(result.border, '1px', `${where}: the modal frame`);
+        assert.ok(result.name, `${where}: has a name`);
+        assert.ok(result.headingIsName, `${where}: named by its heading`);
+        assert.equal(result.closeLabel, 'Close', `${where}: Close is labelled`);
+        assert.ok(result.closeBeside, `${where}: Close beside the title`);
+        assert.equal(result.closeWordShown, !phone, `${where}: ${phone ? '✕ alone on a phone' : 'the word on a wide screen'}`);
+        assert.ok(result.sticky, `${where}: the head stays at the top`);
+        if (result.hasField) assert.equal(result.focusOnClose, false, `${where}: starts on its first field, not Close`);
+        assert.ok(result.fits, `${where}: fits the screen`);
+      }
+      await page.close();
+    }
   } finally {
     await browser.close();
     await mockServer.close();

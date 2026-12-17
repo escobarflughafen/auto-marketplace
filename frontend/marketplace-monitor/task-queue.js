@@ -2,6 +2,7 @@
 // homepage and search), manage the schedules, see each worker's runs on a timeline, and
 // open any task to see its attempts and the events it produced.
 import { refreshLocalRows, refreshRemotePage } from './stable-table.js?v=stable-refresh-20261210';
+import { modalHead, watchCompactHead as watchModalHead } from './modal-shell.js?v=modals-20261216';
 
 const ACTIVE_STATES = new Set(['queued', 'leased', 'running', 'syncing']);
 const TASK_STATES = {
@@ -1679,22 +1680,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   });
 
   // ---------------- one task: what it was, its attempts, and the events it produced
-  const dialog = el('dialog', 'history-edit-dialog task-details-dialog');
+  // a click on the backdrop closes it, as every modal (app.js)
+  const dialog = el('dialog', 'modal task-details-dialog');
   dialog.setAttribute('aria-label', 'Task details');
-  let downOutsideDialog = false;
-  const outsideDialog = (event) => {
-    const rect = dialog.getBoundingClientRect();
-    return event.clientX < rect.left || event.clientX > rect.right
-      || event.clientY < rect.top || event.clientY > rect.bottom;
-  };
-  dialog.addEventListener('pointerdown', (event) => {
-    downOutsideDialog = event.target === dialog && outsideDialog(event);
-  });
-  dialog.addEventListener('click', (event) => {
-    const shouldClose = downOutsideDialog && event.target === dialog && outsideDialog(event);
-    downOutsideDialog = false;
-    if (shouldClose && dialog.open) dialog.close();
-  });
   root.append(dialog);
 
   // The open task or batch is in the address (#/tasks/<ref>, #/tasks/batches/<RG-…>), so it
@@ -1803,7 +1791,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     try {
       payload = await fetchJson(`/api/task-runs?groupId=${encodeURIComponent(groupId)}&size=200&sort=createdAt&dir=desc`);
     } catch (error) {
-      dialog.replaceChildren(el('p', 'process-meta', `Could not load resolve group ${groupId}. ${error.message}`), closeButton());
+      dialog.replaceChildren(modalHead({ title: groupId }), el('p', 'process-meta', `Could not load resolve group ${groupId}. ${error.message}`));
       return;
     }
     const children = Array.isArray(payload?.tasks) ? payload.tasks : [];
@@ -1821,7 +1809,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       cancelled: children.filter((c) => c.status === 'cancelled').length,
     };
     const activeCount = (summary.queued || 0) + (summary.running || 0);
-    const headActions = el('div', 'task-details-head-actions');
+    const headActions = el('div');
     const statusBanner = el('div', 'view-progress-banner');
     statusBanner.setAttribute('role', 'status');
     statusBanner.dataset.tone = activeCount > 0 ? 'processing' : (summary.failed > 0 && !summary.succeeded ? 'error' : 'done');
@@ -1931,13 +1919,13 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     try {
       details = await fetchJson(`/api/tasks/${encodeURIComponent(taskId)}?details=1`);
     } catch (error) {
-      dialog.replaceChildren(el('p', 'process-meta', `Could not load the task. ${error.message}`), closeButton());
+      dialog.replaceChildren(modalHead({ title: 'Task' }), el('p', 'process-meta', `Could not load the task. ${error.message}`));
       return;
     }
     const { task: run, attempts = [], events = [] } = details;
     if (route) showRoute(taskRoutePath(run));
     else dialog.dataset.route = taskRoutePath(run);
-    const headActions = el('div', 'task-details-head-actions');
+    const headActions = el('div');
     // a task from a resolve batch leads back to the batch
     const groupId = String(run.origin?.groupId || run.task?.payload?.groupId || '').trim();
     if (groupId) {
@@ -2246,73 +2234,17 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     };
   }
 
-  // The pinned head of a details dialog: the title (two lines at most, the whole of it on hover)
-  // with Close beside it, a description folded to two lines with More / Less, the actions on a
-  // row of their own under the title, and the status. -> the sticky head element
+  // The pinned head of a details dialog (modal-shell.js): the title with Close beside it, the
+  // description folded to two lines, the actions on a row under the title, then the status.
   function detailsHead({ title, fullTitle = title, description = [], actions = [], statusBanner }) {
-    const head = el('div', 'task-details-head');
-    const titleBar = el('div', 'task-details-titlebar');
-    const titleBlock = el('div', 'task-details-title');
-    const heading = el('h3', '', title);
-    heading.title = fullTitle;
-    titleBlock.append(heading);
-    if (description.length) {
-      const text = el('p', 'task-details-description');
-      text.append(...description);
-      const more = el('button', 'link-button task-details-more', 'More');
-      more.type = 'button';
-      more.hidden = true;
-      more.setAttribute('aria-expanded', 'false');
-      more.addEventListener('click', () => {
-        const open = text.classList.toggle('is-expanded');
-        more.textContent = open ? 'Less' : 'More';
-        more.setAttribute('aria-expanded', String(open));
-      });
-      titleBlock.append(text, more);
-      // More only when the two lines cut something off
-      requestAnimationFrame(() => { more.hidden = text.scrollHeight <= text.clientHeight + 1; });
-    }
-    // Close beside the title: the word on a wide screen, ✕ on a phone
-    const close = closeButton();
-    close.classList.add('task-details-close');
-    close.setAttribute('aria-label', 'Close');
-    close.replaceChildren(Object.assign(el('span', '', '✕'), { ariaHidden: 'true' }), el('span', 'task-details-close-word', 'Close'));
-    titleBar.append(titleBlock, close);
-    head.append(titleBar);
-    if (actions.length) {
-      const row = el('div', 'task-details-head-actions');
-      row.append(...actions);
-      head.append(row);
-    }
-    const sticky = el('div', 'modal-sticky-head task-details-sticky');
-    sticky.append(head, ...(statusBanner ? [statusBanner] : []));
-    return sticky;
+    return modalHead({ title, fullTitle, description, actions, banner: statusBanner });
   }
 
-  // Scrolled down, the pinned head folds to one line (title, status, Close); back at the top it
-  // opens again. The gap between the two thresholds keeps it from flickering, and a dialog with
-  // too little to scroll never folds (folding would take away the scroll that folded it).
-  let compactScrollHandler = null;
-  function watchCompactHead(sticky) {
-    if (compactScrollHandler) dialog.removeEventListener('scroll', compactScrollHandler);
-    compactScrollHandler = () => {
-      if (!sticky.isConnected) return;
-      const top = dialog.scrollTop;
-      const room = dialog.scrollHeight - dialog.clientHeight;
-      if (!sticky.classList.contains('is-compact')) {
-        if (top > 72 && room > sticky.offsetHeight + 20) sticky.classList.add('is-compact');
-      } else if (top < 8) {
-        sticky.classList.remove('is-compact');
-      }
-    };
-    dialog.addEventListener('scroll', compactScrollHandler, { passive: true });
-  }
-
-  function closeButton() {
-    const button = el('button', 'secondary', 'Close');
-    button.type = 'button';
-    button.addEventListener('click', () => dialog.close());
-    return button;
+  // Scrolled down, the head folds to one line; one watcher at a time, for the head on show.
+  let stopCompactWatch = null;
+  function watchCompactHead(head) {
+    stopCompactWatch?.();
+    stopCompactWatch = watchModalHead(dialog, head);
   }
 
   // ---------------- loading
@@ -2350,7 +2282,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   openSchedulesYamlBtn?.addEventListener('click', () => { void openSchedulesYamlModal(); });
 
   // ---------------- Schedules YAML viewer & check-before-apply modal
-  const yamlDialog = el('dialog', 'task-details-dialog schedules-yaml-dialog');
+  const yamlDialog = el('dialog', 'modal modal-lg schedules-yaml-dialog');
   yamlDialog.setAttribute('aria-label', 'Schedules YAML');
   root.append(yamlDialog);
 
@@ -2371,40 +2303,29 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   }
 
   async function openSchedulesYamlModal() {
-    yamlDialog.replaceChildren(el('p', 'process-meta', 'Loading schedules YAML…'));
+    yamlDialog.replaceChildren(modalHead({ title: 'Schedules YAML' }), el('p', 'process-meta', 'Loading schedules YAML…'));
     if (!yamlDialog.open) yamlDialog.showModal();
     let exported;
     try {
       exported = await fetchJson('/api/task-schedules/export');
     } catch (error) {
-      const closeBtn = el('button', 'secondary', 'Close');
-      closeBtn.type = 'button';
-      closeBtn.addEventListener('click', () => yamlDialog.close());
-      yamlDialog.replaceChildren(el('p', 'process-meta', `Could not load schedules YAML. ${error.message}`), closeBtn);
+      yamlDialog.replaceChildren(modalHead({ title: 'Schedules YAML' }), el('p', 'process-meta', `Could not load schedules YAML. ${error.message}`));
       return;
     }
 
-    const head = el('div', 'task-details-head');
-    const headActions = el('div', 'task-details-head-actions');
     const checkBtn = el('button', 'secondary', 'Check');
     checkBtn.type = 'button';
     checkBtn.disabled = !canWrite;
     const applyBtn = el('button', '', 'Apply');
     applyBtn.type = 'button';
     applyBtn.disabled = true;
-    const closeBtn = el('button', 'secondary', 'Close');
-    closeBtn.type = 'button';
-    closeBtn.addEventListener('click', () => yamlDialog.close());
-    headActions.append(checkBtn, applyBtn, closeBtn);
-    head.append(el('h3', '', `Schedules YAML (${exported.count || 0})`), headActions);
 
     const banner = el('div', 'view-progress-banner');
     banner.setAttribute('role', 'status');
     banner.dataset.tone = 'done';
     banner.textContent = canWrite ? 'Edit YAML and click Check before applying.' : 'Read-only view of schedules YAML.';
 
-    const stickyHead = el('div', 'modal-sticky-head');
-    stickyHead.append(head, banner);
+    const stickyHead = modalHead({ title: `Schedules YAML (${exported.count || 0})`, actions: [checkBtn, applyBtn], banner });
 
     const toolbar = el('div', 'schedules-yaml-toolbar');
     const pruneLabel = el('label', 'timetable-check');
@@ -2416,7 +2337,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     copyBtn.type = 'button';
     const reloadBtn = el('button', 'secondary', 'Reload');
     reloadBtn.type = 'button';
-    const toolbarRight = el('div', 'task-details-head-actions');
+    const toolbarRight = el('div', 'schedules-yaml-toolbar-actions');
     toolbarRight.append(copyBtn, reloadBtn);
     toolbar.append(pruneLabel, toolbarRight);
 
@@ -2592,7 +2513,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
         try {
           await openDetails(await taskIdForRoute(id), { route: false });
         } catch (error) {
-          dialog.replaceChildren(el('p', 'process-meta', `Could not find task ${id}. ${error.message}`), closeButton());
+          dialog.replaceChildren(modalHead({ title: id }), el('p', 'process-meta', `Could not find task ${id}. ${error.message}`));
           if (!dialog.open) dialog.showModal();
         }
       }
