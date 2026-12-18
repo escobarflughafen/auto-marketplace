@@ -35,12 +35,6 @@ function button(text, className = 'secondary') {
   return Object.assign(el('button', className, text), { type: 'button' });
 }
 
-function money(amount, like = '') {
-  if (!Number.isFinite(amount)) return like || '—';
-  const prefix = (String(like).match(/^[^\d\s]+/) || ['CA$'])[0];
-  return `${prefix} ${amount.toLocaleString()}`;
-}
-
 function relative(iso, { future = false } = {}) {
   const ms = Date.parse(iso || '');
   if (!Number.isFinite(ms)) return '';
@@ -180,10 +174,20 @@ export function bindWatchlist({ root, fetchJson, onOpenListing = () => {}, canWr
     return el('span', `watchlist-change ${pct < 0 ? 'is-down' : 'is-up'}`, `${pct < 0 ? '↓' : '↑'} ${Math.abs(pct)}% since added (${item.baselinePrice})`);
   }
 
+  // why the checking stopped: the listing ended, or the person stopped following it
+  function endedReason(item) {
+    const state = String(item.listingStatus || '').toLowerCase();
+    if (state === 'sold' || state === 'removed') return state === 'sold' ? 'Sold' : 'Removed';
+    if (item.status === 'bought' || item.status === 'passed') return item.status === 'bought' ? 'Bought' : 'Passed';
+    return '';
+  }
+
   function scheduleLine(item) {
     if (item.autoChecked === false) return 'Not re-checked on its own (eBay)';
     if (item.endedAt || !item.nextCheckAt) {
-      return item.lastCheckedAt ? `Checked ${relative(item.lastCheckedAt)} · no more checks` : 'No more checks';
+      const reason = endedReason(item);
+      const stopped = reason ? `${reason}: checks stopped` : 'Checks stopped';
+      return item.lastCheckedAt ? `${stopped} · last checked ${relative(item.lastCheckedAt)}` : stopped;
     }
     const last = item.lastCheckedAt ? `Checked ${relative(item.lastCheckedAt)}` : 'Not checked yet';
     return `${last} · next ${relative(item.nextCheckAt, { future: true })}`;
@@ -210,7 +214,8 @@ export function bindWatchlist({ root, fetchJson, onOpenListing = () => {}, canWr
 
   function rowNodes(item) {
     const writable = canWrite();
-    const row = el('tr', `watchlist-item${item.unseen ? ' has-changes' : ''}${item.endedAt ? ' is-ended' : ''}`);
+    const ended = Boolean(item.endedAt) || Boolean(endedReason(item));
+    const row = el('tr', `watchlist-item${item.unseen ? ' has-changes' : ''}${ended ? ' is-ended' : ''}`);
     row.dataset.listingId = item.listingId;
 
     const listing = cell('Listing', 'watchlist-listing');
@@ -330,7 +335,8 @@ export function bindWatchlist({ root, fetchJson, onOpenListing = () => {}, canWr
   // Redraw only when something changed, and never under a field being typed in.
   function render({ force = false } = {}) {
     const sig = JSON.stringify(items.map((item) => [item.listingId, item.price, item.listingStatus, item.status, item.targetPrice, item.note, item.unseen, item.nextCheckAt, item.lastCheckedAt]))
-      + [...openEvents].join(',') + JSON.stringify(checks && [checks.ref, checks.enabled, checks.intervalMs]);
+      + [...openEvents].join(',') + JSON.stringify(checks && [checks.ref, checks.enabled, checks.intervalMs])
+      + (canWrite() ? ' w' : ' r');   // redrawn when write access becomes known
     if (!force && sig === lastSig) {
       for (const line of tbody.querySelectorAll('.watchlist-schedule')) {
         const item = items.find((candidate) => candidate.listingId === line.closest('.watchlist-item')?.dataset.listingId);
@@ -341,9 +347,15 @@ export function bindWatchlist({ root, fetchJson, onOpenListing = () => {}, canWr
     if (!force && tbody.contains(document.activeElement) && document.activeElement.matches('input, select')) return;
     lastSig = sig;
     const changed = items.filter((item) => item.unseen).length;
-    summary.textContent = items.length ? `${items.length} watched${changed ? ` · ${changed} changed` : ''}` : '';
+    const isEnded = (item) => Boolean(item.endedAt) || Boolean(endedReason(item));
+    const endedCount = items.filter(isEnded).length;
+    summary.textContent = items.length
+      ? [`${items.length} watched`, changed && `${changed} changed`, endedCount && `${endedCount} ended`].filter(Boolean).join(' · ')
+      : '';
     seenAll.disabled = !changed || !canWrite();
-    tbody.replaceChildren(...items.flatMap(rowNodes));
+    // the ones still being followed first; ended ones (sold, removed, bought, passed) after
+    const ordered = [...items.filter((item) => !isEnded(item)), ...items.filter(isEnded)];
+    tbody.replaceChildren(...ordered.flatMap(rowNodes));
     wrap.hidden = !items.length;
     empty.hidden = items.length > 0;
     renderChecks();

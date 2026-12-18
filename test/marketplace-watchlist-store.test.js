@@ -47,6 +47,9 @@ test('a check is compared with the last: price moves, the target, pending sale, 
   assert.deepEqual(diffCheck({ ...was, status: 'pending_sale' }, { status: 'done', price: 'CA$ 2,000', amount: 2000 }).map((e) => e.kind), ['back_on_sale']);
   assert.deepEqual(diffCheck(was, { status: 'sold', price: 'CA$ 1', amount: 1 }).map((e) => e.kind), ['sold'], 'a sold page\'s price is not a drop');
   assert.deepEqual(diffCheck(was, { status: 'removed', price: '', amount: null }).map((e) => e.kind), ['removed']);
+  // from free there is no percentage (not "+Infinity%")
+  assert.deepEqual(diffCheck({ status: 'done', price: 'Free', amount: 0 }, { status: 'done', price: 'CA$ 50', amount: 50 }),
+    [{ kind: 'price_up', from: 'Free', to: 'CA$ 50', detail: '' }]);
 });
 
 test('checks come sooner after a change and further apart while quiet, and stop when it is over', () => {
@@ -138,6 +141,11 @@ test('a watched listing is checked on its schedule, and each check records what 
   await store.add({ listingId: '1002' });
   assert.equal((await hook.afterListingResolveFailed({ listingId: '1002', outcome: { kind: 'retry' } })).handled, false);
   assert.deepEqual((await hook.afterListingResolveFailed({ listingId: '1002', outcome: { kind: 'gone' } })).events.map((e) => e.kind), ['removed']);
+  // it reads as removed (the listing row keeps its own last status), and following it again
+  // after passing does not check a listing that is gone
+  assert.equal((await store.get('1002')).listingStatus, 'removed');
+  await store.update('1002', { status: 'passed' });
+  assert.equal((await store.update('1002', { status: 'watching' })).nextCheckAt, '');
   assert.equal((await hook.afterListingResolved({ listingId: '9999', nextStatus: 'done' })).events, null);
 
   // the person's own status: bought ends the checking, watching again checks now
@@ -145,6 +153,16 @@ test('a watched listing is checked on its schedule, and each check records what 
   await store.add({ listingId: '1003' });
   assert.equal((await store.update('1003', { status: 'bought' })).nextCheckAt, '');
   assert.equal((await store.update('1003', { status: 'watching' })).nextCheckAt, new Date(now).toISOString());
+  // passed: a later resolve keeps it current but raises nothing
+  await store.update('1003', { status: 'passed' });
+  resolveAt(db, '1003', 'CA$ 400');
+  assert.deepEqual((await hook.afterListingResolved({ listingId: '1003', nextStatus: 'done' })).events, []);
+  const passed = await store.get('1003');
+  assert.equal(passed.price, 'CA$ 400');
+  assert.equal(passed.unseen, 0);
+  assert.equal(passed.nextCheckAt, '');
+  assert.equal((await store.listEvents('1003')).some((e) => e.kind === 'price_drop'), false);
+  await store.update('1003', { status: 'watching' });
   await assert.rejects(store.update('1003', { status: 'maybe' }), /one of: watching/);
   await assert.rejects(store.update('1003', { targetPrice: 'cheap' }), /number/);
   assert.equal((await store.remove('1003')).listingId, '1003');
@@ -231,4 +249,21 @@ test('the watchlist API: follow, list, change, check soon, mark seen, stop; read
   assert.equal((await call('DELETE', '/api/watchlist/3001', 'admin')).status, 200);
   assert.equal((await call('DELETE', '/api/watchlist/3001', 'admin')).status, 404);
   assert.deepEqual((await call('GET', '/api/watchlist', 'reader')).body.items, []);
+});
+
+test('two first watches at once make one checking schedule', async (t) => {
+  const { db, dbPath } = tempDb(t);
+  addListing(db, '4001', 'CA$ 1,900');
+  addListing(db, '4002', 'CA$ 2,200', 'Ricoh GR IV');
+  closeMarketplaceHomepageDatabase(db);
+  const server = createServer({ dbPath, adminToken: 'admin', readOnlyToken: 'reader', workerToken: 'worker', ebayTaskWorker: false });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const watch = (listingId) => fetch(`${base}/api/watchlist`, { method: 'POST', headers: { authorization: 'Bearer admin', 'content-type': 'application/json' }, body: JSON.stringify({ listingId }) });
+  const responses = await Promise.all([watch('4001'), watch('4002')]);
+  assert.deepEqual(responses.map((response) => response.status), [201, 201]);
+  const { schedules = [] } = await (await fetch(`${base}/api/task-schedules`, { headers: { authorization: 'Bearer admin' } })).json();
+  assert.equal(schedules.filter((schedule) => schedule.task?.payload?.scope === 'watchlist').length, 1);
 });

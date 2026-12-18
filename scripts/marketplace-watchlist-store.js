@@ -65,8 +65,9 @@ function diffCheck(previous = {}, current = {}, { targetPrice = null } = {}) {
   const was = previous.amount;
   const now = current.amount;
   if (Number.isFinite(was) && Number.isFinite(now) && now !== was && !ENDED_LISTING_STATUSES.has(after)) {
-    const pct = Math.round(((now - was) / was) * 1000) / 10;
-    events.push({ kind: now < was ? 'price_drop' : 'price_up', from: previous.price, to: current.price, detail: `${pct > 0 ? '+' : ''}${pct}%` });
+    // from free (0) there is no percentage
+    const pct = was > 0 ? Math.round(((now - was) / was) * 1000) / 10 : null;
+    events.push({ kind: now < was ? 'price_drop' : 'price_up', from: previous.price, to: current.price, detail: pct === null ? '' : `${pct > 0 ? '+' : ''}${pct}%` });
   }
   const target = Number(targetPrice);
   if (Number.isFinite(target) && target > 0 && Number.isFinite(now) && now <= target
@@ -154,7 +155,9 @@ function normalizeItem(row) {
     title: row.title || '',
     href: row.href || '',
     location: row.location || '',
-    listingStatus: row.listing_status || row.last_listing_status || '',
+    // 'removed' is known only to the watchlist (a check found the listing gone; the listing row
+    // keeps its last status), so it wins over the row's
+    listingStatus: row.last_listing_status === 'removed' ? 'removed' : (row.listing_status || row.last_listing_status || ''),
     lastListingStatus: row.last_listing_status || '',
     addedAt: row.added_at,
     note: row.note || '',
@@ -353,6 +356,13 @@ function createWatchlistStore(db, { clock = () => Date.now() } = {}) {
         price: listing?.price || item.price,
         amount: listing?.price ? listing.amount : item.amount,
       };
+      // one the person stopped following (bought, passed) stays current, quietly: no events,
+      // no unseen, no next check
+      if (!ACTIVE_USER_STATUSES.has(item.status)) {
+        await run(`UPDATE watchlist_items SET last_price = ?, last_amount = ?, last_listing_status = ?, last_checked_at = ?, updated_at = ?
+          WHERE listing_id = ?`, [current.price, current.amount, current.status, iso(now), iso(now), item.listingId]);
+        return [];
+      }
       // against what the last check saw (the listing row already holds this check's result)
       const events = diffCheck({ status: item.lastListingStatus, price: item.price, amount: item.amount }, current, { targetPrice: item.targetPrice });
       const plan = planNextCheck({ now, listingStatus: current.status, userStatus: item.status, intervalS: item.intervalS, changed: events.length > 0, amount: current.amount, targetPrice: item.targetPrice });

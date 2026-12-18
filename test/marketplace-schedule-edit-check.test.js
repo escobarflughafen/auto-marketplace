@@ -83,6 +83,19 @@ test('a schedule edit is checked first: its changes, its facts, and a query that
   // a default the schedule never stored (the Facebook area) is not a change
   assert.equal(explore.body.changes.some((change) => change.field === 'area'), false);
 
+  // a keyword with quotes or a trailing backslash is counted as written, not pasted into the query
+  await call('POST', '/api/task-schedules', { id: 'fs-odd', kind: 'facebook_search', marketplace: 'facebook', operation: 'search', query: 'pentax "67', intervalSeconds: 3600 });
+  const odd = await call('PATCH', '/api/task-schedules/fs-odd', { kind: 'facebook_search', marketplace: 'facebook', operation: 'search', query: 'mamiya 7\\', intervalSeconds: 3600, dryRun: true });
+  assert.equal(odd.status, 200, JSON.stringify(odd.body));
+  assert.deepEqual(odd.body.facts, ['"mamiya 7\\": 0 collected listings mention it so far.']);
+
+  // no query (Resolve filtered on the Listings page, nothing typed) covers every listing
+  const everything = await call('POST', '/api/task-schedules', { id: 'rq-all', kind: 'resolve_query', marketplace: 'resolve', operation: 'query', query: '', scope: 'unresolved', maxItems: 10, label: 'Resolve filtered (10)', intervalSeconds: 3600 });
+  assert.equal(everything.status, 201, JSON.stringify(everything.body));
+  const allCheck = await call('PATCH', '/api/task-schedules/rq-all', { kind: 'resolve_query', marketplace: 'resolve', operation: 'query', query: '', scope: 'unresolved', maxItems: 20, intervalSeconds: 3600, dryRun: true });
+  assert.equal(allCheck.body.ok, true, JSON.stringify(allCheck.body));
+  assert.match(allCheck.body.facts[0], /No query: it covers every listing \(3 listings\)/);
+
   // the watchlist scope needs no query
   const watch = await call('POST', '/api/task-schedules', { id: 'wl', kind: 'resolve_query', marketplace: 'resolve', operation: 'query', scope: 'watchlist', maxItems: 20, intervalSeconds: 900 });
   assert.equal(watch.status, 201, JSON.stringify(watch.body));

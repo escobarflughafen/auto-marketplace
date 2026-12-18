@@ -264,12 +264,13 @@ function mergeReportedHosts(worker, capabilities, body = {}) {
 
 const TASK_STATUS_FILTERS = new Set(['active', 'queued', 'leased', 'running', 'syncing', 'succeeded', 'failed', 'cancelled']);
 
-// checkTask(task) -> { errors: [string], facts: [string] }: the server's look at a task before it
-// is saved (a KQL query that cannot run is an error; what a query matches is a fact).
+// checkTask(task, { facts }) -> { errors: [string], facts: [string] }: the server's look at a task
+// before it is saved (a KQL query that cannot run is an error; what a query matches is a fact).
+// A save passes { facts: false }: it needs the errors alone, not the counting.
 function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson, writeJson, writeAuthError, buildTask, listTaskEvents = async () => [], profileNames = () => new Map(), checkTask = async () => ({ errors: [], facts: [] }) }) {
   // a task that would not run is refused with what is wrong
   async function refuseUnrunnable(task) {
-    const { errors = [] } = await checkTask(task);
+    const { errors = [] } = await checkTask(task, { facts: false });
     if (errors.length) throw Object.assign(badRequest(errors.join(' ')), { errors });
   }
 
@@ -486,7 +487,7 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
             const definition = normalizeWorkflow(apiBody);
             const interval = intervalMs(apiBody);
             const task = buildTask(id, definition);
-            const { errors: taskErrors = [] } = await checkTask(task);
+            const { errors: taskErrors = [] } = await checkTask(task, { facts: false });
             if (taskErrors.length) throw new Error(taskErrors.join(' '));
             prepared.push({ entry, id, interval, task });
           } catch (err) {

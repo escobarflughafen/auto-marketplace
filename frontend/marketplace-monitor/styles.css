@@ -6164,6 +6164,8 @@ body.route-live .workspace-surface { margin-top: 0; overflow: hidden; }
    and the actions are one row that scrolls sideways. Scrolled down, a long dialog's head folds
    to one line (title, status, Close). */
 dialog.modal {
+  /* no scroll anchoring: the head folding must not nudge the scroll (see watchCompactHead) */
+  overflow-anchor: none;
   z-index: var(--modal-layer);
   box-sizing: border-box;
   width: min(760px, calc(100vw - 24px));
@@ -6200,7 +6202,6 @@ dialog.modal > .history-dialog-body {
   padding: 12px 16px 10px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
-  transition: padding 0.12s ease;
 }
 .history-form > .modal-head { grid-column: 1 / -1; }
 .modal-head-main { display: grid; gap: 8px; min-width: 0; }
@@ -6333,6 +6334,10 @@ dialog.modal > .history-dialog-body {
 .watchlist-checks.is-off { color: var(--warm); font-weight: 600; }
 .watchlist-checks button { margin-left: 6px; }
 .watchlist-tablewrap[hidden] { display: none; }
+/* inside the card: the card is the frame (no second border, no scrollbar gutter inset) */
+.watchlist-tablewrap { border: 0; border-radius: 0; scrollbar-gutter: auto; }
+.watchlist-table td { font-size: 14px; }
+.watchlist-table input, .watchlist-table select { font-size: 14px; min-height: 34px; }
 .watchlist-table { width: 100%; min-width: 0; }
 .watchlist-table td { vertical-align: top; }
 .watchlist-table th:nth-child(3), .watchlist-table td:nth-child(3) { width: 7rem; }
@@ -6342,6 +6347,9 @@ dialog.modal > .history-dialog-body {
 .watchlist-table select { width: 100%; box-sizing: border-box; }
 .watchlist-item.has-changes > td { background: var(--accent-soft); }
 .watchlist-item.is-ended > td { color: var(--muted); }
+.watchlist-item.is-ended .watchlist-item-title,
+.watchlist-item.is-ended .watchlist-item-price strong { color: var(--muted); }
+.watchlist-item.is-ended .watchlist-item-price strong { text-decoration: line-through; }
 .watchlist-item-title {
   padding: 0;
   border: 0;
@@ -6384,7 +6392,9 @@ dialog.modal > .history-dialog-body {
   .watchlist-table td.watchlist-schedule,
   .watchlist-table td.watchlist-actions { grid-column: 1 / -1; }
   .watchlist-table td.watchlist-listing::before { display: none; }
-  .watchlist-table tr.watchlist-history-row { display: block; }
+  .watchlist-table tr.watchlist-history-row:not([hidden]) { display: block; }
+  /* phones: 16px fields, or the browser zooms in on focus */
+  .watchlist-table input, .watchlist-table select { font-size: 16px; }
   .watchlist-table tr.watchlist-history-row > td { display: block; }
   .watchlist-actions { white-space: normal; display: flex; gap: 6px; }
   .watchlist-actions button { flex: 1 1 0; width: auto; min-width: 0; }

@@ -2,7 +2,7 @@
 // homepage and search), manage the schedules, see each worker's runs on a timeline, and
 // open any task to see its attempts and the events it produced.
 import { refreshLocalRows, refreshRemotePage } from './stable-table.js?v=stable-refresh-20261210';
-import { modalHead, watchCompactHead as watchModalHead } from './modal-shell.js?v=modals-20261216';
+import { modalHead, watchCompactHead as watchModalHead } from './modal-shell.js?v=review-20261217';
 
 const ACTIVE_STATES = new Set(['queued', 'leased', 'running', 'syncing']);
 const TASK_STATES = {
@@ -427,7 +427,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     // a watchlist resolve has no query: its listings are the watched ones that are due
     const watchlistScope = isResolveQuery && scopeSelect?.value === 'watchlist';
     queryField.hidden = !spec.needsQuery || watchlistScope;
-    query.required = spec.needsQuery && !watchlistScope;
+    // a resolve schedule saved with no query (Resolve filtered on the Listings page, nothing
+    // typed) covers every listing, and its edit may keep it that way
+    query.required = spec.needsQuery && !watchlistScope && !(isResolveQuery && editing);
     // a KQL query takes several lines; keywords one
     query.rows = isResolveQuery ? 4 : 1;
     query.maxLength = isResolveQuery ? 1000 : 300;
@@ -544,7 +546,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       query.value = KINDS[strategy].needsQuery ? queryLabel(task) : '';
       if (randomWalksBetweenSeeds) randomWalksBetweenSeeds.value = '';
     }
-    if (labelInput) labelInput.value = KINDS[strategy].isResolveQuery ? String(payload.workflowLabel || '') : '';
+    // a label someone wrote; the automatic one ("Resolve: <query>", "Resolve filtered (N)") stays
+    // empty so it follows the query when that is edited
+    if (labelInput) labelInput.value = KINDS[strategy].isResolveQuery && !isAutomaticResolveLabel(payload) ? String(payload.workflowLabel || '') : '';
     const facebook = strategy.startsWith('facebook_');
     if (area) area.value = facebook && payload.area ? (areaLabels.get(payload.area) || payload.area) : '';
     if (radiusKm) radiusKm.value = facebook && Number.isInteger(payload.radiusKm) ? String(payload.radiusKm) : '';
@@ -552,6 +556,12 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (scopeSelect) scopeSelect.value = strategy === 'resolve_query' && payload.scope ? String(payload.scope) : 'unresolved';
     const items = maxItemsOf(task);
     maxItems.value = items && items !== KINDS[strategy].defaultItems ? String(items) : '';
+  }
+
+  function isAutomaticResolveLabel(payload = {}) {
+    const label = String(payload.workflowLabel || '');
+    const queryText = String(payload.query || '').trim();
+    return !label || label === `Resolve: ${queryText.slice(0, 60)}` || /^Resolve filtered \(\d+\)$/.test(label);
   }
 
   function startEdit(schedule) {
@@ -623,11 +633,21 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     editPreview.hidden = false;
     editPreview.classList.remove('is-stale', 'is-error');
     editPreview.replaceChildren(el('p', 'process-meta', 'Checking…'));
-    const result = await fetchJson('/api/task-schedules/' + encodeURIComponent(editing.id), {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ...body, dryRun: true }),
-    });
+    let result;
+    try {
+      result = await fetchJson('/api/task-schedules/' + encodeURIComponent(editing.id), {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...body, dryRun: true }),
+      });
+    } catch (error) {
+      // the check itself failed (the schedule is gone, the server refused it, no network)
+      checkedSig = '';
+      editPreview.classList.add('is-error');
+      editPreview.replaceChildren(el('p', 'task-edit-heading', 'The check did not run.'), el('p', 'task-edit-error', error.message || String(error)));
+      syncForm();
+      throw error;
+    }
     const parts = [];
     const changes = result.changes || [];
     if (changes.length) {
@@ -664,7 +684,8 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   form.addEventListener('change', invalidateEditCheck);
   // Enter in a one-line keyword box submits, as the input it was; a KQL query takes new lines
   query.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey && !query.classList.contains('is-kql')) {
+    // not while an input method is composing (Enter there picks a Japanese or Chinese candidate)
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229 && !query.classList.contains('is-kql')) {
       event.preventDefault();
       form.requestSubmit();
     }
@@ -2546,7 +2567,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     event.preventDefault();
     if (submitting || !canWrite) return;
     const body = formBody();
-    if (KINDS[body.kind].needsQuery && !body.query && body.scope !== 'watchlist') return;
+    if (KINDS[body.kind].needsQuery && !body.query && body.scope !== 'watchlist' && !(KINDS[body.kind].isResolveQuery && editing)) return;
     if (frequency.value && (!Number.isSafeInteger(body.intervalSeconds) || body.intervalSeconds < 1)) {
       status.textContent = 'Enter a positive repeat interval in whole seconds.';
       if (editDialogStatus && editing) editDialogStatus.textContent = status.textContent;

@@ -229,7 +229,8 @@ function createMockMarketplaceMonitorServer({ listingCount = 18 } = {}) {
         queueCounts: { pending: 1, done: 1, error: 0, processing: 0, sold: 0, pending_sale: 0 },
         resolveQueueCounts: { queued: 0, processing: 0 },
         workerStats: { working: 0, running: 0 },
-        auth: { role: 'admin', canWrite: true },
+        // the real server's shape (and the flat canWrite older pages read)
+        auth: { role: 'admin', canWrite: true, capabilities: { canRead: true, canWrite: true, canManageQueue: true, canManageWorkers: true, canManageCredentials: true, canManageHistory: true } },
       });
       return;
     }

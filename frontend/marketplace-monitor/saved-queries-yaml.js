@@ -2,7 +2,7 @@
 // are pinned and their order, then Check (the server's plan) and Apply. The same flow and
 // look as the Schedules YAML on the Tasks page (POST /api/saved-queries/yaml).
 
-import { modalHead } from './modal-shell.js?v=modals-20261216';
+import { modalHead } from './modal-shell.js?v=review-20261217';
 
 let dialog;
 

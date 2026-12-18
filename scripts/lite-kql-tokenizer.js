@@ -121,7 +121,14 @@ function tokenBeforeCursor(tokens, cursor) {
   return previous;
 }
 
+// A value written as a KQL string literal: any text, quotes and backslashes included, reads
+// back as itself (inside quotes the tokenizer reads a backslash and the next character as that character).
+function kqlStringLiteral(value) {
+  return `"${String(value ?? '').replace(/[\\"]/g, (char) => `\\${char}`)}"`;
+}
+
 module.exports = {
+  kqlStringLiteral,
   tokenizeLiteKql,
   tokenAtCursor,
   tokenBeforeCursor,

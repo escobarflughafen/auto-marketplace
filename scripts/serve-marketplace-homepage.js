@@ -138,6 +138,7 @@ const { buildItemTaskRequest } = require('./marketplace-item-tasks');
 const { exportSavedQueriesYaml, parseSavedQueriesYaml, planSavedQueryDiff, planHasChanges } = require('./marketplace-saved-queries-yaml');
 const { looksLikeLiteKql } = require('./lite-kql-parser');
 const { planLiteKql } = require('./lite-kql-planner');
+const { kqlStringLiteral } = require('./lite-kql-tokenizer');
 const { createWatchlistStore, createWatchlistHook, WATCHLIST_SCOPE, SCHEDULE_DEFAULTS: WATCHLIST_SCHEDULE } = require('./marketplace-watchlist-store');
 const { createEbayBrowseClient } = require('./ebay-browse-client');
 const { planUrlIntake } = require('./marketplace-url-intake');
@@ -5703,20 +5704,26 @@ function createServer(options) {
   // Many listings: skip ones resolved in the last day unless forced, and cap the batch.
   // The one repeating schedule that checks the watchlist (a resolve query of scope watchlist).
   async function findWatchlistSchedule() {
-    const { schedules = [] } = await (await getTaskStore()).list();
+    const schedules = await (await getTaskStore()).listSchedules();
     return schedules.find((schedule) => schedule.task?.strategy === 'resolve_query'
       && String(schedule.task?.payload?.scope || '') === WATCHLIST_SCOPE) || null;
   }
   // Made when the first listing is watched (or on request); one that exists, paused or not,
   // is left as the person set it.
-  async function ensureWatchlistSchedule() {
-    const existing = await findWatchlistSchedule();
-    if (existing) return { schedule: existing, created: false };
-    const id = crypto.randomUUID();
-    const task = buildMarketplaceTask(id, { kind: 'resolve_query', scope: WATCHLIST_SCOPE, maxItems: WATCHLIST_SCHEDULE.maxItems, label: WATCHLIST_SCHEDULE.label, requestedBy: 'watchlist' });
-    task.payload.origin = { kind: 'watchlist' };
-    const schedule = await (await getTaskStore()).createSchedule({ id, task, intervalMs: WATCHLIST_SCHEDULE.intervalMs });
-    return { schedule, created: true };
+  // One at a time: two first watches arriving together would otherwise both find none and
+  // both make one.
+  let ensuringWatchlistSchedule = null;
+  function ensureWatchlistSchedule() {
+    ensuringWatchlistSchedule ||= (async () => {
+      const existing = await findWatchlistSchedule();
+      if (existing) return { schedule: existing, created: false };
+      const id = crypto.randomUUID();
+      const task = buildMarketplaceTask(id, { kind: 'resolve_query', scope: WATCHLIST_SCOPE, maxItems: WATCHLIST_SCHEDULE.maxItems, label: WATCHLIST_SCHEDULE.label, requestedBy: 'watchlist' });
+      task.payload.origin = { kind: 'watchlist' };
+      const schedule = await (await getTaskStore()).createSchedule({ id, task, intervalMs: WATCHLIST_SCHEDULE.intervalMs });
+      return { schedule, created: true };
+    })().finally(() => { ensuringWatchlistSchedule = null; });
+    return ensuringWatchlistSchedule;
   }
   const watchlistChecks = {
     async describe() {
@@ -5729,8 +5736,9 @@ function createServer(options) {
   };
 
   // The look at a task before it is saved (an edit's check, and every save):
-  // -> { errors: what would stop it running, facts: what it would cover now }
-  async function checkMarketplaceTask(task) {
+  // -> { errors: what would stop it running, facts: what it would cover now }. A save asks
+  // for the errors alone ({ facts: false }), which skips the counting.
+  async function checkMarketplaceTask(task, { facts: withFacts = true } = {}) {
     const payload = task?.payload || {};
     const errors = [];
     const facts = [];
@@ -5740,24 +5748,29 @@ function createServer(options) {
       const scope = String(payload.scope || 'unresolved');
       const cap = Number(payload.maxItems) || 50;
       if (scope === WATCHLIST_SCOPE) {
+        if (!withFacts) return { errors, facts };
         const due = await watchlistStore.listDue({ limit: cap });
         const { total } = await watchlistStore.counts();
         facts.push(`${plural(total, 'watched listing')}, ${due.length.toLocaleString('en-US')} due for a check now (up to ${cap} a round).`);
         return { errors, facts };
       }
+      // no query is allowed: it covers every listing (the Listings page's Resolve filtered
+      // with no filter typed)
       const query = String(payload.query || '').trim();
-      if (!query) return { errors: ['A resolve query needs a KQL query (or the watchlist scope).'], facts };
       if (looksLikeLiteKql(query)) {
         const diagnostics = (planLiteKql(query).diagnostics || []).filter((item) => item.severity === 'error');
         for (const item of diagnostics) errors.push(`The query: ${item.message}`);
         if (errors.length) return { errors, facts };
       }
+      if (!withFacts) return { errors, facts };
       const matched = await count(query);
       if (matched.error) {
         errors.push(`The query could not run: ${matched.error}`);
         return { errors, facts };
       }
-      facts.push(`The query matches ${plural(matched.total, 'listing')}.`);
+      facts.push(query
+        ? `The query matches ${plural(matched.total, 'listing')}.`
+        : `No query: it covers every listing (${plural(matched.total, 'listing')}).`);
       if (scope === 'unresolved') {
         const ids = await getListingIdsByQueryAsync(db, { query, backlogOnly: true, limit: cap });
         facts.push(`A run now would resolve ${ids.length.toLocaleString('en-US')} not yet resolved (up to ${cap} a run).`);
@@ -5769,11 +5782,13 @@ function createServer(options) {
       return { errors, facts };
     }
     // a search or explore: how many collected listings mention each keyword (up to five of them)
+    if (!withFacts) return { errors, facts };
     const seeds = Array.isArray(payload.seedQueries) && payload.seedQueries.length
       ? payload.seedQueries
       : [payload.query || (Array.isArray(payload.adapterArgs) ? payload.adapterArgs[payload.adapterArgs.indexOf('--query') + 1] : '')];
-    const keywords = seeds.map((seed) => String(seed || '').trim()).filter((seed) => seed && !seed.includes('"')).slice(0, 5);
-    const counted = await Promise.all(keywords.map((keyword) => count(`listings | where title contains "${keyword}"`)));
+    const keywords = seeds.map((seed) => String(seed || '').trim()).filter(Boolean).slice(0, 5);
+    // each keyword as a KQL string literal (quotes and backslashes escaped), never pasted raw
+    const counted = await Promise.all(keywords.map((keyword) => count(`listings | where title contains ${kqlStringLiteral(keyword)}`)));
     keywords.forEach((keyword, index) => {
       const { total, error } = counted[index];
       if (!error) facts.push(`"${keyword}": ${plural(total, 'collected listing')} ${total === 1 ? 'mentions' : 'mention'} it so far.`);

@@ -1922,6 +1922,36 @@ test('a task\'s details head leaves the title its width on a phone and a wide sc
       assert.ok(Math.abs((close.y + close.height / 2) - (title.y + title.height / 2)) < 12, 'Close beside the title');
       await details.evaluate((dialog) => { dialog.scrollTop = 0; });
       await page.waitForFunction(() => !document.querySelector('.task-details-dialog .modal-head')?.classList.contains('is-compact'));
+
+      // scrolled slowly through the fold, a pixel at a time each way: the head changes form
+      // once each way (no flip-flop at the edge), and what is under it never moves
+      const sweep = await details.evaluate(async (dialog) => {
+        const headNode = dialog.querySelector('.modal-head');
+        const body = headNode.nextElementSibling;
+        const frame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const flips = [];
+        const jumps = [];
+        let was = headNode.classList.contains('is-compact');
+        const end = Math.min(260, dialog.scrollHeight - dialog.clientHeight + 1);
+        const positions = [...Array.from({ length: end }, (_, i) => i), ...Array.from({ length: end }, (_, i) => end - 1 - i)];
+        for (const top of positions) {
+          dialog.scrollTop = top;
+          dialog.dispatchEvent(new Event('scroll'));
+          await frame();
+          const now = headNode.classList.contains('is-compact');
+          if (now !== was) flips.push(top);
+          was = now;
+          // where the content sits in the scrolled page: the same folded or not
+          const offset = body.getBoundingClientRect().top - dialog.getBoundingClientRect().top + dialog.scrollTop;
+          jumps.push(Math.round(offset));
+          if (dialog.scrollTop !== top) return { flips, jumps: [...new Set(jumps)], scrolled: dialog.scrollTop, asked: top };
+        }
+        return { flips, jumps: [...new Set(jumps)], end };
+      });
+      assert.equal(sweep.scrolled, undefined, `${viewport.width}px: the scroll stays where it was put (${sweep.asked} → ${sweep.scrolled})`);
+      assert.equal(sweep.flips.length, 2, `${viewport.width}px: folds once and opens once, at ${sweep.flips} (scrolled to ${sweep.end - 1})`);
+      assert.equal(sweep.jumps.length, 1, `${viewport.width}px: the content never moves (${sweep.jumps})`);
+      await details.evaluate((dialog) => { dialog.scrollTop = 0; });
       await head.getByRole('button', { name: 'Close' }).click();
       // closing writes #/tasks; let it land so it cannot close the batch opened next
       await page.waitForFunction(() => location.hash === '#/tasks');
@@ -2243,6 +2273,11 @@ test('a resolve query schedule opens in the editor with its own KQL and label, o
     id: 's-rq', ref: 'RQ-QUER01', label: 'Pentax lenses backlog',
     task: { strategy: 'resolve_query', taskType: 'resolve_backlog_listing', payload: { kind: 'resolve_query', query: kql, scope: 'unresolved', maxItems: 40, workflowLabel: 'Pentax lenses backlog' } },
     intervalMs: 14_400_000, nextRunAt: new Date(Date.now() + 7_200_000).toISOString(), enabled: true, latestTask: { status: 'succeeded' },
+  }, {
+    // its label is the automatic one, which follows the query
+    id: 's-auto', ref: 'RQ-AUTO01', label: 'Resolve: status == "pending"',
+    task: { strategy: 'resolve_query', taskType: 'resolve_backlog_listing', payload: { kind: 'resolve_query', query: 'status == "pending"', scope: 'unresolved', maxItems: 40, workflowLabel: 'Resolve: status == "pending"' } },
+    intervalMs: 14_400_000, nextRunAt: new Date(Date.now() + 7_200_000).toISOString(), enabled: true, latestTask: { status: 'succeeded' },
   }];
   try {
     for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
@@ -2280,6 +2315,31 @@ test('a resolve query schedule opens in the editor with its own KQL and label, o
       }), `${viewport.width}px: the editor fits`);
       await page.close();
     }
+
+    // an automatic label is left empty (so it follows an edited query), and a check that
+    // fails says so instead of staying on "Checking…"
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(6_000);
+    const sent = [];
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [], schedules, timeline: { attempts: [] }, workers: [], canWrite: true } }));
+    await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [], total: 0, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+    await page.route(/\/api\/task-schedules\/s-auto/, (route) => {
+      sent.push(route.request().postDataJSON());
+      return route.fulfill({ status: 404, json: { error: 'Schedule not found.' } });
+    });
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'RQ-AUTO01' }).getByRole('button', { name: 'Edit' }).click();
+    const dialog = page.locator('[data-schedule-dialog]');
+    await dialog.getByLabel('KQL query').waitFor();
+    assert.equal(await dialog.getByLabel('Label').inputValue(), '', 'the automatic label is not written into the box');
+    await dialog.getByLabel('KQL query').fill('status == "error"');
+    await dialog.getByRole('button', { name: 'Check changes' }).click();
+    await dialog.getByText('The check did not run.').waitFor();
+    assert.match(await dialog.locator('.task-edit-error').innerText(), /Schedule not found/);
+    assert.equal(await dialog.getByText('Checking…').count(), 0);
+    assert.equal(sent[0].label, undefined, 'no stale label sent');
+    await page.close();
   } finally {
     await browser.close();
     await mockServer.close();

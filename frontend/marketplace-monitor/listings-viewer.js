@@ -25,7 +25,7 @@ import { foldTimeline, timelineLineHtml } from './listing-timeline.js?v=audit-li
 import { auditRouteHash } from './audit-route.js?v=audit-links-20261208';
 import { patchKeyedHtml, refreshRemotePage } from './stable-table.js?v=stable-refresh-20261210';
 import { openItemTaskDialog } from './item-task-dialog.js?v=modals-20261216';
-import { watchState, watchButtonLabel } from './watchlist.js?v=editor-20261217';
+import { watchState, watchButtonLabel } from './watchlist.js?v=review-20261217';
 import { priceHistogram, typicalPriceRange } from './price-histogram.mjs?v=price-bins-20261208';
 import {
   applyColumnPrefs,
