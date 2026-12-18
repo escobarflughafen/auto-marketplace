@@ -55,7 +55,10 @@ at `artifacts/marketplace-homepage/marketplace-homepage.db`:
 3. **Indexer** (`index-marketplace-resolved-listings.js`) computes derived metadata
    (e.g. normalized listed-time ranges) without launching a browser.
 4. **Dashboard** (`serve-marketplace-homepage.js`) serves the API + static frontend and
-   manages worker processes.
+   manages worker processes. Its routes are registered on one router
+   (`scripts/marketplace-http-router.js`) inside `createServer`, tried in the order added
+   (the first match answers; a wrong method falls through to the 404). A new route is a
+   `router.get/post/patch/delete(path, handler)` in its area, not another `if` in a chain.
 
 SQL lives only in DB modules; scripts, workers and tests call their exported functions and
 never write ad-hoc SQL themselves:

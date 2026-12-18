@@ -139,6 +139,7 @@ const { exportSavedQueriesYaml, parseSavedQueriesYaml, planSavedQueryDiff, planH
 const { looksLikeLiteKql } = require('./lite-kql-parser');
 const { planLiteKql } = require('./lite-kql-planner');
 const { kqlStringLiteral } = require('./lite-kql-tokenizer');
+const { createRouter } = require('./marketplace-http-router');
 const { createWatchlistStore, createWatchlistHook, WATCHLIST_SCOPE, SCHEDULE_DEFAULTS: WATCHLIST_SCHEDULE } = require('./marketplace-watchlist-store');
 const { createEbayBrowseClient } = require('./ebay-browse-client');
 const { planUrlIntake } = require('./marketplace-url-intake');
@@ -6025,6 +6026,1494 @@ function createServer(options) {
     log: (line) => process.stderr.write(`[${nowIso()}] ${line}\n`),
   });
 
+  // Every route the server answers, tried in order (scripts/marketplace-http-router.js).
+  const router = createRouter();
+
+  router.any('/healthz', async ({ response }) => {
+    writeJson(response, 200, {
+      ok: true,
+      service: 'marketplace-homepage-monitor',
+    });
+  });
+
+  router.any((pathname) => pathname === '/' || /^\/listings\/[^/]+$/.test(pathname), async ({ request, response, requestUrl }) => {
+    serveStaticFrontend(response, 'index.html', request, requestUrl);
+  });
+
+  // browsers ask for /favicon.ico on their own; the 32 px app icon answers it
+  router.any('/favicon.ico', async ({ request, response, requestUrl }) => {
+    serveStaticFrontend(response, 'icons/favicon-32.png', request, requestUrl);
+  });
+
+  router.any((pathname) => pathname.startsWith('/app/'), async ({ request, response, requestUrl, access }) => {
+    const relativePath = decodeURIComponent(requestUrl.pathname.replace(/^\/app\//, ''));
+    if (!isPublicScriptOrStylePath(relativePath) && !requireReadAccess(response, access)) {
+      return;
+    }
+    serveStaticFrontend(response, relativePath, request, requestUrl);
+  });
+
+  router.any((pathname) => pathname.startsWith('/vendor/tabulator/'), async ({ response, requestUrl, access }) => {
+    const relativePath = decodeURIComponent(requestUrl.pathname.replace(/^\/vendor\/tabulator\//, ''));
+    if (!isPublicScriptOrStylePath(relativePath) && !requireReadAccess(response, access)) {
+      return;
+    }
+    serveVendorAsset(response, relativePath);
+  });
+
+  router.use(async ({ request, response, requestUrl, access }) => liveView.handle(request, response, requestUrl, access, { writeJson, writeAuthError }));
+
+  router.use(async ({ request, response, requestUrl, access }) => taskApi(request, response, requestUrl, access));
+
+  router.use(async ({ request, response, requestUrl, access }) => requestUrl.pathname.startsWith('/api/local-workers') && await localWorkersApi(request, response, requestUrl, access));
+
+  router.use(async ({ request, response, requestUrl }) => handleRemoteWorkerApi(request, response, requestUrl, options, remoteWorkerStore, { onHeartbeat: (sessionId, body) => taskApi.reportWorkerHealth(sessionId, body), }));
+
+  router.use(async ({ response, requestUrl, access }) => {
+    if (!requestUrl.pathname.startsWith('/api/') || access.role) return false;
+    writeAuthError(response, access);
+    return true;
+  });
+
+  router.get('/api/performance/reports', async ({ response, requestUrl }) => {
+    const limit = requestUrl.searchParams.get('limit') || '10';
+    writeJson(response, 200, listPerformanceReports({ limit }));
+  });
+
+  router.post('/api/performance/run', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const result = await runPerformanceMonitor(options, body);
+      writeJson(response, 200, {
+        ok: true,
+        report: result.report,
+        outputFile: result.outputFile,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      });
+    } catch (error) {
+      writeJson(response, 500, { error: error.message || 'Performance monitor failed.' });
+    }
+  });
+
+  router.any('/api/summary', async ({ response, requestUrl, access }) => {
+    if (access.canWrite) {
+      await refreshResolveQueueRunStatusesAsync(db);
+    }
+    const savedQueriesIncludeAll = requestUrl.searchParams.get('savedQueries') === 'all';
+    if (isPostgresRuntimeDb(db)) {
+      writeJson(response, 200, await computePostgresSummaryPayload(db, listingReadStore, {
+        savedQueriesIncludeAll,
+        deferCounts: requestUrl.searchParams.get('counts') === 'deferred',
+        auth: authPayloadForAccess(access),
+      }));
+      return;
+    }
+    const listingsDataVersion = getListingsDataVersion(db);
+    const summaryDataVersion = getSummaryDataVersion(db, { listingsDataVersion });
+    writeJson(response, 200, getSummaryProjection(db, {
+      dbPath: options.dbPath,
+      dataVersion: summaryDataVersion,
+      listingsDataVersion,
+      savedQueriesIncludeAll,
+      reconcile: access.canWrite,
+      auth: authPayloadForAccess(access),
+    }));
+  });
+
+  router.post('/api/summary/cards', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const label = String(body.label || body.name || '').trim();
+      const query = String(body.query || '').trim();
+      const counted = isPostgresRuntimeDb(db)
+        ? await countListingsWithStore(listingReadStore, query)
+        : countListingsForSummaryQueryCached(db, query, { source: 'summary-card' });
+      const card = await upsertSummaryQueryCardAsync(db, {
+        cardId: body.cardId || body.card_id,
+        label,
+        query,
+        position: Number.isFinite(body.position) ? body.position : undefined,
+      });
+      writeJson(response, 200, {
+        card: {
+          ...card,
+          value: counted.total,
+          error: counted.error || '',
+          cache: {
+            cached: counted.cached === true,
+            computedAt: counted.computedAt || nowIso(),
+            elapsedMs: counted.elapsedMs || 0,
+            dataVersion: counted.dataVersion || (isPostgresRuntimeDb(db) ? 'postgres-live' : ''),
+          },
+        },
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  router.delete(/^\/api\/summary\/cards\/([^/]+)$/, async ({ response, access, match }) => {
+    const summaryCardMatch = match;
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    const cardId = decodeURIComponent(summaryCardMatch[1]);
+    const deleted = await deleteSummaryQueryCardAsync(db, cardId);
+    if (!deleted) {
+      writeJson(response, 404, { error: `Unknown summary card: ${cardId}` });
+      return;
+    }
+    writeJson(response, 200, { deleted });
+  });
+
+  // the Facebook areas checked against Facebook, for the Tasks form's area box
+  router.get('/api/facebook-areas', async ({ response }) => {
+    writeJson(response, 200, { defaultArea: FACEBOOK_DEFAULT_AREA, areas: VERIFIED_FACEBOOK_AREAS });
+  });
+
+  router.any('/api/query-fields', async ({ response }) => {
+    writeJson(response, 200, {
+      fields: QUERY_FIELDS,
+    });
+  });
+
+  router.post('/api/query/complete', async ({ request, response }) => {
+    try {
+      const body = await readRequestJson(request);
+      writeJson(response, 200, completeLiteKql({
+        source: body.source || 'listings',
+        query: body.query || '',
+        cursor: body.cursor,
+      }));
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, {
+        error: error.message,
+        diagnostics: error.diagnostics || [],
+      });
+    }
+  });
+
+  router.post('/api/query/counts', async ({ request, response }) => {
+    try {
+      const body = await readRequestJson(request);
+      const queries = Array.isArray(body.queries) ? body.queries.slice(0, 40) : [];
+      const dataVersion = getListingsDataVersion(db);
+      writeJson(response, 200, {
+        cards: queries.map((item) => {
+          const query = String(item.query || '').trim();
+          try {
+            const counted = countListingsForSummaryQueryCached(db, query, {
+              dataVersion,
+              source: item.source || 'saved-query',
+            });
+            return {
+              id: String(item.id || '').trim(),
+              label: String(item.label || '').trim(),
+              query,
+              value: counted.total,
+              showInOverview: item.showInOverview === true,
+              source: item.source || '',
+              error: '',
+              cache: {
+                cached: counted.cached === true,
+                computedAt: counted.computedAt,
+                elapsedMs: counted.elapsedMs,
+                dataVersion: counted.dataVersion,
+              },
+            };
+          } catch (error) {
+            return {
+              id: String(item.id || '').trim(),
+              label: String(item.label || '').trim(),
+              query,
+              value: 0,
+              showInOverview: item.showInOverview === true,
+              source: item.source || '',
+              error: error.message || 'Query could not be counted.',
+            };
+          }
+        }),
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  router.get('/api/saved-queries', async ({ response }) => {
+    writeJson(response, 200, {
+      queries: await listSavedQueriesAsync(db),
+    });
+  });
+
+  router.post('/api/saved-queries', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const savedQuery = await upsertSavedQueryAsync(db, {
+        id: body.id || body.queryId || body.query_id,
+        label: body.label || body.name,
+        query: body.query,
+        showInOverview: body.showInOverview ?? body.show_in_overview,
+      });
+      writeJson(response, 200, { query: savedQuery });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  router.any((pathname) => pathname === '/api/watchlist' || pathname.startsWith('/api/watchlist/'), async ({ request, response, requestUrl, access }) => {
+    try {
+      await handleWatchlist(request, response, requestUrl, access, watchlistStore, watchlistChecks);
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.on(['GET', 'POST'], '/api/saved-queries/yaml', async ({ request, response, requestUrl, access }) => {
+    try {
+      await handleSavedQueriesYaml(request, response, requestUrl, db, access);
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  router.patch(/^\/api\/saved-queries\/([^/]+)$/, async ({ request, response, access, match }) => {
+    const savedQueryMatch = match;
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const queryId = decodeURIComponent(savedQueryMatch[1]);
+      const updated = await setSavedQueryOverviewAsync(db, queryId, body.showInOverview ?? body.show_in_overview);
+      if (!updated) {
+        writeJson(response, 404, { error: `Unknown saved query: ${queryId}` });
+        return;
+      }
+      writeJson(response, 200, { query: updated });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  router.delete(/^\/api\/saved-queries\/([^/]+)$/, async ({ response, access, match }) => {
+    const savedQueryMatch = match;
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    const queryId = decodeURIComponent(savedQueryMatch[1]);
+    const deleted = await deleteSavedQueryAsync(db, queryId);
+    if (!deleted) {
+      writeJson(response, 404, { error: `Unknown saved query: ${queryId}` });
+      return;
+    }
+    writeJson(response, 200, { deleted });
+  });
+
+  router.get('/api/purchase-history/documents', async ({ response, access }) => {
+    try {
+      const fields = readTradingHistoryFields();
+      writeJson(response, 200, {
+        fields,
+        documents: await ensurePurchaseHistorySeedDocument(db, fields),
+        auth: authPayloadForAccess(access),
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.post('/api/purchase-history/documents', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const document = await purchaseHistoryStore(db).createPurchaseHistoryDocument({
+        name: body.name || 'Purchase History',
+        description: body.description || '',
+      });
+      writeJson(response, 201, {
+        ...(await purchaseHistoryPayload(db, access, document.document_id)),
+        document,
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  router.get('/api/purchase-history/export', async ({ response, requestUrl }) => {
+    try {
+      const fields = readTradingHistoryFields();
+      const document = await selectedPurchaseHistoryDocument(db, requestUrl.searchParams.get('documentId') || '', fields);
+      if (!document) {
+        writeJson(response, 404, { error: 'No purchase history document available' });
+        return;
+      }
+      const rows = historyDbRowsToCsvRows(await purchaseHistoryStore(db).listPurchaseHistoryRows(document.document_id), fields);
+      writeCsv(response, `${document.document_id}.csv`, rows, fields);
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.post('/api/purchase-history/import', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const fields = readTradingHistoryFields();
+      await ensurePurchaseHistorySeedDocument(db, fields);
+      let document = body.createDocument
+        ? await purchaseHistoryStore(db).createPurchaseHistoryDocument({
+          name: body.name || 'Imported History',
+          description: body.description || 'Imported from CSV',
+        })
+        : await selectedPurchaseHistoryDocument(db, body.documentId || '', fields);
+      if (!document) {
+        document = await purchaseHistoryStore(db).createPurchaseHistoryDocument({
+          name: body.name || 'Imported History',
+          description: body.description || 'Imported from CSV',
+        });
+      }
+      const existingRows = (await purchaseHistoryStore(db).listPurchaseHistoryRows(document.document_id)).map((row) => row.data);
+      const importedRows = parseTradingHistoryCsv(body.csvText || '', fields);
+      const rows = [...existingRows];
+      const sanitizedRows = importedRows.map((row) => {
+        const sanitized = sanitizePurchaseHistoryRow(row, fields, rows);
+        rows.push(sanitized);
+        return sanitized;
+      });
+      const result = await purchaseHistoryStore(db).upsertPurchaseHistoryRows(document.document_id, sanitizedRows);
+      writeJson(response, 201, {
+        ...(await purchaseHistoryPayload(db, access, document.document_id)),
+        import: {
+          insertedRows: result.inserted,
+          updatedRows: result.updated,
+          totalRows: result.total,
+        },
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  router.post('/api/purchase-history/merge', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const result = await purchaseHistoryStore(db).mergePurchaseHistoryDocuments({
+        sourceDocumentId: body.sourceDocumentId,
+        targetDocumentId: body.targetDocumentId,
+      });
+      writeJson(response, 200, {
+        ...(await purchaseHistoryPayload(db, access, body.targetDocumentId)),
+        merge: result,
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  router.post('/api/purchase-history/listing-links', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const result = await addManualListingLink(db, { ...body, fetchNow: false });
+      if (body.fetchNow && result.listing?.listing_id) {
+        result.fetch = await submitResolveTasks([result.listing.listing_id], { force: true, batch: 'Linked listing' });
+      }
+      writeJson(response, 201, {
+        ...(await purchaseHistoryPayload(db, access, body.documentId || body.document_id || '')),
+        listingLink: result,
+        backlog: {
+          rows: await listBacklogCandidatesAsync(db, {
+            statusFilter: 'all',
+            sourceFilter: 'manual',
+            limit: 25,
+          }),
+          resolveQueueCounts: await getResolveQueueCountsAsync(db),
+        },
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  router.get('/api/purchase-history/events', async ({ response, requestUrl, access }) => {
+    try {
+      writeJson(response, 200, {
+        events: await purchaseHistoryStore(db).listPurchaseHistoryEvents({
+          documentId: requestUrl.searchParams.get('documentId') || '',
+          recordId: requestUrl.searchParams.get('recordId') || '',
+        }),
+        auth: authPayloadForAccess(access),
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  // one audit event, in full: /api/events/listing/<event ID>
+  router.get(/^\/api\/events\/([a-z_]+)\/(.+)$/, async ({ response, match }) => {
+    const eventDetailMatch = match;
+    try {
+      const source = eventDetailMatch[1];
+      const eventId = decodeURIComponent(eventDetailMatch[2]);
+      const event = isPostgresRuntimeDb(db)
+        ? await db.stores.eventRegistry.getEventRegistryEvent(source, eventId)
+        : getEventRegistryEvent(db, source, eventId);
+      if (!event) writeJson(response, 404, { error: 'No such event.' });
+      else writeJson(response, 200, { event });
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.get('/api/events', async ({ response, requestUrl, access }) => {
+    try {
+      const requestedSource = requestUrl.searchParams.get('source') || 'all';
+      const source = String(requestedSource || 'all').trim().toLowerCase();
+      const limit = normalizeBoundedInteger(
+        requestUrl.searchParams.get('limit'),
+        EVENT_REGISTRY_DEFAULT_LIMIT,
+        1,
+        EVENT_REGISTRY_MAX_LIMIT,
+      );
+      const offset = normalizeBoundedInteger(
+        requestUrl.searchParams.get('offset'),
+        0,
+        0,
+        source === 'all' ? Math.max(0, EVENT_REGISTRY_ALL_SOURCE_WINDOW - limit) : Number.MAX_SAFE_INTEGER,
+      );
+      // narrowing: one listing (or record / run), one event type, one task
+      const filters = {
+        subject: requestUrl.searchParams.get('subject') || '',
+        eventType: requestUrl.searchParams.get('type') || '',
+        taskId: requestUrl.searchParams.get('task') || '',
+      };
+      const total = isPostgresRuntimeDb(db)
+        ? await db.stores.eventRegistry.countEventRegistry({ source, ...filters })
+        : countEventRegistry(db, { source, ...filters });
+      const effectiveTotal = source === 'all' ? Math.min(total, EVENT_REGISTRY_ALL_SOURCE_WINDOW) : total;
+      writeJson(response, 200, {
+        events: isPostgresRuntimeDb(db)
+          ? await db.stores.eventRegistry.listEventRegistry({ source, limit, offset, ...filters })
+          : listEventRegistry(db, { source, limit, offset, ...filters }),
+        total: effectiveTotal,
+        rawTotal: total,
+        limit,
+        offset,
+        bounded: source === 'all' && total > effectiveTotal,
+        auth: authPayloadForAccess(access),
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.get('/api/purchase-history', async ({ response, requestUrl, access }) => {
+    try {
+      writeJson(response, 200, await purchaseHistoryPayload(db, access, requestUrl.searchParams.get('documentId') || ''));
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.post('/api/purchase-history', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const fields = readTradingHistoryFields();
+      const document = await selectedPurchaseHistoryDocument(db, body.documentId || '', fields);
+      if (!document) {
+        writeJson(response, 404, { error: 'No purchase history document available' });
+        return;
+      }
+      const existingRows = (await purchaseHistoryStore(db).listPurchaseHistoryRows(document.document_id)).map((row) => row.data);
+      const incomingRows = Array.isArray(body.rows) ? body.rows : [body.row || body];
+      const rows = [...existingRows];
+      const sanitizedRows = incomingRows.map((incomingRow) => {
+        const sanitized = sanitizePurchaseHistoryRow(incomingRow, fields, rows);
+        rows.push(sanitized);
+        return sanitized;
+      });
+      const result = await purchaseHistoryStore(db).upsertPurchaseHistoryRows(document.document_id, sanitizedRows);
+      writeJson(response, 201, {
+        ...(await purchaseHistoryPayload(db, access, document.document_id)),
+        write: {
+          insertedRows: result.inserted,
+          updatedRows: result.updated,
+          totalRows: result.total,
+        },
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  // one overview card's count, so the page can fill each card as its own count finishes
+  router.get('/api/query/count', async ({ response, requestUrl }) => {
+    const query = String(requestUrl.searchParams.get('q') || '').trim();
+    const startedAt = process.hrtime.bigint();
+    const counted = isPostgresRuntimeDb(db)
+      ? await countListingsWithStore(listingReadStore, query)
+      : (() => {
+        try {
+          return { total: countListingsForSummaryQueryCached(db, query, { source: 'saved-query' }).total, error: '' };
+        } catch (error) {
+          return { total: 0, error: error.message || 'Query could not be counted.' };
+        }
+      })();
+    writeJson(response, 200, {
+      query,
+      value: counted.total,
+      error: counted.error || '',
+      elapsedMs: Number((process.hrtime.bigint() - startedAt) / 1000000n),
+    });
+  });
+
+  router.any('/api/listings/stats', async ({ response, requestUrl }) => {
+    const query = requestUrl.searchParams.get('q') || '';
+    const excludeListingIds = normalizeListingIds(requestUrl.searchParams.getAll('excludeListingId'));
+
+    try {
+      const startedAt = process.hrtime.bigint();
+      const resultStats = await listingReadStore.readListingsResultStats({ query, excludeListingIds });
+      const elapsedMs = Number((process.hrtime.bigint() - startedAt) / 1000000n);
+      writeJson(response, 200, {
+        query,
+        resultStats,
+        stats: {
+          elapsedMs,
+          totalRows: resultStats.pricedCount + resultStats.unpricedCount,
+        },
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, {
+        error: error.message,
+        query,
+        diagnostics: error.diagnostics || [],
+      });
+    }
+  });
+
+  router.any('/api/listings', async ({ response, requestUrl }) => {
+    const query = requestUrl.searchParams.get('q') || '';
+    const limit = requestUrl.searchParams.get('limit') || '50';
+    const offset = requestUrl.searchParams.get('offset') || '0';
+    const sort = requestUrl.searchParams.get('sort') || '';
+    const sortDirection = requestUrl.searchParams.get('sortDir') || '';
+    const excludeListingIds = normalizeListingIds(requestUrl.searchParams.getAll('excludeListingId'));
+
+    try {
+      const startedAt = process.hrtime.bigint();
+      const listingResult = await listingReadStore.listListings({ query, limit, offset, sort, sortDirection, excludeListingIds });
+      const rows = (listingResult.rows || []).map(enrichRowPaths);
+      const elapsedMs = Number((process.hrtime.bigint() - startedAt) / 1000000n);
+
+      writeJson(response, 200, {
+        query,
+        parsedQuery: listingResult.parsedQuery,
+        sort: listingResult.sort,
+        sortDirection: listingResult.sortDirection,
+        limit: listingResult.limit,
+        offset: listingResult.offset,
+        total: listingResult.total,
+        rows,
+        stats: {
+          elapsedMs,
+          returnedRows: rows.length,
+          totalRows: listingResult.total,
+          limit: listingResult.limit,
+          offset: listingResult.offset,
+          resultStatsDeferred: true,
+        },
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, {
+        error: error.message,
+        query,
+        diagnostics: error.diagnostics || [],
+      });
+    }
+  });
+
+  router.post('/api/url-intake', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      writeJson(response, 202, await addUrls(await readRequestJson(request, { maxBytes: 256 * 1024 })));
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.post('/api/listings/manual', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      // "Fetch now" queues a resolve task for the workers
+      const result = await addManualBacklogListing(db, { ...body, fetchNow: false });
+      if (body.fetchNow && result.listing?.listing_id) {
+        result.fetch = await submitResolveTasks([result.listing.listing_id], { force: true, batch: 'Added URL' });
+      }
+      writeJson(response, 201, {
+        manualListing: result,
+        backlog: {
+          rows: await listBacklogCandidatesAsync(db, {
+            statusFilter: 'all',
+            sourceFilter: 'manual',
+            limit: 25,
+          }),
+          resolveQueueCounts: await getResolveQueueCountsAsync(db),
+        },
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  router.any('/api/backlog', async ({ response, requestUrl, access }) => {
+    try {
+      const limit = parseIntegerFlag(requestUrl.searchParams.get('limit') || '50', 'limit', 1);
+      const maxAttemptsRaw = requestUrl.searchParams.get('maxAttempts') || '';
+      const retryDelayRaw = requestUrl.searchParams.get('retryDelaySeconds') || '';
+      const maxAttempts = maxAttemptsRaw
+        ? parseIntegerFlag(maxAttemptsRaw, 'maxAttempts', 1)
+        : undefined;
+      const retryDelaySeconds = retryDelayRaw
+        ? parseIntegerFlag(retryDelayRaw, 'retryDelaySeconds', 0)
+        : 0;
+      const options = {
+        statusFilter: requestUrl.searchParams.get('statusFilter') || 'all',
+        sourceFilter: requestUrl.searchParams.get('sourceFilter') || '',
+        keywordFilter: requestUrl.searchParams.get('keywordFilter') || '',
+        backlogOrder: requestUrl.searchParams.get('backlogOrder') || 'priority',
+        seenTimeField: requestUrl.searchParams.get('seenTimeField') || 'last_seen',
+        seenAfter: requestUrl.searchParams.get('seenAfter') || '',
+        seenBefore: requestUrl.searchParams.get('seenBefore') || '',
+        limit,
+        offset: Math.max(0, Number.parseInt(requestUrl.searchParams.get('offset') || '0', 10) || 0),
+        retryDelaySeconds,
+        ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+      };
+      if (access.canWrite) {
+        await refreshResolveQueueRunStatusesAsync(db);
+      }
+      const startedAt = process.hrtime.bigint();
+      const [rows, total] = await Promise.all([
+        listBacklogCandidatesAsync(db, options),
+        countBacklogCandidatesAsync(db, options),
+      ]);
+      const elapsedMs = Number((process.hrtime.bigint() - startedAt) / 1000000n);
+      writeJson(response, 200, {
+        options,
+        rows,
+        total,
+        stats: {
+          elapsedMs,
+          returnedRows: rows.length,
+        },
+        resolveQueueCounts: await getResolveQueueCountsAsync(db),
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  // A search for the same item, or an explore from it, started from one listing as Resolve is.
+  // Body: { listingId, kind: facebook_search | facebook_explore, query?, maxItems?, area?,
+  // radiusKm?, randomWalksBetweenSeeds? }; the keywords default to the listing's title.
+  router.post('/api/listings/tasks', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const listingId = String(body?.listingId || '').trim();
+      const listing = listingId ? await getListing(listingId) : null;
+      if (!listing) {
+        writeJson(response, 404, { error: 'Listing no longer exists.' });
+        return;
+      }
+      const { taskBody, origin } = buildItemTaskRequest(listing, body);
+      // preview: the keywords it would search, for the pane's dialog to show first
+      if (body.preview === true) {
+        writeJson(response, 200, { query: taskBody.query, kind: taskBody.kind });
+        return;
+      }
+      const task = buildMarketplaceTask(crypto.randomUUID(), taskBody);
+      task.payload.origin = origin;
+      task.payload.fromListingId = listingId;
+      const submitted = await (await getTaskStore()).submit(task);
+      writeJson(response, 201, { task: submitted, query: taskBody.query });
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.post('/api/listings/resolve', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const listingId = body?.listingId;
+      const singleListing = ['listing', 'update'].includes(body?.mode) && typeof listingId === 'string' && listingId;
+      if (singleListing) {
+        const listing = await getListing(listingId);
+        if (!listing) {
+          writeJson(response, 404, { error: 'Listing no longer exists.' });
+          return;
+        }
+        const task = await submitListingResolveTask(listing);
+        writeJson(response, 202, { task, listingCount: 1 });
+        return;
+      }
+      // several listings (selected rows, or the matching rows of the current query): grouped under one RG- batch
+      const mode = String(body?.mode || '');
+      const scope = String(body?.scope || 'unresolved').trim().toLowerCase();
+      const capLimit = Math.min(Math.max(1, Number(body?.limit) || RESOLVE_BATCH_MAX), RESOLVE_BATCH_MAX);
+      const force = body?.force === true || scope === 'force' || (mode === 'update');
+      let ids;
+      let defaultLabel;
+      if (mode === 'selected') {
+        const requestedIds = normalizeListingIds(body.listingIds || body.listingId);
+        ids = scope === 'unresolved' ? await getBacklogListingIdsByIdsAsync(db, requestedIds) : requestedIds;
+        defaultLabel = `Selected (${ids.length})`;
+      } else if (mode === 'update') {
+        ids = normalizeListingIds(body.listingIds || body.listingId);
+        defaultLabel = `Selected (${ids.length})`;
+      } else if (mode === 'query') {
+        const queryText = String(body.query || body.q || '').trim();
+        ids = await getListingIdsByQueryAsync(db, {
+          query: queryText,
+          sort: String(body.sort || '').trim(),
+          sortDirection: String(body.sortDirection || body.sortDir || '').trim(),
+          excludeListingIds: normalizeListingIds(body.excludeListingIds || body.excludeListingId),
+          backlogOnly: scope === 'unresolved',
+          limit: capLimit,
+        });
+        ids = ids.slice(0, capLimit);
+        defaultLabel = queryText ? `Query: ${queryText.slice(0, 60)}` : `Filtered view (${ids.length})`;
+      } else {
+        throw Object.assign(new Error('Expected resolve mode to be listing, selected, update, or query'), { statusCode: 400 });
+      }
+      if (!ids.length) {
+        throw Object.assign(new Error(scope === 'unresolved'
+          ? 'No unresolved listings matched the resolve request.'
+          : 'No listings matched the resolve request.'), { statusCode: 400 });
+      }
+      const groupLabel = String(body?.batch || body?.groupLabel || defaultLabel).slice(0, 120);
+      const result = await submitResolveTasks(ids, { force, batch: groupLabel, groupLabel });
+      writeJson(response, 202, result);
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.get('/api/resolve-groups', async ({ response, requestUrl, access }) => {
+    if (!access.canRead) { writeAuthError(response, access); return; }
+    try {
+      const store = await getTaskStore();
+      const groups = await store.listResolveGroups({ limit: Number(requestUrl.searchParams.get('limit')) || 30 });
+      writeJson(response, 200, { groups, canWrite: access.canWrite });
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.post(/^\/api\/resolve-groups\/([^/]+)\/(cancel|retry-failed)$/, async ({ response, access, match }) => {
+    const resolveGroupActionMatch = match;
+    if (!access.canWrite) { writeAuthError(response, access); return; }
+    const groupId = decodeURIComponent(resolveGroupActionMatch[1]);
+    const action = resolveGroupActionMatch[2];
+    try {
+      const store = await getTaskStore();
+      if (action === 'cancel') {
+        const result = await store.cancelResolveGroup(groupId);
+        writeJson(response, 200, result);
+        return;
+      }
+      const groups = await store.listResolveGroups({ limit: 100 });
+      const target = groups.find((g) => g.groupId === groupId);
+      if (!target) {
+        writeJson(response, 404, { error: 'Resolve group not found.' });
+        return;
+      }
+      if (!target.failedListingIds.length) {
+        writeJson(response, 200, { groupId, groupLabel: target.label, tasks: [], skipped: [], listingCount: 0 });
+        return;
+      }
+      const retried = await submitResolveTasks(target.failedListingIds.slice(0, RESOLVE_BATCH_MAX), {
+        force: true,
+        groupId: target.groupId,
+        groupLabel: target.label,
+        batch: target.label,
+      });
+      writeJson(response, 202, retried);
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.post(/^\/api\/tasks\/([^/]+)\/resolve-collected$/, async ({ request, response, access, match }) => {
+    const taskResolveCollectedMatch = match;
+    if (!access.canWrite) { writeAuthError(response, access); return; }
+    const taskId = decodeURIComponent(taskResolveCollectedMatch[1]);
+    try {
+      const body = await readRequestJson(request);
+      const store = await getTaskStore();
+      const task = await store.get(taskId);
+      if (!task) {
+        writeJson(response, 404, { error: 'Task not found.' });
+        return;
+      }
+      const isCollectionTask = task.task?.workerType === 'collector'
+        || task.task?.taskType === 'collect_search_results';
+      if (!isCollectionTask) {
+        writeJson(response, 400, { error: 'Only collection tasks can queue resolve tasks for collected listings.' });
+        return;
+      }
+      const events = db.pool
+        ? await db.stores.workerEvents.listRunEvents(taskId, { limit: 1000 })
+        : listRunEvents(db, taskId, { limit: 1000 });
+      const collectedIds = normalizeListingIds(events.map((entry) => entry?.listing_id).filter(Boolean));
+      if (!collectedIds.length) {
+        writeJson(response, 400, { error: 'No collected listings were recorded for this task.' });
+        return;
+      }
+      const scope = String(body?.scope || 'unresolved').trim().toLowerCase();
+      const capLimit = Math.min(Math.max(1, Number(body?.limit) || RESOLVE_BATCH_MAX), RESOLVE_BATCH_MAX);
+      const force = body?.force === true || scope === 'force';
+      const targetIds = (scope === 'unresolved'
+        ? await getBacklogListingIdsByIdsAsync(db, collectedIds)
+        : collectedIds).slice(0, capLimit);
+      if (!targetIds.length) {
+        writeJson(response, 200, {
+          groupId: '',
+          groupLabel: '',
+          tasks: [],
+          skipped: [],
+          listingCount: 0,
+          totalCollected: collectedIds.length,
+          message: `All ${collectedIds.length} collected listings are already resolved.`,
+        });
+        return;
+      }
+      const refPart = task.ref || taskId.slice(0, 8);
+      const rawLabel = task.label || task.task?.payload?.query || task.task?.strategy || 'collect';
+      const groupLabel = String(body?.groupLabel || `From ${refPart} · ${rawLabel}`).slice(0, 120);
+      const result = await submitResolveTasks(targetIds, { force, batch: groupLabel, groupLabel });
+      writeJson(response, 202, { ...result, totalCollected: collectedIds.length });
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.get('/api/listings/media', async ({ response, requestUrl }) => {
+    const listingId = String(requestUrl.searchParams.get('listingId') || '').trim();
+    if (!listingId) {
+      writeJson(response, 400, { error: 'listingId is required' });
+      return;
+    }
+    const rows = await listListingMediaAsync(db, listingId);
+    writeJson(response, 200, { items: listingPanePhotos(rows) });
+  });
+
+  router.get('/api/listings/resolver-status', async ({ response, requestUrl, access }) => {
+    if (access.canWrite) {
+      await refreshResolveQueueRunStatusesAsync(db);
+    }
+    const listingIds = [
+      ...requestUrl.searchParams.getAll('listingId'),
+      ...String(requestUrl.searchParams.get('listingIds') || '').split(','),
+    ];
+    writeJson(response, 200, {
+      items: await listListingResolverAssignmentsAsync(db, normalizeListingIds(listingIds)),
+    });
+  });
+
+  // a listing's recent activity for Item Detail: what happened, when, and why it failed
+  router.get(/^\/api\/listings\/([^/]+)\/events$/, async ({ response, requestUrl, match }) => {
+    const listingEventsMatch = match;
+    const listingId = decodeURIComponent(listingEventsMatch[1]).trim();
+    const limit = normalizeBoundedInteger(requestUrl.searchParams.get('limit'), 15, 1, 200);
+    const [listingEvents, queueEvents] = await Promise.all([
+      isPostgresRuntimeDb(db)
+        ? db.stores.workerEvents.getListingEvents(listingId, { limit })
+        : getListingEvents(db, listingId, { limit }),
+      listResolveQueueEventsAsync(db, { listingId, limit }),
+    ]);
+    const events = await listingTimeline({
+      listingEvents,
+      queueEvents,
+      taskSummaries: async (ids) => (await getTaskStore()).summaries(ids),
+      limit,
+    });
+    writeJson(response, 200, {
+      listingId,
+      events,
+      // a full page means there may be older events behind it
+      more: listingEvents.length >= limit || queueEvents.length >= limit,
+    });
+  });
+
+  // the seller's full description from the resolved detail page, without the rest of
+  // detail_json (older rows carry the whole page HTML there)
+  router.get(/^\/api\/listings\/([^/]+)\/description$/, async ({ response, match }) => {
+    const listingDescriptionMatch = match;
+    const listingId = decodeURIComponent(listingDescriptionMatch[1]).trim();
+    const result = isPostgresRuntimeDb(db)
+      ? await db.stores.listings.getHomepageListingDescription(listingId)
+      : getHomepageListingDescription(db, listingId);
+    if (!result) {
+      writeJson(response, 404, { error: `Listing ${listingId} not found.` });
+      return;
+    }
+    writeJson(response, 200, result);
+  });
+
+  router.get(/^\/api\/listings\/([^/]+)$/, async ({ response, match }) => {
+    const singleListingMatch = match;
+    const listingId = decodeURIComponent(singleListingMatch[1]).trim();
+    // the same price and currency the listings query gives, so the page labels it alike
+    const row = isPostgresRuntimeDb(db)
+      ? (await db.pool.query(`SELECT *, ${POSTGRES_PRICE.amount} AS numeric_price, ${POSTGRES_PRICE.currency} AS price_currency FROM homepage_listings WHERE listing_id = $1 LIMIT 1`, [listingId])).rows[0] || null
+      : db.prepare(`SELECT *, ${SQLITE_PRICE.amount} AS numeric_price, ${SQLITE_PRICE.currency} AS price_currency FROM homepage_listings WHERE listing_id = ? LIMIT 1`).get(listingId) || null;
+    if (!row) {
+      writeJson(response, 404, { error: `Listing ${listingId} not found.` });
+      return;
+    }
+    writeJson(response, 200, { item: enrichRowPaths(row) });
+  });
+
+  router.get('/api/resolve-queue', async ({ response, access }) => {
+    if (access.canWrite) {
+      await refreshResolveQueueRunStatusesAsync(db);
+    }
+    writeJson(response, 200, {
+      items: await listResolveQueueItemsAsync(db),
+      counts: await getResolveQueueCountsAsync(db),
+      events: await listResolveQueueEventsAsync(db, { limit: 30 }),
+    });
+  });
+
+  router.post('/api/resolve-queue', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      // "Add to queue" hands the listings straight to the workers: one resolve task each
+      const result = await submitResolveTasks(normalizeListingIds(body.listingIds || body.listingId), {
+        force: body.force === true,
+        batch: String(body.batch || 'Resolve queue').slice(0, 80),
+      });
+      writeJson(response, 201, {
+        ...result,
+        addedCount: result.tasks.length,
+        items: await listResolveQueueItemsAsync(db),
+        counts: await getResolveQueueCountsAsync(db),
+        events: await listResolveQueueEventsAsync(db, { limit: 30 }),
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.delete('/api/resolve-queue', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const result = await clearResolveQueueItemsAsync(db, normalizeListingIds(body.listingIds || body.listingId), {
+        actor: 'viewer',
+      });
+      writeJson(response, 200, {
+        ...result,
+        events: await listResolveQueueEventsAsync(db, { limit: 30 }),
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.post('/api/resolve-queue/run', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      await readRequestJson(request);
+      // the queued listings become resolve tasks for the workers, and leave the queue
+      const queued = await listResolveQueueItemsAsync(db, { statuses: ['queued'], limit: RESOLVE_BATCH_MAX });
+      const ids = queued.map((item) => item.listing_id).filter(Boolean);
+      if (!ids.length) throw Object.assign(new Error('Resolve queue is empty'), { statusCode: 400 });
+      const result = await submitResolveTasks(ids, { force: true, batch: 'Resolve queue' });
+      await clearResolveQueueItemsAsync(db, ids, { actor: 'system' });
+      writeJson(response, 202, {
+        ...result,
+        queue: {
+          items: await listResolveQueueItemsAsync(db),
+          counts: await getResolveQueueCountsAsync(db),
+          events: await listResolveQueueEventsAsync(db, { limit: 30 }),
+        },
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.get('/api/purchase-history-match-queue', async ({ response, requestUrl }) => {
+    const status = requestUrl.searchParams.get('status') || 'queued';
+    const limit = Number.parseInt(requestUrl.searchParams.get('limit') || '200', 10);
+    const offset = Number.parseInt(requestUrl.searchParams.get('offset') || '0', 10);
+    const listingId = requestUrl.searchParams.get('listingId') || '';
+    const documentId = requestUrl.searchParams.get('documentId') || '';
+    const recordId = requestUrl.searchParams.get('recordId') || '';
+    const resolvedOnly = ['1', 'true', 'yes', 'resolved'].includes(String(requestUrl.searchParams.get('resolved') || '').toLowerCase());
+    const filters = { status, listingId, documentId, recordId, resolvedOnly };
+    writeJson(response, 200, {
+      status,
+      total: await countPurchaseHistoryMatchQueueAsync(db, filters),
+      limit,
+      offset,
+      items: (await listPurchaseHistoryMatchQueueAsync(db, { ...filters, limit, offset })).map(enrichMatchQueueItemPaths),
+    });
+  });
+
+  router.get('/api/purchase-history-match-queue/matches', async ({ response, requestUrl }) => {
+    const limit = Number.parseInt(requestUrl.searchParams.get('limit') || '8', 10);
+    const statuses = (requestUrl.searchParams.get('statuses') || 'queued')
+      .split(',')
+      .map((status) => status.trim())
+      .filter(Boolean);
+    const resolvedOnly = ['1', 'true', 'yes', 'resolved'].includes(String(requestUrl.searchParams.get('resolved') || '').toLowerCase());
+    writeJson(response, 200, {
+      statuses,
+      resolvedOnly,
+      total: await countPurchaseHistoryMatchQueueAsync(db, { status: statuses.length === 1 ? statuses[0] : 'queued', resolvedOnly }),
+      limit,
+      items: (await listRandomPurchaseHistoryMatchesAsync(db, { statuses, limit, resolvedOnly })).map(enrichMatchQueueItemPaths),
+    });
+  });
+
+  router.post('/api/purchase-history-match-queue/action', async ({ request, response, requestUrl, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const status = String(body.action || body.status || '').trim().toLowerCase() === 'save'
+        ? 'saved'
+        : String(body.action || body.status || '').trim().toLowerCase() === 'reject'
+          ? 'dismissed'
+          : String(body.status || body.action || '').trim().toLowerCase();
+      const reason = [
+        body.reason,
+        body.customReason,
+      ].filter(Boolean).join(': ');
+      await updatePurchaseHistoryMatchQueueStatusAsync(db, {
+        documentId: body.documentId || body.document_id,
+        recordId: body.recordId || body.record_id,
+        listingId: body.listingId || body.listing_id,
+        status,
+      }, {
+        reason,
+        customReason: body.customReason || '',
+        actor: 'viewer',
+      });
+      const responseStatus = requestUrl.searchParams.get('status') || 'queued';
+      const limit = Number.parseInt(requestUrl.searchParams.get('limit') || '200', 10);
+      const offset = Number.parseInt(requestUrl.searchParams.get('offset') || '0', 10);
+      writeJson(response, 200, {
+        ok: true,
+        status: responseStatus,
+        total: await countPurchaseHistoryMatchQueueAsync(db, { status: responseStatus }),
+        limit,
+        offset,
+        items: (await listPurchaseHistoryMatchQueueAsync(db, { status: responseStatus, limit, offset })).map(enrichMatchQueueItemPaths),
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  router.post('/api/purchase-history-match-queue/scan', async ({ response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    const result = await scanPurchaseHistoryListingMatchesAsync(db, {
+      limit: HISTORY_MATCH_SCAN_BATCH_SIZE,
+      actor: 'history-watch-manual',
+    });
+    writeJson(response, 200, {
+      ...result,
+      total: await countPurchaseHistoryMatchQueueAsync(db, { status: 'queued' }),
+      items: (await listPurchaseHistoryMatchQueueAsync(db, { status: 'queued', limit: 200 })).map(enrichMatchQueueItemPaths),
+    });
+  });
+
+  router.get('/api/workflows/config', async ({ response }) => {
+    writeJson(response, 200, {
+      workflows: buildWorkflowDefinitions({ port: options.port }),
+    });
+  });
+
+  router.get('/api/workflows', async ({ response, requestUrl, access }) => {
+    const sectionStartedAt = process.hrtime.bigint();
+    const reconcile = requestUrl.searchParams.get('reconcile') === '1';
+    const includeStats = requestUrl.searchParams.get('stats') !== '0';
+    const includeConfig = requestUrl.searchParams.get('config') !== '0';
+    const includeRemoteWorkers = requestUrl.searchParams.get('remoteWorkers') !== '0';
+    if (access.canWrite && reconcile) {
+      await refreshResolveQueueRunStatusesAsync(db);
+    }
+    const payload = {
+      processes: isPostgresRuntimeDb(db)
+        ? await listWorkflowRunsForUiAsync(db, { includeStats })
+        : access.canWrite
+          ? listManagedProcesses(db, { reconcile, includeStats })
+          : publicWorkflowRunRecords(db, listWorkflowRuns(db, { limit: 50 }), { includeStats }),
+      remoteWorkers: includeRemoteWorkers ? await attachTaskHosts(await listRemoteWorkersForUiAsync(db)) : undefined,
+    };
+    if (includeConfig) {
+      payload.workflows = buildWorkflowDefinitions({ port: options.port });
+    }
+    logSlowSection('api_workflows_build', sectionStartedAt, { reconcile, includeStats, includeConfig });
+    writeJson(response, 200, payload);
+  });
+
+  router.use(async ({ request, response, requestUrl, access }) => workersUiApi(request, response, requestUrl, access));
+
+  router.post('/api/workflows/reconcile', async ({ response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    writeJson(response, 200, {
+      processes: reconcileWorkflowRuns(db),
+    });
+  });
+
+  router.get('/api/workflows/profiles', async ({ response, requestUrl, access }) => {
+    if (!requireReadAccess(response, access)) {
+      return;
+    }
+    const workflowId = requestUrl.searchParams.get('workflowId') || '';
+    writeJson(response, 200, {
+      profiles: await listWorkerParameterProfilesAsync(db, { workflowId }),
+    });
+  });
+
+  router.post('/api/workflows/profiles', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const workflow = WORKFLOWS[body.workflowId || body.workflow_id];
+      if (!workflow) {
+        const error = new Error(`Unknown workflow: ${body.workflowId || body.workflow_id || ''}`);
+        error.statusCode = 400;
+        throw error;
+      }
+      const args = Array.isArray(body.args)
+        ? validateWorkflowArgs(workflow, body.args)
+        : validateWorkflowArgs(workflow, buildDefaultArgsFromFields(fieldsForWorkflow(workflow)));
+      const profile = await upsertWorkerParameterProfileAsync(db, {
+        profileId: body.profileId || body.profile_id,
+        workflowId: body.workflowId || body.workflow_id,
+        workerType: workflow.workerType || '',
+        label: body.label || body.name,
+        params: body.params || {},
+        args,
+      });
+      writeJson(response, 200, { profile });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  router.delete(/^\/api\/workflows\/profiles\/([^/]+)$/, async ({ response, access, match }) => {
+    const workerProfileMatch = match;
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    const profileId = decodeURIComponent(workerProfileMatch[1]);
+    const deleted = await deleteWorkerParameterProfileAsync(db, profileId);
+    if (!deleted) {
+      writeJson(response, 404, { error: `Unknown worker parameter profile: ${profileId}` });
+      return;
+    }
+    writeJson(response, 200, { deleted });
+  });
+
+  router.get(/^\/api\/workflows\/([^/]+)\/live$/, async ({ response, requestUrl, access, match }) => {
+    const workerLiveMatch = match;
+    const workerId = decodeURIComponent(workerLiveMatch[1]);
+    const shouldReconcile = requestUrl.searchParams.get('reconcile') === '1';
+    const includeStats = requestUrl.searchParams.get('stats') === '1'
+      || requestUrl.searchParams.get('fastStats') === '1';
+    const run = access.canWrite && shouldReconcile
+      ? reconcileWorkflowRunById(db, workerId)
+      : getWorkflowRunLive(db, workerId);
+    if (!run) {
+      writeJson(response, 404, { error: `Unknown workflow run: ${workerId}` });
+      return;
+    }
+    const screenshotLimit = Number.parseInt(requestUrl.searchParams.get('screenshots') || '24', 10);
+    const processRecord = publicWorkflowRunLiveRecord(run);
+    if (includeStats) {
+      const stats = getWorkerAuditEventStats(db, workerId, { cacheOnly: true });
+      processRecord.runtimeStats = runtimeStatsFromEventStats(stats, {});
+      processRecord.eventStats = {
+        total: stats.total,
+        listingTotal: stats.listingTotal,
+        workflow: stats.workflow,
+        done: stats.done,
+        skipped: stats.skipped,
+        error: stats.error,
+        started: stats.started,
+        collector: stats.collector,
+        workerIds: stats.workerIds,
+        source: stats.source,
+      };
+    }
+    processRecord.screenshots = listWorkerScreenshots(workerId, {
+      limit: Number.isFinite(screenshotLimit) ? Math.max(1, Math.min(screenshotLimit, 48)) : 24,
+    });
+    writeJson(response, 200, {
+      process: processRecord,
+    });
+  });
+
+  router.get(/^\/api\/workflows\/([^/]+)$/, async ({ response, requestUrl, match }) => {
+    const workerDetailMatch = match;
+    const workerId = decodeURIComponent(workerDetailMatch[1]);
+    const run = getWorkflowRun(db, workerId);
+    if (!run) {
+      writeJson(response, 404, { error: `Unknown workflow run: ${workerId}` });
+      return;
+    }
+    const includeStats = requestUrl.searchParams.get('stats') !== '0';
+    const processRecord = includeStats
+      ? publicWorkflowRunRecordWithStats(db, run, {
+        includeLogs: true,
+        includeLatestEvents: true,
+      })
+      : publicWorkflowRunRecord(run, { includeLogs: true });
+    processRecord.screenshots = listWorkerScreenshots(workerId);
+    writeJson(response, 200, {
+      process: processRecord,
+    });
+  });
+
+  router.get(/^\/api\/workflows\/([^/]+)\/stats$/, async ({ response, requestUrl, match }) => {
+    const workerStatsMatch = match;
+    const workerId = decodeURIComponent(workerStatsMatch[1]);
+    const cacheOnly = requestUrl.searchParams.get('cache') === '1'
+      || requestUrl.searchParams.get('fast') === '1';
+    const workerIds = cacheOnly ? [workerId] : resolveWorkerEventIdsForRun(db, workerId);
+    const stats = cacheOnly
+      ? getWorkerAuditEventStats(db, workerId, { cacheOnly: true })
+      : getWorkerAuditEventStats(db, workerId, { workerIds });
+    writeJson(response, 200, {
+      workerId,
+      stats: {
+        ...stats,
+        latestEvent: enrichEventPaths(stats.latestEvent),
+        latestPreviewEvent: enrichEventPaths(stats.latestPreviewEvent),
+      },
+    });
+  });
+
+  router.get(/^\/api\/workflows\/([^/]+)\/events$/, async ({ response, requestUrl, match }) => {
+    const workerEventsMatch = match;
+    const workerId = decodeURIComponent(workerEventsMatch[1]);
+    const category = requestUrl.searchParams.get('category') || 'all';
+    const eventType = requestUrl.searchParams.get('eventType') || '';
+    const limit = Number.parseInt(requestUrl.searchParams.get('limit') || '50', 10);
+    const workerIds = resolveWorkerEventIdsForRun(db, workerId);
+    writeJson(response, 200, {
+      workerId,
+      category,
+      eventType,
+      workerIds,
+      events: listWorkerAuditEvents(db, workerId, { category, eventType, limit, workerIds }).map(enrichEventPaths),
+    });
+  });
+
+  router.post(/^\/api\/workflows\/([^/]+)\/commands$/, async ({ request, response, access, match }) => {
+    const workerCommandsMatch = match;
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const workerId = decodeURIComponent(workerCommandsMatch[1]);
+      const run = getWorkflowRun(db, workerId);
+      if (!run) {
+        writeJson(response, 404, { error: `Unknown workflow run: ${workerId}` });
+        return;
+      }
+      const body = await readRequestJson(request);
+      const command = await appendWorkerCommand(workerId, {
+        type: body.type || body.command || body.action,
+        payload: body.payload || {},
+        actor: 'viewer',
+      });
+      writeJson(response, 202, {
+        ok: true,
+        command: {
+          commandId: command.commandId,
+          commandAt: command.commandAt,
+          type: command.type,
+          actor: command.actor,
+        },
+      });
+    } catch (error) {
+      writeJson(response, error.statusCode || 400, { error: error.message });
+    }
+  });
+
+  router.post('/api/workflows/start', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const sectionStartedAt = process.hrtime.bigint();
+      const body = await readRequestJson(request);
+      const workflow = WORKFLOWS[body.workflowId];
+      const executionTarget = String(body.executionTarget || body.target || '').trim().toLowerCase();
+      const wantsRemoteExecution = ['remote', 'remote_worker', 'remote-worker'].includes(executionTarget);
+      if (workflow && (isRemoteWorkerProvisioningWorkflow(workflow) || wantsRemoteExecution)) {
+        const remoteTask = await createRemoteWorkflowTaskCommand(db, body.workflowId, body.args || [], body, remoteWorkerStore);
+        logSlowSection('api_workflows_start', sectionStartedAt, { workflowId: body.workflowId || '', remoteTask: true });
+        writeJson(response, 202, { remoteTask });
+        return;
+      }
+      // a browser opened by hand in the Live browser view holds its profile; Chromium
+      // allows one browser per profile, so the worker would fail to launch
+      const argList = Array.isArray(body.args) ? body.args : [];
+      const dirIndex = argList.indexOf('--user-data-dir');
+      const workerProfile = dirIndex >= 0 ? path.resolve(String(argList[dirIndex + 1] || '')) : path.resolve('profiles', 'facebook-marketplace');
+      const holder = workflow && liveView.operatorSessionForProfile(workerProfile);
+      if (holder) {
+        writeJson(response, 409, { error: `A browser opened from the Live browser page is using this profile (${holder.id}). Close it there first.` });
+        return;
+      }
+      const started = startManagedWorkflow(db, body.workflowId, body.args);
+      logSlowSection('api_workflows_start', sectionStartedAt, { workflowId: body.workflowId || '' });
+      writeJson(response, 201, { process: started });
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.post('/api/workflows/restart', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const sectionStartedAt = process.hrtime.bigint();
+      const body = await readRequestJson(request);
+      const restarted = restartManagedWorkflow(db, body.processId);
+      logSlowSection('api_workflows_restart', sectionStartedAt, {
+        processId: body.processId || '',
+        restartedProcessId: restarted.id || '',
+        workflowId: restarted.workflowId || '',
+      });
+      writeJson(response, 201, { process: restarted });
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.post('/api/workflows/stop', async ({ request, response, access }) => {
+    if (!access.canWrite) {
+      writeAuthError(response, access);
+      return;
+    }
+    try {
+      const body = await readRequestJson(request);
+      const stopped = stopManagedWorkflow(db, body.processId);
+      writeJson(response, 200, { process: stopped });
+    } catch (error) {
+      writeJson(response, error.statusCode || 500, { error: error.message });
+    }
+  });
+
+  router.any((pathname) => pathname.startsWith('/files/'), async ({ response, requestUrl, access }) => {
+    if (!requireReadAccess(response, access)) {
+      return;
+    }
+    const filePath = resolveFilePathFromRequest(requestUrl.pathname);
+    if (!filePath || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+      writeJson(response, 404, { error: 'File not found' });
+      return;
+    }
+
+    const extension = path.extname(filePath).toLowerCase();
+    const contentType = extension === '.png'
+      ? 'image/png'
+      : extension === '.jpg' || extension === '.jpeg'
+        ? 'image/jpeg'
+        : extension === '.webp'
+          ? 'image/webp'
+          : extension === '.gif'
+            ? 'image/gif'
+            : 'text/markdown; charset=utf-8';
+    response.writeHead(200, { ...SECURITY_HEADERS, 'content-type': contentType });
+    fs.createReadStream(filePath).pipe(response);
+  });
+
+
   const handleRequest = async (request, response) => {
     const requestUrl = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
     attachRequestTiming(request, response, requestUrl);
@@ -6039,1566 +7528,7 @@ function createServer(options) {
     });
     const access = accessForRequest(options, request, requestUrl);
 
-    if (requestUrl.pathname === '/healthz') {
-      writeJson(response, 200, {
-        ok: true,
-        service: 'marketplace-homepage-monitor',
-      });
-      return;
-    }
-
-    if (requestUrl.pathname === '/' || /^\/listings\/[^/]+$/.test(requestUrl.pathname)) {
-      serveStaticFrontend(response, 'index.html', request, requestUrl);
-      return;
-    }
-
-    // browsers ask for /favicon.ico on their own; the 32 px app icon answers it
-    if (requestUrl.pathname === '/favicon.ico') {
-      serveStaticFrontend(response, 'icons/favicon-32.png', request, requestUrl);
-      return;
-    }
-
-    if (requestUrl.pathname.startsWith('/app/')) {
-      const relativePath = decodeURIComponent(requestUrl.pathname.replace(/^\/app\//, ''));
-      if (!isPublicScriptOrStylePath(relativePath) && !requireReadAccess(response, access)) {
-        return;
-      }
-      serveStaticFrontend(response, relativePath, request, requestUrl);
-      return;
-    }
-
-    if (requestUrl.pathname.startsWith('/vendor/tabulator/')) {
-      const relativePath = decodeURIComponent(requestUrl.pathname.replace(/^\/vendor\/tabulator\//, ''));
-      if (!isPublicScriptOrStylePath(relativePath) && !requireReadAccess(response, access)) {
-        return;
-      }
-      serveVendorAsset(response, relativePath);
-      return;
-    }
-
-    if (await liveView.handle(request, response, requestUrl, access, { writeJson, writeAuthError })) {
-      return;
-    }
-
-    if (await taskApi(request, response, requestUrl, access)) return;
-
-    if (requestUrl.pathname.startsWith('/api/local-workers') && await localWorkersApi(request, response, requestUrl, access)) return;
-
-    if (await handleRemoteWorkerApi(request, response, requestUrl, options, remoteWorkerStore, {
-      onHeartbeat: (sessionId, body) => taskApi.reportWorkerHealth(sessionId, body),
-    })) {
-      return;
-    }
-
-    if (requestUrl.pathname.startsWith('/api/') && !access.role) {
-      writeAuthError(response, access);
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/performance/reports' && request.method === 'GET') {
-      const limit = requestUrl.searchParams.get('limit') || '10';
-      writeJson(response, 200, listPerformanceReports({ limit }));
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/performance/run' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const result = await runPerformanceMonitor(options, body);
-        writeJson(response, 200, {
-          ok: true,
-          report: result.report,
-          outputFile: result.outputFile,
-          stdout: result.stdout,
-          stderr: result.stderr,
-        });
-      } catch (error) {
-        writeJson(response, 500, { error: error.message || 'Performance monitor failed.' });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/summary') {
-      if (access.canWrite) {
-        await refreshResolveQueueRunStatusesAsync(db);
-      }
-      const savedQueriesIncludeAll = requestUrl.searchParams.get('savedQueries') === 'all';
-      if (isPostgresRuntimeDb(db)) {
-        writeJson(response, 200, await computePostgresSummaryPayload(db, listingReadStore, {
-          savedQueriesIncludeAll,
-          deferCounts: requestUrl.searchParams.get('counts') === 'deferred',
-          auth: authPayloadForAccess(access),
-        }));
-        return;
-      }
-      const listingsDataVersion = getListingsDataVersion(db);
-      const summaryDataVersion = getSummaryDataVersion(db, { listingsDataVersion });
-      writeJson(response, 200, getSummaryProjection(db, {
-        dbPath: options.dbPath,
-        dataVersion: summaryDataVersion,
-        listingsDataVersion,
-        savedQueriesIncludeAll,
-        reconcile: access.canWrite,
-        auth: authPayloadForAccess(access),
-      }));
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/summary/cards' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const label = String(body.label || body.name || '').trim();
-        const query = String(body.query || '').trim();
-        const counted = isPostgresRuntimeDb(db)
-          ? await countListingsWithStore(listingReadStore, query)
-          : countListingsForSummaryQueryCached(db, query, { source: 'summary-card' });
-        const card = await upsertSummaryQueryCardAsync(db, {
-          cardId: body.cardId || body.card_id,
-          label,
-          query,
-          position: Number.isFinite(body.position) ? body.position : undefined,
-        });
-        writeJson(response, 200, {
-          card: {
-            ...card,
-            value: counted.total,
-            error: counted.error || '',
-            cache: {
-              cached: counted.cached === true,
-              computedAt: counted.computedAt || nowIso(),
-              elapsedMs: counted.elapsedMs || 0,
-              dataVersion: counted.dataVersion || (isPostgresRuntimeDb(db) ? 'postgres-live' : ''),
-            },
-          },
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    const summaryCardMatch = requestUrl.pathname.match(/^\/api\/summary\/cards\/([^/]+)$/);
-    if (summaryCardMatch && request.method === 'DELETE') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      const cardId = decodeURIComponent(summaryCardMatch[1]);
-      const deleted = await deleteSummaryQueryCardAsync(db, cardId);
-      if (!deleted) {
-        writeJson(response, 404, { error: `Unknown summary card: ${cardId}` });
-        return;
-      }
-      writeJson(response, 200, { deleted });
-      return;
-    }
-
-    // the Facebook areas checked against Facebook, for the Tasks form's area box
-    if (requestUrl.pathname === '/api/facebook-areas' && request.method === 'GET') {
-      writeJson(response, 200, { defaultArea: FACEBOOK_DEFAULT_AREA, areas: VERIFIED_FACEBOOK_AREAS });
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/query-fields') {
-      writeJson(response, 200, {
-        fields: QUERY_FIELDS,
-      });
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/query/complete' && request.method === 'POST') {
-      try {
-        const body = await readRequestJson(request);
-        writeJson(response, 200, completeLiteKql({
-          source: body.source || 'listings',
-          query: body.query || '',
-          cursor: body.cursor,
-        }));
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, {
-          error: error.message,
-          diagnostics: error.diagnostics || [],
-        });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/query/counts' && request.method === 'POST') {
-      try {
-        const body = await readRequestJson(request);
-        const queries = Array.isArray(body.queries) ? body.queries.slice(0, 40) : [];
-        const dataVersion = getListingsDataVersion(db);
-        writeJson(response, 200, {
-          cards: queries.map((item) => {
-            const query = String(item.query || '').trim();
-            try {
-              const counted = countListingsForSummaryQueryCached(db, query, {
-                dataVersion,
-                source: item.source || 'saved-query',
-              });
-              return {
-                id: String(item.id || '').trim(),
-                label: String(item.label || '').trim(),
-                query,
-                value: counted.total,
-                showInOverview: item.showInOverview === true,
-                source: item.source || '',
-                error: '',
-                cache: {
-                  cached: counted.cached === true,
-                  computedAt: counted.computedAt,
-                  elapsedMs: counted.elapsedMs,
-                  dataVersion: counted.dataVersion,
-                },
-              };
-            } catch (error) {
-              return {
-                id: String(item.id || '').trim(),
-                label: String(item.label || '').trim(),
-                query,
-                value: 0,
-                showInOverview: item.showInOverview === true,
-                source: item.source || '',
-                error: error.message || 'Query could not be counted.',
-              };
-            }
-          }),
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/saved-queries' && request.method === 'GET') {
-      writeJson(response, 200, {
-        queries: await listSavedQueriesAsync(db),
-      });
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/saved-queries' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const savedQuery = await upsertSavedQueryAsync(db, {
-          id: body.id || body.queryId || body.query_id,
-          label: body.label || body.name,
-          query: body.query,
-          showInOverview: body.showInOverview ?? body.show_in_overview,
-        });
-        writeJson(response, 200, { query: savedQuery });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/watchlist' || requestUrl.pathname.startsWith('/api/watchlist/')) {
-      try {
-        await handleWatchlist(request, response, requestUrl, access, watchlistStore, watchlistChecks);
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/saved-queries/yaml' && ['GET', 'POST'].includes(request.method)) {
-      try {
-        await handleSavedQueriesYaml(request, response, requestUrl, db, access);
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    const savedQueryMatch = requestUrl.pathname.match(/^\/api\/saved-queries\/([^/]+)$/);
-    if (savedQueryMatch && request.method === 'PATCH') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const queryId = decodeURIComponent(savedQueryMatch[1]);
-        const updated = await setSavedQueryOverviewAsync(db, queryId, body.showInOverview ?? body.show_in_overview);
-        if (!updated) {
-          writeJson(response, 404, { error: `Unknown saved query: ${queryId}` });
-          return;
-        }
-        writeJson(response, 200, { query: updated });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    if (savedQueryMatch && request.method === 'DELETE') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      const queryId = decodeURIComponent(savedQueryMatch[1]);
-      const deleted = await deleteSavedQueryAsync(db, queryId);
-      if (!deleted) {
-        writeJson(response, 404, { error: `Unknown saved query: ${queryId}` });
-        return;
-      }
-      writeJson(response, 200, { deleted });
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/purchase-history/documents' && request.method === 'GET') {
-      try {
-        const fields = readTradingHistoryFields();
-        writeJson(response, 200, {
-          fields,
-          documents: await ensurePurchaseHistorySeedDocument(db, fields),
-          auth: authPayloadForAccess(access),
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/purchase-history/documents' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const document = await purchaseHistoryStore(db).createPurchaseHistoryDocument({
-          name: body.name || 'Purchase History',
-          description: body.description || '',
-        });
-        writeJson(response, 201, {
-          ...(await purchaseHistoryPayload(db, access, document.document_id)),
-          document,
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/purchase-history/export' && request.method === 'GET') {
-      try {
-        const fields = readTradingHistoryFields();
-        const document = await selectedPurchaseHistoryDocument(db, requestUrl.searchParams.get('documentId') || '', fields);
-        if (!document) {
-          writeJson(response, 404, { error: 'No purchase history document available' });
-          return;
-        }
-        const rows = historyDbRowsToCsvRows(await purchaseHistoryStore(db).listPurchaseHistoryRows(document.document_id), fields);
-        writeCsv(response, `${document.document_id}.csv`, rows, fields);
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/purchase-history/import' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const fields = readTradingHistoryFields();
-        await ensurePurchaseHistorySeedDocument(db, fields);
-        let document = body.createDocument
-          ? await purchaseHistoryStore(db).createPurchaseHistoryDocument({
-            name: body.name || 'Imported History',
-            description: body.description || 'Imported from CSV',
-          })
-          : await selectedPurchaseHistoryDocument(db, body.documentId || '', fields);
-        if (!document) {
-          document = await purchaseHistoryStore(db).createPurchaseHistoryDocument({
-            name: body.name || 'Imported History',
-            description: body.description || 'Imported from CSV',
-          });
-        }
-        const existingRows = (await purchaseHistoryStore(db).listPurchaseHistoryRows(document.document_id)).map((row) => row.data);
-        const importedRows = parseTradingHistoryCsv(body.csvText || '', fields);
-        const rows = [...existingRows];
-        const sanitizedRows = importedRows.map((row) => {
-          const sanitized = sanitizePurchaseHistoryRow(row, fields, rows);
-          rows.push(sanitized);
-          return sanitized;
-        });
-        const result = await purchaseHistoryStore(db).upsertPurchaseHistoryRows(document.document_id, sanitizedRows);
-        writeJson(response, 201, {
-          ...(await purchaseHistoryPayload(db, access, document.document_id)),
-          import: {
-            insertedRows: result.inserted,
-            updatedRows: result.updated,
-            totalRows: result.total,
-          },
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/purchase-history/merge' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const result = await purchaseHistoryStore(db).mergePurchaseHistoryDocuments({
-          sourceDocumentId: body.sourceDocumentId,
-          targetDocumentId: body.targetDocumentId,
-        });
-        writeJson(response, 200, {
-          ...(await purchaseHistoryPayload(db, access, body.targetDocumentId)),
-          merge: result,
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/purchase-history/listing-links' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const result = await addManualListingLink(db, { ...body, fetchNow: false });
-        if (body.fetchNow && result.listing?.listing_id) {
-          result.fetch = await submitResolveTasks([result.listing.listing_id], { force: true, batch: 'Linked listing' });
-        }
-        writeJson(response, 201, {
-          ...(await purchaseHistoryPayload(db, access, body.documentId || body.document_id || '')),
-          listingLink: result,
-          backlog: {
-            rows: await listBacklogCandidatesAsync(db, {
-              statusFilter: 'all',
-              sourceFilter: 'manual',
-              limit: 25,
-            }),
-            resolveQueueCounts: await getResolveQueueCountsAsync(db),
-          },
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/purchase-history/events' && request.method === 'GET') {
-      try {
-        writeJson(response, 200, {
-          events: await purchaseHistoryStore(db).listPurchaseHistoryEvents({
-            documentId: requestUrl.searchParams.get('documentId') || '',
-            recordId: requestUrl.searchParams.get('recordId') || '',
-          }),
-          auth: authPayloadForAccess(access),
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    // one audit event, in full: /api/events/listing/<event ID>
-    const eventDetailMatch = requestUrl.pathname.match(/^\/api\/events\/([a-z_]+)\/(.+)$/);
-    if (eventDetailMatch && request.method === 'GET') {
-      try {
-        const source = eventDetailMatch[1];
-        const eventId = decodeURIComponent(eventDetailMatch[2]);
-        const event = isPostgresRuntimeDb(db)
-          ? await db.stores.eventRegistry.getEventRegistryEvent(source, eventId)
-          : getEventRegistryEvent(db, source, eventId);
-        if (!event) writeJson(response, 404, { error: 'No such event.' });
-        else writeJson(response, 200, { event });
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/events' && request.method === 'GET') {
-      try {
-        const requestedSource = requestUrl.searchParams.get('source') || 'all';
-        const source = String(requestedSource || 'all').trim().toLowerCase();
-        const limit = normalizeBoundedInteger(
-          requestUrl.searchParams.get('limit'),
-          EVENT_REGISTRY_DEFAULT_LIMIT,
-          1,
-          EVENT_REGISTRY_MAX_LIMIT,
-        );
-        const offset = normalizeBoundedInteger(
-          requestUrl.searchParams.get('offset'),
-          0,
-          0,
-          source === 'all' ? Math.max(0, EVENT_REGISTRY_ALL_SOURCE_WINDOW - limit) : Number.MAX_SAFE_INTEGER,
-        );
-        // narrowing: one listing (or record / run), one event type, one task
-        const filters = {
-          subject: requestUrl.searchParams.get('subject') || '',
-          eventType: requestUrl.searchParams.get('type') || '',
-          taskId: requestUrl.searchParams.get('task') || '',
-        };
-        const total = isPostgresRuntimeDb(db)
-          ? await db.stores.eventRegistry.countEventRegistry({ source, ...filters })
-          : countEventRegistry(db, { source, ...filters });
-        const effectiveTotal = source === 'all' ? Math.min(total, EVENT_REGISTRY_ALL_SOURCE_WINDOW) : total;
-        writeJson(response, 200, {
-          events: isPostgresRuntimeDb(db)
-            ? await db.stores.eventRegistry.listEventRegistry({ source, limit, offset, ...filters })
-            : listEventRegistry(db, { source, limit, offset, ...filters }),
-          total: effectiveTotal,
-          rawTotal: total,
-          limit,
-          offset,
-          bounded: source === 'all' && total > effectiveTotal,
-          auth: authPayloadForAccess(access),
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/purchase-history' && request.method === 'GET') {
-      try {
-        writeJson(response, 200, await purchaseHistoryPayload(db, access, requestUrl.searchParams.get('documentId') || ''));
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/purchase-history' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const fields = readTradingHistoryFields();
-        const document = await selectedPurchaseHistoryDocument(db, body.documentId || '', fields);
-        if (!document) {
-          writeJson(response, 404, { error: 'No purchase history document available' });
-          return;
-        }
-        const existingRows = (await purchaseHistoryStore(db).listPurchaseHistoryRows(document.document_id)).map((row) => row.data);
-        const incomingRows = Array.isArray(body.rows) ? body.rows : [body.row || body];
-        const rows = [...existingRows];
-        const sanitizedRows = incomingRows.map((incomingRow) => {
-          const sanitized = sanitizePurchaseHistoryRow(incomingRow, fields, rows);
-          rows.push(sanitized);
-          return sanitized;
-        });
-        const result = await purchaseHistoryStore(db).upsertPurchaseHistoryRows(document.document_id, sanitizedRows);
-        writeJson(response, 201, {
-          ...(await purchaseHistoryPayload(db, access, document.document_id)),
-          write: {
-            insertedRows: result.inserted,
-            updatedRows: result.updated,
-            totalRows: result.total,
-          },
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    // one overview card's count, so the page can fill each card as its own count finishes
-    if (requestUrl.pathname === '/api/query/count' && request.method === 'GET') {
-      const query = String(requestUrl.searchParams.get('q') || '').trim();
-      const startedAt = process.hrtime.bigint();
-      const counted = isPostgresRuntimeDb(db)
-        ? await countListingsWithStore(listingReadStore, query)
-        : (() => {
-          try {
-            return { total: countListingsForSummaryQueryCached(db, query, { source: 'saved-query' }).total, error: '' };
-          } catch (error) {
-            return { total: 0, error: error.message || 'Query could not be counted.' };
-          }
-        })();
-      writeJson(response, 200, {
-        query,
-        value: counted.total,
-        error: counted.error || '',
-        elapsedMs: Number((process.hrtime.bigint() - startedAt) / 1000000n),
-      });
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/listings/stats') {
-      const query = requestUrl.searchParams.get('q') || '';
-      const excludeListingIds = normalizeListingIds(requestUrl.searchParams.getAll('excludeListingId'));
-
-      try {
-        const startedAt = process.hrtime.bigint();
-        const resultStats = await listingReadStore.readListingsResultStats({ query, excludeListingIds });
-        const elapsedMs = Number((process.hrtime.bigint() - startedAt) / 1000000n);
-        writeJson(response, 200, {
-          query,
-          resultStats,
-          stats: {
-            elapsedMs,
-            totalRows: resultStats.pricedCount + resultStats.unpricedCount,
-          },
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, {
-          error: error.message,
-          query,
-          diagnostics: error.diagnostics || [],
-        });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/listings') {
-      const query = requestUrl.searchParams.get('q') || '';
-      const limit = requestUrl.searchParams.get('limit') || '50';
-      const offset = requestUrl.searchParams.get('offset') || '0';
-      const sort = requestUrl.searchParams.get('sort') || '';
-      const sortDirection = requestUrl.searchParams.get('sortDir') || '';
-      const excludeListingIds = normalizeListingIds(requestUrl.searchParams.getAll('excludeListingId'));
-
-      try {
-        const startedAt = process.hrtime.bigint();
-        const listingResult = await listingReadStore.listListings({ query, limit, offset, sort, sortDirection, excludeListingIds });
-        const rows = (listingResult.rows || []).map(enrichRowPaths);
-        const elapsedMs = Number((process.hrtime.bigint() - startedAt) / 1000000n);
-
-        writeJson(response, 200, {
-          query,
-          parsedQuery: listingResult.parsedQuery,
-          sort: listingResult.sort,
-          sortDirection: listingResult.sortDirection,
-          limit: listingResult.limit,
-          offset: listingResult.offset,
-          total: listingResult.total,
-          rows,
-          stats: {
-            elapsedMs,
-            returnedRows: rows.length,
-            totalRows: listingResult.total,
-            limit: listingResult.limit,
-            offset: listingResult.offset,
-            resultStatsDeferred: true,
-          },
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, {
-          error: error.message,
-          query,
-          diagnostics: error.diagnostics || [],
-        });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/url-intake' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        writeJson(response, 202, await addUrls(await readRequestJson(request, { maxBytes: 256 * 1024 })));
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/listings/manual' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        // "Fetch now" queues a resolve task for the workers
-        const result = await addManualBacklogListing(db, { ...body, fetchNow: false });
-        if (body.fetchNow && result.listing?.listing_id) {
-          result.fetch = await submitResolveTasks([result.listing.listing_id], { force: true, batch: 'Added URL' });
-        }
-        writeJson(response, 201, {
-          manualListing: result,
-          backlog: {
-            rows: await listBacklogCandidatesAsync(db, {
-              statusFilter: 'all',
-              sourceFilter: 'manual',
-              limit: 25,
-            }),
-            resolveQueueCounts: await getResolveQueueCountsAsync(db),
-          },
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/backlog') {
-      try {
-        const limit = parseIntegerFlag(requestUrl.searchParams.get('limit') || '50', 'limit', 1);
-        const maxAttemptsRaw = requestUrl.searchParams.get('maxAttempts') || '';
-        const retryDelayRaw = requestUrl.searchParams.get('retryDelaySeconds') || '';
-        const maxAttempts = maxAttemptsRaw
-          ? parseIntegerFlag(maxAttemptsRaw, 'maxAttempts', 1)
-          : undefined;
-        const retryDelaySeconds = retryDelayRaw
-          ? parseIntegerFlag(retryDelayRaw, 'retryDelaySeconds', 0)
-          : 0;
-        const options = {
-          statusFilter: requestUrl.searchParams.get('statusFilter') || 'all',
-          sourceFilter: requestUrl.searchParams.get('sourceFilter') || '',
-          keywordFilter: requestUrl.searchParams.get('keywordFilter') || '',
-          backlogOrder: requestUrl.searchParams.get('backlogOrder') || 'priority',
-          seenTimeField: requestUrl.searchParams.get('seenTimeField') || 'last_seen',
-          seenAfter: requestUrl.searchParams.get('seenAfter') || '',
-          seenBefore: requestUrl.searchParams.get('seenBefore') || '',
-          limit,
-          offset: Math.max(0, Number.parseInt(requestUrl.searchParams.get('offset') || '0', 10) || 0),
-          retryDelaySeconds,
-          ...(maxAttempts !== undefined ? { maxAttempts } : {}),
-        };
-        if (access.canWrite) {
-          await refreshResolveQueueRunStatusesAsync(db);
-        }
-        const startedAt = process.hrtime.bigint();
-        const [rows, total] = await Promise.all([
-          listBacklogCandidatesAsync(db, options),
-          countBacklogCandidatesAsync(db, options),
-        ]);
-        const elapsedMs = Number((process.hrtime.bigint() - startedAt) / 1000000n);
-        writeJson(response, 200, {
-          options,
-          rows,
-          total,
-          stats: {
-            elapsedMs,
-            returnedRows: rows.length,
-          },
-          resolveQueueCounts: await getResolveQueueCountsAsync(db),
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    // A search for the same item, or an explore from it, started from one listing as Resolve is.
-    // Body: { listingId, kind: facebook_search | facebook_explore, query?, maxItems?, area?,
-    // radiusKm?, randomWalksBetweenSeeds? }; the keywords default to the listing's title.
-    if (requestUrl.pathname === '/api/listings/tasks' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const listingId = String(body?.listingId || '').trim();
-        const listing = listingId ? await getListing(listingId) : null;
-        if (!listing) {
-          writeJson(response, 404, { error: 'Listing no longer exists.' });
-          return;
-        }
-        const { taskBody, origin } = buildItemTaskRequest(listing, body);
-        // preview: the keywords it would search, for the pane's dialog to show first
-        if (body.preview === true) {
-          writeJson(response, 200, { query: taskBody.query, kind: taskBody.kind });
-          return;
-        }
-        const task = buildMarketplaceTask(crypto.randomUUID(), taskBody);
-        task.payload.origin = origin;
-        task.payload.fromListingId = listingId;
-        const submitted = await (await getTaskStore()).submit(task);
-        writeJson(response, 201, { task: submitted, query: taskBody.query });
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/listings/resolve' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const listingId = body?.listingId;
-        const singleListing = ['listing', 'update'].includes(body?.mode) && typeof listingId === 'string' && listingId;
-        if (singleListing) {
-          const listing = await getListing(listingId);
-          if (!listing) {
-            writeJson(response, 404, { error: 'Listing no longer exists.' });
-            return;
-          }
-          const task = await submitListingResolveTask(listing);
-          writeJson(response, 202, { task, listingCount: 1 });
-          return;
-        }
-        // several listings (selected rows, or the matching rows of the current query): grouped under one RG- batch
-        const mode = String(body?.mode || '');
-        const scope = String(body?.scope || 'unresolved').trim().toLowerCase();
-        const capLimit = Math.min(Math.max(1, Number(body?.limit) || RESOLVE_BATCH_MAX), RESOLVE_BATCH_MAX);
-        const force = body?.force === true || scope === 'force' || (mode === 'update');
-        let ids;
-        let defaultLabel;
-        if (mode === 'selected') {
-          const requestedIds = normalizeListingIds(body.listingIds || body.listingId);
-          ids = scope === 'unresolved' ? await getBacklogListingIdsByIdsAsync(db, requestedIds) : requestedIds;
-          defaultLabel = `Selected (${ids.length})`;
-        } else if (mode === 'update') {
-          ids = normalizeListingIds(body.listingIds || body.listingId);
-          defaultLabel = `Selected (${ids.length})`;
-        } else if (mode === 'query') {
-          const queryText = String(body.query || body.q || '').trim();
-          ids = await getListingIdsByQueryAsync(db, {
-            query: queryText,
-            sort: String(body.sort || '').trim(),
-            sortDirection: String(body.sortDirection || body.sortDir || '').trim(),
-            excludeListingIds: normalizeListingIds(body.excludeListingIds || body.excludeListingId),
-            backlogOnly: scope === 'unresolved',
-            limit: capLimit,
-          });
-          ids = ids.slice(0, capLimit);
-          defaultLabel = queryText ? `Query: ${queryText.slice(0, 60)}` : `Filtered view (${ids.length})`;
-        } else {
-          throw Object.assign(new Error('Expected resolve mode to be listing, selected, update, or query'), { statusCode: 400 });
-        }
-        if (!ids.length) {
-          throw Object.assign(new Error(scope === 'unresolved'
-            ? 'No unresolved listings matched the resolve request.'
-            : 'No listings matched the resolve request.'), { statusCode: 400 });
-        }
-        const groupLabel = String(body?.batch || body?.groupLabel || defaultLabel).slice(0, 120);
-        const result = await submitResolveTasks(ids, { force, batch: groupLabel, groupLabel });
-        writeJson(response, 202, result);
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/resolve-groups' && request.method === 'GET') {
-      if (!access.canRead) { writeAuthError(response, access); return; }
-      try {
-        const store = await getTaskStore();
-        const groups = await store.listResolveGroups({ limit: Number(requestUrl.searchParams.get('limit')) || 30 });
-        writeJson(response, 200, { groups, canWrite: access.canWrite });
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    const resolveGroupActionMatch = requestUrl.pathname.match(/^\/api\/resolve-groups\/([^/]+)\/(cancel|retry-failed)$/);
-    if (resolveGroupActionMatch && request.method === 'POST') {
-      if (!access.canWrite) { writeAuthError(response, access); return; }
-      const groupId = decodeURIComponent(resolveGroupActionMatch[1]);
-      const action = resolveGroupActionMatch[2];
-      try {
-        const store = await getTaskStore();
-        if (action === 'cancel') {
-          const result = await store.cancelResolveGroup(groupId);
-          writeJson(response, 200, result);
-          return;
-        }
-        const groups = await store.listResolveGroups({ limit: 100 });
-        const target = groups.find((g) => g.groupId === groupId);
-        if (!target) {
-          writeJson(response, 404, { error: 'Resolve group not found.' });
-          return;
-        }
-        if (!target.failedListingIds.length) {
-          writeJson(response, 200, { groupId, groupLabel: target.label, tasks: [], skipped: [], listingCount: 0 });
-          return;
-        }
-        const retried = await submitResolveTasks(target.failedListingIds.slice(0, RESOLVE_BATCH_MAX), {
-          force: true,
-          groupId: target.groupId,
-          groupLabel: target.label,
-          batch: target.label,
-        });
-        writeJson(response, 202, retried);
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    const taskResolveCollectedMatch = requestUrl.pathname.match(/^\/api\/tasks\/([^/]+)\/resolve-collected$/);
-    if (taskResolveCollectedMatch && request.method === 'POST') {
-      if (!access.canWrite) { writeAuthError(response, access); return; }
-      const taskId = decodeURIComponent(taskResolveCollectedMatch[1]);
-      try {
-        const body = await readRequestJson(request);
-        const store = await getTaskStore();
-        const task = await store.get(taskId);
-        if (!task) {
-          writeJson(response, 404, { error: 'Task not found.' });
-          return;
-        }
-        const isCollectionTask = task.task?.workerType === 'collector'
-          || task.task?.taskType === 'collect_search_results';
-        if (!isCollectionTask) {
-          writeJson(response, 400, { error: 'Only collection tasks can queue resolve tasks for collected listings.' });
-          return;
-        }
-        const events = db.pool
-          ? await db.stores.workerEvents.listRunEvents(taskId, { limit: 1000 })
-          : listRunEvents(db, taskId, { limit: 1000 });
-        const collectedIds = normalizeListingIds(events.map((entry) => entry?.listing_id).filter(Boolean));
-        if (!collectedIds.length) {
-          writeJson(response, 400, { error: 'No collected listings were recorded for this task.' });
-          return;
-        }
-        const scope = String(body?.scope || 'unresolved').trim().toLowerCase();
-        const capLimit = Math.min(Math.max(1, Number(body?.limit) || RESOLVE_BATCH_MAX), RESOLVE_BATCH_MAX);
-        const force = body?.force === true || scope === 'force';
-        const targetIds = (scope === 'unresolved'
-          ? await getBacklogListingIdsByIdsAsync(db, collectedIds)
-          : collectedIds).slice(0, capLimit);
-        if (!targetIds.length) {
-          writeJson(response, 200, {
-            groupId: '',
-            groupLabel: '',
-            tasks: [],
-            skipped: [],
-            listingCount: 0,
-            totalCollected: collectedIds.length,
-            message: `All ${collectedIds.length} collected listings are already resolved.`,
-          });
-          return;
-        }
-        const refPart = task.ref || taskId.slice(0, 8);
-        const rawLabel = task.label || task.task?.payload?.query || task.task?.strategy || 'collect';
-        const groupLabel = String(body?.groupLabel || `From ${refPart} · ${rawLabel}`).slice(0, 120);
-        const result = await submitResolveTasks(targetIds, { force, batch: groupLabel, groupLabel });
-        writeJson(response, 202, { ...result, totalCollected: collectedIds.length });
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/listings/media' && request.method === 'GET') {
-      const listingId = String(requestUrl.searchParams.get('listingId') || '').trim();
-      if (!listingId) {
-        writeJson(response, 400, { error: 'listingId is required' });
-        return;
-      }
-      const rows = await listListingMediaAsync(db, listingId);
-      writeJson(response, 200, { items: listingPanePhotos(rows) });
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/listings/resolver-status' && request.method === 'GET') {
-      if (access.canWrite) {
-        await refreshResolveQueueRunStatusesAsync(db);
-      }
-      const listingIds = [
-        ...requestUrl.searchParams.getAll('listingId'),
-        ...String(requestUrl.searchParams.get('listingIds') || '').split(','),
-      ];
-      writeJson(response, 200, {
-        items: await listListingResolverAssignmentsAsync(db, normalizeListingIds(listingIds)),
-      });
-      return;
-    }
-
-    // a listing's recent activity for Item Detail: what happened, when, and why it failed
-    const listingEventsMatch = requestUrl.pathname.match(/^\/api\/listings\/([^/]+)\/events$/);
-    if (listingEventsMatch && request.method === 'GET') {
-      const listingId = decodeURIComponent(listingEventsMatch[1]).trim();
-      const limit = normalizeBoundedInteger(requestUrl.searchParams.get('limit'), 15, 1, 200);
-      const [listingEvents, queueEvents] = await Promise.all([
-        isPostgresRuntimeDb(db)
-          ? db.stores.workerEvents.getListingEvents(listingId, { limit })
-          : getListingEvents(db, listingId, { limit }),
-        listResolveQueueEventsAsync(db, { listingId, limit }),
-      ]);
-      const events = await listingTimeline({
-        listingEvents,
-        queueEvents,
-        taskSummaries: async (ids) => (await getTaskStore()).summaries(ids),
-        limit,
-      });
-      writeJson(response, 200, {
-        listingId,
-        events,
-        // a full page means there may be older events behind it
-        more: listingEvents.length >= limit || queueEvents.length >= limit,
-      });
-      return;
-    }
-
-    // the seller's full description from the resolved detail page, without the rest of
-    // detail_json (older rows carry the whole page HTML there)
-    const listingDescriptionMatch = requestUrl.pathname.match(/^\/api\/listings\/([^/]+)\/description$/);
-    if (listingDescriptionMatch && request.method === 'GET') {
-      const listingId = decodeURIComponent(listingDescriptionMatch[1]).trim();
-      const result = isPostgresRuntimeDb(db)
-        ? await db.stores.listings.getHomepageListingDescription(listingId)
-        : getHomepageListingDescription(db, listingId);
-      if (!result) {
-        writeJson(response, 404, { error: `Listing ${listingId} not found.` });
-        return;
-      }
-      writeJson(response, 200, result);
-      return;
-    }
-
-    const singleListingMatch = requestUrl.pathname.match(/^\/api\/listings\/([^/]+)$/);
-    if (singleListingMatch && request.method === 'GET') {
-      const listingId = decodeURIComponent(singleListingMatch[1]).trim();
-      // the same price and currency the listings query gives, so the page labels it alike
-      const row = isPostgresRuntimeDb(db)
-        ? (await db.pool.query(`SELECT *, ${POSTGRES_PRICE.amount} AS numeric_price, ${POSTGRES_PRICE.currency} AS price_currency FROM homepage_listings WHERE listing_id = $1 LIMIT 1`, [listingId])).rows[0] || null
-        : db.prepare(`SELECT *, ${SQLITE_PRICE.amount} AS numeric_price, ${SQLITE_PRICE.currency} AS price_currency FROM homepage_listings WHERE listing_id = ? LIMIT 1`).get(listingId) || null;
-      if (!row) {
-        writeJson(response, 404, { error: `Listing ${listingId} not found.` });
-        return;
-      }
-      writeJson(response, 200, { item: enrichRowPaths(row) });
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/resolve-queue' && request.method === 'GET') {
-      if (access.canWrite) {
-        await refreshResolveQueueRunStatusesAsync(db);
-      }
-      writeJson(response, 200, {
-        items: await listResolveQueueItemsAsync(db),
-        counts: await getResolveQueueCountsAsync(db),
-        events: await listResolveQueueEventsAsync(db, { limit: 30 }),
-      });
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/resolve-queue' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        // "Add to queue" hands the listings straight to the workers: one resolve task each
-        const result = await submitResolveTasks(normalizeListingIds(body.listingIds || body.listingId), {
-          force: body.force === true,
-          batch: String(body.batch || 'Resolve queue').slice(0, 80),
-        });
-        writeJson(response, 201, {
-          ...result,
-          addedCount: result.tasks.length,
-          items: await listResolveQueueItemsAsync(db),
-          counts: await getResolveQueueCountsAsync(db),
-          events: await listResolveQueueEventsAsync(db, { limit: 30 }),
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/resolve-queue' && request.method === 'DELETE') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const result = await clearResolveQueueItemsAsync(db, normalizeListingIds(body.listingIds || body.listingId), {
-          actor: 'viewer',
-        });
-        writeJson(response, 200, {
-          ...result,
-          events: await listResolveQueueEventsAsync(db, { limit: 30 }),
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/resolve-queue/run' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        await readRequestJson(request);
-        // the queued listings become resolve tasks for the workers, and leave the queue
-        const queued = await listResolveQueueItemsAsync(db, { statuses: ['queued'], limit: RESOLVE_BATCH_MAX });
-        const ids = queued.map((item) => item.listing_id).filter(Boolean);
-        if (!ids.length) throw Object.assign(new Error('Resolve queue is empty'), { statusCode: 400 });
-        const result = await submitResolveTasks(ids, { force: true, batch: 'Resolve queue' });
-        await clearResolveQueueItemsAsync(db, ids, { actor: 'system' });
-        writeJson(response, 202, {
-          ...result,
-          queue: {
-            items: await listResolveQueueItemsAsync(db),
-            counts: await getResolveQueueCountsAsync(db),
-            events: await listResolveQueueEventsAsync(db, { limit: 30 }),
-          },
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/purchase-history-match-queue' && request.method === 'GET') {
-      const status = requestUrl.searchParams.get('status') || 'queued';
-      const limit = Number.parseInt(requestUrl.searchParams.get('limit') || '200', 10);
-      const offset = Number.parseInt(requestUrl.searchParams.get('offset') || '0', 10);
-      const listingId = requestUrl.searchParams.get('listingId') || '';
-      const documentId = requestUrl.searchParams.get('documentId') || '';
-      const recordId = requestUrl.searchParams.get('recordId') || '';
-      const resolvedOnly = ['1', 'true', 'yes', 'resolved'].includes(String(requestUrl.searchParams.get('resolved') || '').toLowerCase());
-      const filters = { status, listingId, documentId, recordId, resolvedOnly };
-      writeJson(response, 200, {
-        status,
-        total: await countPurchaseHistoryMatchQueueAsync(db, filters),
-        limit,
-        offset,
-        items: (await listPurchaseHistoryMatchQueueAsync(db, { ...filters, limit, offset })).map(enrichMatchQueueItemPaths),
-      });
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/purchase-history-match-queue/matches' && request.method === 'GET') {
-      const limit = Number.parseInt(requestUrl.searchParams.get('limit') || '8', 10);
-      const statuses = (requestUrl.searchParams.get('statuses') || 'queued')
-        .split(',')
-        .map((status) => status.trim())
-        .filter(Boolean);
-      const resolvedOnly = ['1', 'true', 'yes', 'resolved'].includes(String(requestUrl.searchParams.get('resolved') || '').toLowerCase());
-      writeJson(response, 200, {
-        statuses,
-        resolvedOnly,
-        total: await countPurchaseHistoryMatchQueueAsync(db, { status: statuses.length === 1 ? statuses[0] : 'queued', resolvedOnly }),
-        limit,
-        items: (await listRandomPurchaseHistoryMatchesAsync(db, { statuses, limit, resolvedOnly })).map(enrichMatchQueueItemPaths),
-      });
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/purchase-history-match-queue/action' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const status = String(body.action || body.status || '').trim().toLowerCase() === 'save'
-          ? 'saved'
-          : String(body.action || body.status || '').trim().toLowerCase() === 'reject'
-            ? 'dismissed'
-            : String(body.status || body.action || '').trim().toLowerCase();
-        const reason = [
-          body.reason,
-          body.customReason,
-        ].filter(Boolean).join(': ');
-        await updatePurchaseHistoryMatchQueueStatusAsync(db, {
-          documentId: body.documentId || body.document_id,
-          recordId: body.recordId || body.record_id,
-          listingId: body.listingId || body.listing_id,
-          status,
-        }, {
-          reason,
-          customReason: body.customReason || '',
-          actor: 'viewer',
-        });
-        const responseStatus = requestUrl.searchParams.get('status') || 'queued';
-        const limit = Number.parseInt(requestUrl.searchParams.get('limit') || '200', 10);
-        const offset = Number.parseInt(requestUrl.searchParams.get('offset') || '0', 10);
-        writeJson(response, 200, {
-          ok: true,
-          status: responseStatus,
-          total: await countPurchaseHistoryMatchQueueAsync(db, { status: responseStatus }),
-          limit,
-          offset,
-          items: (await listPurchaseHistoryMatchQueueAsync(db, { status: responseStatus, limit, offset })).map(enrichMatchQueueItemPaths),
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/purchase-history-match-queue/scan' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      const result = await scanPurchaseHistoryListingMatchesAsync(db, {
-        limit: HISTORY_MATCH_SCAN_BATCH_SIZE,
-        actor: 'history-watch-manual',
-      });
-      writeJson(response, 200, {
-        ...result,
-        total: await countPurchaseHistoryMatchQueueAsync(db, { status: 'queued' }),
-        items: (await listPurchaseHistoryMatchQueueAsync(db, { status: 'queued', limit: 200 })).map(enrichMatchQueueItemPaths),
-      });
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/workflows/config' && request.method === 'GET') {
-      writeJson(response, 200, {
-        workflows: buildWorkflowDefinitions({ port: options.port }),
-      });
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/workflows' && request.method === 'GET') {
-      const sectionStartedAt = process.hrtime.bigint();
-      const reconcile = requestUrl.searchParams.get('reconcile') === '1';
-      const includeStats = requestUrl.searchParams.get('stats') !== '0';
-      const includeConfig = requestUrl.searchParams.get('config') !== '0';
-      const includeRemoteWorkers = requestUrl.searchParams.get('remoteWorkers') !== '0';
-      if (access.canWrite && reconcile) {
-        await refreshResolveQueueRunStatusesAsync(db);
-      }
-      const payload = {
-        processes: isPostgresRuntimeDb(db)
-          ? await listWorkflowRunsForUiAsync(db, { includeStats })
-          : access.canWrite
-            ? listManagedProcesses(db, { reconcile, includeStats })
-            : publicWorkflowRunRecords(db, listWorkflowRuns(db, { limit: 50 }), { includeStats }),
-        remoteWorkers: includeRemoteWorkers ? await attachTaskHosts(await listRemoteWorkersForUiAsync(db)) : undefined,
-      };
-      if (includeConfig) {
-        payload.workflows = buildWorkflowDefinitions({ port: options.port });
-      }
-      logSlowSection('api_workflows_build', sectionStartedAt, { reconcile, includeStats, includeConfig });
-      writeJson(response, 200, payload);
-      return;
-    }
-
-    if (await workersUiApi(request, response, requestUrl, access)) {
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/workflows/reconcile' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      writeJson(response, 200, {
-        processes: reconcileWorkflowRuns(db),
-      });
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/workflows/profiles' && request.method === 'GET') {
-      if (!requireReadAccess(response, access)) {
-        return;
-      }
-      const workflowId = requestUrl.searchParams.get('workflowId') || '';
-      writeJson(response, 200, {
-        profiles: await listWorkerParameterProfilesAsync(db, { workflowId }),
-      });
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/workflows/profiles' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const workflow = WORKFLOWS[body.workflowId || body.workflow_id];
-        if (!workflow) {
-          const error = new Error(`Unknown workflow: ${body.workflowId || body.workflow_id || ''}`);
-          error.statusCode = 400;
-          throw error;
-        }
-        const args = Array.isArray(body.args)
-          ? validateWorkflowArgs(workflow, body.args)
-          : validateWorkflowArgs(workflow, buildDefaultArgsFromFields(fieldsForWorkflow(workflow)));
-        const profile = await upsertWorkerParameterProfileAsync(db, {
-          profileId: body.profileId || body.profile_id,
-          workflowId: body.workflowId || body.workflow_id,
-          workerType: workflow.workerType || '',
-          label: body.label || body.name,
-          params: body.params || {},
-          args,
-        });
-        writeJson(response, 200, { profile });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    const workerProfileMatch = requestUrl.pathname.match(/^\/api\/workflows\/profiles\/([^/]+)$/);
-    if (workerProfileMatch && request.method === 'DELETE') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      const profileId = decodeURIComponent(workerProfileMatch[1]);
-      const deleted = await deleteWorkerParameterProfileAsync(db, profileId);
-      if (!deleted) {
-        writeJson(response, 404, { error: `Unknown worker parameter profile: ${profileId}` });
-        return;
-      }
-      writeJson(response, 200, { deleted });
-      return;
-    }
-
-    const workerLiveMatch = requestUrl.pathname.match(/^\/api\/workflows\/([^/]+)\/live$/);
-    if (workerLiveMatch && request.method === 'GET') {
-      const workerId = decodeURIComponent(workerLiveMatch[1]);
-      const shouldReconcile = requestUrl.searchParams.get('reconcile') === '1';
-      const includeStats = requestUrl.searchParams.get('stats') === '1'
-        || requestUrl.searchParams.get('fastStats') === '1';
-      const run = access.canWrite && shouldReconcile
-        ? reconcileWorkflowRunById(db, workerId)
-        : getWorkflowRunLive(db, workerId);
-      if (!run) {
-        writeJson(response, 404, { error: `Unknown workflow run: ${workerId}` });
-        return;
-      }
-      const screenshotLimit = Number.parseInt(requestUrl.searchParams.get('screenshots') || '24', 10);
-      const processRecord = publicWorkflowRunLiveRecord(run);
-      if (includeStats) {
-        const stats = getWorkerAuditEventStats(db, workerId, { cacheOnly: true });
-        processRecord.runtimeStats = runtimeStatsFromEventStats(stats, {});
-        processRecord.eventStats = {
-          total: stats.total,
-          listingTotal: stats.listingTotal,
-          workflow: stats.workflow,
-          done: stats.done,
-          skipped: stats.skipped,
-          error: stats.error,
-          started: stats.started,
-          collector: stats.collector,
-          workerIds: stats.workerIds,
-          source: stats.source,
-        };
-      }
-      processRecord.screenshots = listWorkerScreenshots(workerId, {
-        limit: Number.isFinite(screenshotLimit) ? Math.max(1, Math.min(screenshotLimit, 48)) : 24,
-      });
-      writeJson(response, 200, {
-        process: processRecord,
-      });
-      return;
-    }
-
-    const workerDetailMatch = requestUrl.pathname.match(/^\/api\/workflows\/([^/]+)$/);
-    if (workerDetailMatch && request.method === 'GET') {
-      const workerId = decodeURIComponent(workerDetailMatch[1]);
-      const run = getWorkflowRun(db, workerId);
-      if (!run) {
-        writeJson(response, 404, { error: `Unknown workflow run: ${workerId}` });
-        return;
-      }
-      const includeStats = requestUrl.searchParams.get('stats') !== '0';
-      const processRecord = includeStats
-        ? publicWorkflowRunRecordWithStats(db, run, {
-          includeLogs: true,
-          includeLatestEvents: true,
-        })
-        : publicWorkflowRunRecord(run, { includeLogs: true });
-      processRecord.screenshots = listWorkerScreenshots(workerId);
-      writeJson(response, 200, {
-        process: processRecord,
-      });
-      return;
-    }
-
-    const workerStatsMatch = requestUrl.pathname.match(/^\/api\/workflows\/([^/]+)\/stats$/);
-    if (workerStatsMatch && request.method === 'GET') {
-      const workerId = decodeURIComponent(workerStatsMatch[1]);
-      const cacheOnly = requestUrl.searchParams.get('cache') === '1'
-        || requestUrl.searchParams.get('fast') === '1';
-      const workerIds = cacheOnly ? [workerId] : resolveWorkerEventIdsForRun(db, workerId);
-      const stats = cacheOnly
-        ? getWorkerAuditEventStats(db, workerId, { cacheOnly: true })
-        : getWorkerAuditEventStats(db, workerId, { workerIds });
-      writeJson(response, 200, {
-        workerId,
-        stats: {
-          ...stats,
-          latestEvent: enrichEventPaths(stats.latestEvent),
-          latestPreviewEvent: enrichEventPaths(stats.latestPreviewEvent),
-        },
-      });
-      return;
-    }
-
-    const workerEventsMatch = requestUrl.pathname.match(/^\/api\/workflows\/([^/]+)\/events$/);
-    if (workerEventsMatch && request.method === 'GET') {
-      const workerId = decodeURIComponent(workerEventsMatch[1]);
-      const category = requestUrl.searchParams.get('category') || 'all';
-      const eventType = requestUrl.searchParams.get('eventType') || '';
-      const limit = Number.parseInt(requestUrl.searchParams.get('limit') || '50', 10);
-      const workerIds = resolveWorkerEventIdsForRun(db, workerId);
-      writeJson(response, 200, {
-        workerId,
-        category,
-        eventType,
-        workerIds,
-        events: listWorkerAuditEvents(db, workerId, { category, eventType, limit, workerIds }).map(enrichEventPaths),
-      });
-      return;
-    }
-
-    const workerCommandsMatch = requestUrl.pathname.match(/^\/api\/workflows\/([^/]+)\/commands$/);
-    if (workerCommandsMatch && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const workerId = decodeURIComponent(workerCommandsMatch[1]);
-        const run = getWorkflowRun(db, workerId);
-        if (!run) {
-          writeJson(response, 404, { error: `Unknown workflow run: ${workerId}` });
-          return;
-        }
-        const body = await readRequestJson(request);
-        const command = await appendWorkerCommand(workerId, {
-          type: body.type || body.command || body.action,
-          payload: body.payload || {},
-          actor: 'viewer',
-        });
-        writeJson(response, 202, {
-          ok: true,
-          command: {
-            commandId: command.commandId,
-            commandAt: command.commandAt,
-            type: command.type,
-            actor: command.actor,
-          },
-        });
-      } catch (error) {
-        writeJson(response, error.statusCode || 400, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/workflows/start' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const sectionStartedAt = process.hrtime.bigint();
-        const body = await readRequestJson(request);
-        const workflow = WORKFLOWS[body.workflowId];
-        const executionTarget = String(body.executionTarget || body.target || '').trim().toLowerCase();
-        const wantsRemoteExecution = ['remote', 'remote_worker', 'remote-worker'].includes(executionTarget);
-        if (workflow && (isRemoteWorkerProvisioningWorkflow(workflow) || wantsRemoteExecution)) {
-          const remoteTask = await createRemoteWorkflowTaskCommand(db, body.workflowId, body.args || [], body, remoteWorkerStore);
-          logSlowSection('api_workflows_start', sectionStartedAt, { workflowId: body.workflowId || '', remoteTask: true });
-          writeJson(response, 202, { remoteTask });
-          return;
-        }
-        // a browser opened by hand in the Live browser view holds its profile; Chromium
-        // allows one browser per profile, so the worker would fail to launch
-        const argList = Array.isArray(body.args) ? body.args : [];
-        const dirIndex = argList.indexOf('--user-data-dir');
-        const workerProfile = dirIndex >= 0 ? path.resolve(String(argList[dirIndex + 1] || '')) : path.resolve('profiles', 'facebook-marketplace');
-        const holder = workflow && liveView.operatorSessionForProfile(workerProfile);
-        if (holder) {
-          writeJson(response, 409, { error: `A browser opened from the Live browser page is using this profile (${holder.id}). Close it there first.` });
-          return;
-        }
-        const started = startManagedWorkflow(db, body.workflowId, body.args);
-        logSlowSection('api_workflows_start', sectionStartedAt, { workflowId: body.workflowId || '' });
-        writeJson(response, 201, { process: started });
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/workflows/restart' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const sectionStartedAt = process.hrtime.bigint();
-        const body = await readRequestJson(request);
-        const restarted = restartManagedWorkflow(db, body.processId);
-        logSlowSection('api_workflows_restart', sectionStartedAt, {
-          processId: body.processId || '',
-          restartedProcessId: restarted.id || '',
-          workflowId: restarted.workflowId || '',
-        });
-        writeJson(response, 201, { process: restarted });
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname === '/api/workflows/stop' && request.method === 'POST') {
-      if (!access.canWrite) {
-        writeAuthError(response, access);
-        return;
-      }
-      try {
-        const body = await readRequestJson(request);
-        const stopped = stopManagedWorkflow(db, body.processId);
-        writeJson(response, 200, { process: stopped });
-      } catch (error) {
-        writeJson(response, error.statusCode || 500, { error: error.message });
-      }
-      return;
-    }
-
-    if (requestUrl.pathname.startsWith('/files/')) {
-      if (!requireReadAccess(response, access)) {
-        return;
-      }
-      const filePath = resolveFilePathFromRequest(requestUrl.pathname);
-      if (!filePath || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-        writeJson(response, 404, { error: 'File not found' });
-        return;
-      }
-
-      const extension = path.extname(filePath).toLowerCase();
-      const contentType = extension === '.png'
-        ? 'image/png'
-        : extension === '.jpg' || extension === '.jpeg'
-          ? 'image/jpeg'
-          : extension === '.webp'
-            ? 'image/webp'
-            : extension === '.gif'
-              ? 'image/gif'
-              : 'text/markdown; charset=utf-8';
-      response.writeHead(200, { ...SECURITY_HEADERS, 'content-type': contentType });
-      fs.createReadStream(filePath).pipe(response);
-      return;
-    }
-
+    if (await router.handle({ request, response, requestUrl, access })) return;
     writeJson(response, 404, { error: 'Not found' });
   };
 
