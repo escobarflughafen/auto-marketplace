@@ -2,7 +2,7 @@
 // homepage and search), manage the schedules, see each worker's runs on a timeline, and
 // open any task to see its attempts and the events it produced.
 import { refreshLocalRows, refreshRemotePage } from './stable-table.js?v=stable-refresh-20261210';
-import { modalHead, watchCompactHead as watchModalHead } from './modal-shell.js?v=modals-20261216';
+import { modalHead, watchCompactHead as watchModalHead } from './modal-shell.js?v=review-20261217';
 
 const ACTIVE_STATES = new Set(['queued', 'leased', 'running', 'syncing']);
 const TASK_STATES = {
@@ -285,6 +285,12 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const areaOptions = form.querySelector('#facebookAreaOptions');
   const randomWalksBetweenSeeds = form.elements.namedItem('randomWalksBetweenSeeds');
   const scopeSelect = form.elements.namedItem('scope');
+  const labelInput = form.elements.namedItem('label');
+  // an edit is checked (the server's dry run) before it is saved; any change asks for a new check
+  const editPreview = el('div', 'task-edit-preview');
+  editPreview.setAttribute('role', 'status');
+  editPreview.hidden = true;
+  let checkedSig = '';
   const exploreFields = [...form.querySelectorAll('[data-task-explore-field]')];
   const resolveFields = [...form.querySelectorAll('[data-task-resolve-field]')];
   const facebookFields = [...form.querySelectorAll('[data-task-facebook-field]')];
@@ -299,6 +305,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   const homepage = kind.querySelector('option[value="homepage"]');
   const explore = kind.querySelector('option[value="explore"]');
   const submit = form.querySelector('button[type="submit"]');
+  submit.before(editPreview);
   const cancelEdit = form.querySelector('[data-task-cancel-edit]');
   const formTitle = root.querySelector('[data-task-form-title]');
   const loadHint = form.querySelector('[data-task-load]');
@@ -309,7 +316,6 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   // where the form lives when it is not in the edit dialog
   const formHome = document.createComment('task form');
   form.before(formHome);
-  const dialogEditing = window.matchMedia?.('(min-width: 721px)');
   const status = root.querySelector('[data-task-status]');
   const readiness = root.querySelector('[data-task-readiness]');
   const facebookReadiness = root.querySelector('[data-facebook-readiness]');
@@ -418,8 +424,17 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     intervalValue.disabled = intervalUnit.disabled = !canWrite || !custom;
     runAtLabel.textContent = editing ? 'Next run' : frequency.value ? 'First run' : 'Run at';
     runAt.title = editing ? 'Leave blank to keep the next run time' : 'Leave blank to run as soon as a worker is available';
-    queryField.hidden = !spec.needsQuery;
-    query.required = spec.needsQuery;
+    // a watchlist resolve has no query: its listings are the watched ones that are due
+    const watchlistScope = isResolveQuery && scopeSelect?.value === 'watchlist';
+    queryField.hidden = !spec.needsQuery || watchlistScope;
+    // a resolve schedule saved with no query (Resolve filtered on the Listings page, nothing
+    // typed) covers every listing, and its edit may keep it that way
+    query.required = spec.needsQuery && !watchlistScope && !(isResolveQuery && editing);
+    // a KQL query takes several lines; keywords one
+    query.rows = isResolveQuery ? 4 : 1;
+    query.maxLength = isResolveQuery ? 1000 : 300;
+    query.classList.toggle('is-kql', isResolveQuery);
+    if (labelInput) labelInput.disabled = !canWrite || !isResolveQuery;
     if (queryLabelEl) queryLabelEl.textContent = isResolveQuery ? 'KQL query' : (isExplore ? 'Seed keywords' : 'Search keywords');
     query.placeholder = isResolveQuery
       ? 'e.g. listings | where status == "pending" | sort by first_seen_at desc | take 100'
@@ -438,8 +453,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     maxItems.placeholder = `${spec.defaultItems} (default)`;
     maxItems.max = String(spec.maxItems);
     frequency.options[0].disabled = Boolean(editing || isResolveQuery);   // schedules & resolve_query need an interval
-    submit.textContent = editing ? 'Save changes' : frequency.value ? 'Save schedule' : 'Queue task';
-    cancelEdit.hidden = !editing;
+    submit.textContent = editing ? (checkedSig ? 'Save changes' : 'Check changes') : frequency.value ? 'Save schedule' : 'Queue task';
+    // in the dialog its Close cancels; Cancel is for the form in place
+    cancelEdit.hidden = !editing || form.parentElement === editDialogBody;
     form.classList.toggle('is-editing', Boolean(editing));
     formTitle.textContent = editing ? `Edit schedule ${editing.ref || ''}`.trim() : 'New task';
     for (const control of [kind, site, query, maxItems, frequency, runAt]) control.disabled = !canWrite;
@@ -491,9 +507,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
 
-  // Wide screens edit in a dialog over the list; phones keep the form in place.
+  // A schedule is edited in a dialog over the list, on a phone as on a wide screen.
   function openEditDialog(schedule) {
-    if (!editDialog || !dialogEditing?.matches) return false;
+    if (!editDialog) return false;
     editDialogTitle.textContent = `Edit schedule ${schedule.ref || ''} · ${schedule.label || queryLabel(schedule.task)}`.trim();
     editDialogBody.append(form);
     formTitle.hidden = true;   // its form is in the dialog now
@@ -522,10 +538,17 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
           ? String(payload.randomWalksBetweenSeeds)
           : '';
       }
+    } else if (KINDS[strategy].isResolveQuery) {
+      // its KQL query, not its label (a resolve's label reads "Resolve …")
+      query.value = String(payload.query || '');
+      if (randomWalksBetweenSeeds) randomWalksBetweenSeeds.value = '';
     } else {
       query.value = KINDS[strategy].needsQuery ? queryLabel(task) : '';
       if (randomWalksBetweenSeeds) randomWalksBetweenSeeds.value = '';
     }
+    // a label someone wrote; the automatic one ("Resolve: <query>", "Resolve filtered (N)") stays
+    // empty so it follows the query when that is edited
+    if (labelInput) labelInput.value = KINDS[strategy].isResolveQuery && !isAutomaticResolveLabel(payload) ? String(payload.workflowLabel || '') : '';
     const facebook = strategy.startsWith('facebook_');
     if (area) area.value = facebook && payload.area ? (areaLabels.get(payload.area) || payload.area) : '';
     if (radiusKm) radiusKm.value = facebook && Number.isInteger(payload.radiusKm) ? String(payload.radiusKm) : '';
@@ -535,9 +558,16 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     maxItems.value = items && items !== KINDS[strategy].defaultItems ? String(items) : '';
   }
 
+  function isAutomaticResolveLabel(payload = {}) {
+    const label = String(payload.workflowLabel || '');
+    const queryText = String(payload.query || '').trim();
+    return !label || label === `Resolve: ${queryText.slice(0, 60)}` || /^Resolve filtered \(\d+\)$/.test(label);
+  }
+
   function startEdit(schedule) {
     if (activeTimelineTab !== 'schedules') switchTimelineTab('schedules');
     editing = schedule;
+    resetEditCheck();
     fillFormFromTask(schedule.task);
     const seconds = schedule.intervalMs / 1000;
     const preset = FREQUENCIES.some(([value]) => value === String(seconds));
@@ -571,6 +601,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
 
   function stopEdit() {
     editing = null;
+    resetEditCheck();
     frequency.options[0].disabled = false;   // first, or the reset skips "Run once"
     form.reset();
     delete runAt.dataset.initial;
@@ -578,6 +609,87 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     syncForm();
     scheduleTable.reformat();
   }
+
+  const CHANGE_LABELS = {
+    kind: 'Kind', query: 'Query', seeds: 'Seed keywords', walks: 'Related-title walks', every: 'Repeats',
+    area: 'Area', radiusKm: 'Radius (km)', maxPrice: 'Max price', scope: 'Scope', label: 'Label',
+    maxItems: 'Max listings', nextRun: 'Next run',
+  };
+  const changeValue = (field, value) => {
+    if (value == null || value === '') return '—';
+    if (field === 'nextRun') return dateLabel(value);
+    return Array.isArray(value) ? value.join(', ') : String(value);
+  };
+
+  function resetEditCheck() {
+    checkedSig = '';
+    editPreview.hidden = true;
+    editPreview.replaceChildren();
+    editPreview.classList.remove('is-stale', 'is-error');
+  }
+
+  // The server's dry run of the edit: what changes, what is wrong, what it would cover.
+  async function checkEdit(body) {
+    editPreview.hidden = false;
+    editPreview.classList.remove('is-stale', 'is-error');
+    editPreview.replaceChildren(el('p', 'process-meta', 'Checking…'));
+    let result;
+    try {
+      result = await fetchJson('/api/task-schedules/' + encodeURIComponent(editing.id), {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...body, dryRun: true }),
+      });
+    } catch (error) {
+      // the check itself failed (the schedule is gone, the server refused it, no network)
+      checkedSig = '';
+      editPreview.classList.add('is-error');
+      editPreview.replaceChildren(el('p', 'task-edit-heading', 'The check did not run.'), el('p', 'task-edit-error', error.message || String(error)));
+      syncForm();
+      throw error;
+    }
+    const parts = [];
+    const changes = result.changes || [];
+    if (changes.length) {
+      const list = el('ul', 'task-edit-changes');
+      for (const change of changes) {
+        const item = el('li');
+        item.append(el('strong', '', `${CHANGE_LABELS[change.field] || change.field}: `),
+          el('span', 'task-edit-from', changeValue(change.field, change.from)), ' → ', el('span', 'task-edit-to', changeValue(change.field, change.to)));
+        list.append(item);
+      }
+      parts.push(el('p', 'task-edit-heading', `${changes.length} change${changes.length === 1 ? '' : 's'}`), list);
+    } else {
+      parts.push(el('p', 'task-edit-heading', 'Nothing changed.'));
+    }
+    for (const error of result.errors || []) parts.push(el('p', 'task-edit-error', error));
+    for (const fact of result.facts || []) parts.push(el('p', 'process-meta', fact));
+    editPreview.replaceChildren(...parts);
+    editPreview.classList.toggle('is-error', Boolean(result.errors?.length));
+    checkedSig = result.ok && changes.length ? JSON.stringify(body) : '';
+    syncForm();
+  }
+
+  // an edit after the check: the check no longer stands
+  function invalidateEditCheck() {
+    if (!editing || !checkedSig || checkedSig === JSON.stringify(formBody())) return;
+    checkedSig = '';
+    editPreview.classList.add('is-stale');
+    const note = editPreview.querySelector('.task-edit-stale') || el('p', 'task-edit-stale');
+    note.textContent = 'Changed since the check: Check changes again before saving.';
+    editPreview.prepend(note);
+    syncForm();
+  }
+  form.addEventListener('input', invalidateEditCheck);
+  form.addEventListener('change', invalidateEditCheck);
+  // Enter in a one-line keyword box submits, as the input it was; a KQL query takes new lines
+  query.addEventListener('keydown', (event) => {
+    // not while an input method is composing (Enter there picks a Japanese or Chinese candidate)
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229 && !query.classList.contains('is-kql')) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
 
   function formBody() {
     const body = { kind: `${site.value}_${kind.value}`, marketplace: site.value, operation: kind.value };
@@ -595,6 +707,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     if (KINDS[body.kind].isResolveQuery && scopeSelect?.value) {
       body.scope = scopeSelect.value;
     }
+    if (KINDS[body.kind].isResolveQuery && labelInput?.value.trim()) body.label = labelInput.value.trim();
     if (maxItems.value) body.maxItems = Number(maxItems.value);
     if (frequency.value === 'custom') body.intervalSeconds = Number(intervalValue.value) * Number(intervalUnit.value);
     else if (frequency.value) body.intervalSeconds = Number(frequency.value);
@@ -1041,7 +1154,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
       const scope = payload.scope || 'unresolved';
       const cap = Number.isInteger(payload.maxItems) ? payload.maxItems : 50;
       const q = payload.query || payload.workflowLabel || 'Filtered listings';
-      searchText = shorten(`${q} · ${scope} · cap ${cap}`, 100);
+      searchText = scope === 'watchlist'
+        ? `Watchlist · the due checks · up to ${cap} a round`
+        : shorten(`${q} · ${scope} · cap ${cap}`, 100);
     }
     if (taskKind(schedule.task) === 'explore') {
       const seeds = Array.isArray(payload.seedQueries) && payload.seedQueries.length ? payload.seedQueries.join(', ') : name;
@@ -2277,6 +2392,7 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   }
 
   kind.addEventListener('change', () => syncForm('kind'));
+  scopeSelect?.addEventListener('change', () => syncForm('scope'));
   site.addEventListener('change', () => syncForm('site'));
   frequency.addEventListener('change', () => syncForm('frequency'));
   openSchedulesYamlBtn?.addEventListener('click', () => { void openSchedulesYamlModal(); });
@@ -2446,12 +2562,12 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
   // Esc or the dialog's close button ends the edit too
   editDialog?.addEventListener('close', () => { if (editing) stopEdit(); });
   editDialog?.querySelector('[data-schedule-dialog-close]')?.addEventListener('click', stopEdit);
-  dialogEditing?.addEventListener?.('change', () => { if (editing && !dialogEditing.matches) closeEditDialog(); });
+
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (submitting || !canWrite) return;
     const body = formBody();
-    if (KINDS[body.kind].needsQuery && !body.query) return;
+    if (KINDS[body.kind].needsQuery && !body.query && body.scope !== 'watchlist' && !(KINDS[body.kind].isResolveQuery && editing)) return;
     if (frequency.value && (!Number.isSafeInteger(body.intervalSeconds) || body.intervalSeconds < 1)) {
       status.textContent = 'Enter a positive repeat interval in whole seconds.';
       if (editDialogStatus && editing) editDialogStatus.textContent = status.textContent;
@@ -2462,7 +2578,9 @@ export function bindTaskQueue({ root, fetchJson, Tabulator }) {
     status.textContent = '';
     if (editDialogStatus) editDialogStatus.textContent = '';
     try {
-      if (editing) {
+      if (editing && checkedSig !== JSON.stringify(body)) {
+        await checkEdit(body);
+      } else if (editing) {
         await fetchJson('/api/task-schedules/' + encodeURIComponent(editing.id), {
           method: 'PATCH',
           headers: { 'content-type': 'application/json' },

@@ -1131,6 +1131,10 @@ async function openMarketplaceTaskStore({ dbPath, pool, clock = Date.now, retryM
         return scheduleFromRow(updated);
       });
     },
+    // the schedules alone (no tasks, workers or timeline), for a lookup by what a schedule runs
+    listSchedules() {
+      return transaction(async (query) => (await query('SELECT * FROM marketplace_task_schedules ORDER BY next_run_at, id')).map(scheduleFromRow));
+    },
     deleteSchedule(id) {
       return transaction(async (query) => {
         // queued runs go with it; a run already on a worker finishes and stays in the history

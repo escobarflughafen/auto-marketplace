@@ -489,7 +489,10 @@ test('Tasks page queues and schedules every kind, edits and deletes schedules, a
       if (method === 'PATCH') {
         const schedule = schedules.find((entry) => entry.id === id);
         if (typeof body.enabled === 'boolean') schedule.enabled = body.enabled;
-        else {
+        else if (body.dryRun) {
+          // the edit's check: nothing saved
+          return route.fulfill({ json: { ok: true, dryRun: true, errors: [], facts: [], changes: [{ field: 'query', from: schedule.task.payload.query, to: body.query }] } });
+        } else {
           edits.push(body);
           Object.assign(schedule, { intervalMs: body.intervalSeconds * 1000, label: body.query, task: { strategy: body.kind, payload: { query: body.query } } });
         }
@@ -534,6 +537,10 @@ test('Tasks page queues and schedules every kind, edits and deletes schedules, a
     await page.getByLabel('Interval unit').selectOption('604800');
     await page.getByLabel('Next run', { exact: true }).fill('2030-06-01T10:15');
     const runAt = await page.evaluate(() => new Date('2030-06-01T10:15').toISOString());
+    // checked first, then saved
+    await page.getByRole('button', { name: 'Check changes' }).click();
+    await page.locator('.task-edit-changes').waitFor();
+    assert.equal(edits.length, 0, 'a check saves nothing');
     await page.getByRole('button', { name: 'Save changes' }).click();
     const edited = page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'Mamiya 7' });
     await edited.waitFor();
@@ -1188,8 +1195,15 @@ test('editing a schedule on a wide screen opens a dialog with its next run, mark
     await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
     await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [], schedules, timeline: { attempts: [] }, workers: [], canWrite: true } }));
     await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [], total: 0, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+    const checks = [];
     await page.route(/\/api\/task-schedules(?:\/[^?]+)?\?/, (route) => {
-      patches.push(route.request().postDataJSON());
+      const body = route.request().postDataJSON();
+      if (body.dryRun) {
+        checks.push(body);
+        return route.fulfill({ json: { ok: true, dryRun: true, errors: [], facts: ['"pentax 67": 1,234 collected listings mention it so far.'],
+          changes: [{ field: 'walks', from: 1, to: 0 }, { field: 'every', from: '15m', to: '1h' }] } });
+      }
+      patches.push(body);
       return route.fulfill({ json: { updated: true } });
     });
     await page.goto(`${baseUrl}/?token=test-token#/tasks`);
@@ -1215,6 +1229,19 @@ test('editing a schedule on a wide screen opens a dialog with its next run, mark
     assert.equal(await load.evaluate((el) => el.classList.contains('is-heavy')), true, 'heavy Facebook load is flagged');
     await dialog.getByLabel('Schedule', { exact: true }).selectOption('3600');
 
+    // an edit is checked before it is saved: what changes, and what it covers
+    await dialog.getByRole('button', { name: 'Check changes' }).click();
+    const preview = dialog.locator('.task-edit-preview');
+    await preview.locator('.task-edit-changes').waitFor();
+    assert.match(await preview.innerText(), /2 changes[\s\S]*Related-title walks: 1 → 0[\s\S]*Repeats: 15m → 1h[\s\S]*1,234 collected listings mention it/);
+    assert.equal(checks.length, 1);
+    assert.equal(patches.length, 0, 'a check saves nothing');
+    // a change after the check asks for a new one
+    await dialog.getByLabel('Schedule', { exact: true }).selectOption('14400');
+    await dialog.getByRole('button', { name: 'Check changes' }).waitFor();
+    assert.match(await preview.innerText(), /Changed since the check/);
+    await dialog.getByLabel('Schedule', { exact: true }).selectOption('3600');
+    await dialog.getByRole('button', { name: 'Check changes' }).click();
     await dialog.getByRole('button', { name: 'Save changes' }).click();
     await page.waitForFunction(() => !document.querySelector('[data-schedule-dialog]').open);
     assert.equal(patches.length, 1);
@@ -1587,7 +1614,7 @@ test('the Tasks form queues an eBay search or explore, with a max price and no F
     assert.equal(await form.locator('input[name=maxPrice]').isVisible(), true, 'eBay has a max price');
     assert.equal(await form.locator('input[name=area]').isVisible(), false, 'no Facebook area for eBay');
     assert.equal(await form.locator('select[name=kind] option[value="homepage"]').evaluate((option) => option.disabled), true, 'eBay has no feed');
-    await form.locator('input[name=query]').fill('mamiya rz67');
+    await form.locator('[name=query]').fill('mamiya rz67');
     await form.locator('input[name=maxPrice]').fill('1500');
     await form.locator('button[type=submit]').click();
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -1595,7 +1622,7 @@ test('the Tasks form queues an eBay search or explore, with a max price and no F
 
     await form.locator('select[name=kind]').selectOption('explore');
     assert.equal(await form.locator('input[name=randomWalksBetweenSeeds]').isVisible(), true);
-    await form.locator('input[name=query]').fill('pentax 67, mamiya 7');
+    await form.locator('[name=query]').fill('pentax 67, mamiya 7');
     await form.locator('input[name=randomWalksBetweenSeeds]').fill('2');
     await form.locator('button[type=submit]').click();
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -1728,7 +1755,7 @@ test('a listing pane queues a search or explore for its item, and a task becomes
     const form = page.locator('form.task-queue-form');
     assert.equal(await form.locator('select[name="marketplace"]').inputValue(), 'facebook');
     assert.equal(await form.locator('select[name="kind"]').inputValue(), 'explore');
-    assert.equal(await form.locator('input[name="query"]').inputValue(), 'pentax 67ii');
+    assert.equal(await form.locator('[name="query"]').inputValue(), 'pentax 67ii');
     assert.equal(await form.locator('input[name="maxItems"]').inputValue(), '20');
     assert.equal(await form.locator('select[name="frequency"]').inputValue(), '86400', 'starts daily');
     assert.equal(await form.locator('button[type="submit"]').textContent(), 'Save schedule');
@@ -1895,6 +1922,36 @@ test('a task\'s details head leaves the title its width on a phone and a wide sc
       assert.ok(Math.abs((close.y + close.height / 2) - (title.y + title.height / 2)) < 12, 'Close beside the title');
       await details.evaluate((dialog) => { dialog.scrollTop = 0; });
       await page.waitForFunction(() => !document.querySelector('.task-details-dialog .modal-head')?.classList.contains('is-compact'));
+
+      // scrolled slowly through the fold, a pixel at a time each way: the head changes form
+      // once each way (no flip-flop at the edge), and what is under it never moves
+      const sweep = await details.evaluate(async (dialog) => {
+        const headNode = dialog.querySelector('.modal-head');
+        const body = headNode.nextElementSibling;
+        const frame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const flips = [];
+        const jumps = [];
+        let was = headNode.classList.contains('is-compact');
+        const end = Math.min(260, dialog.scrollHeight - dialog.clientHeight + 1);
+        const positions = [...Array.from({ length: end }, (_, i) => i), ...Array.from({ length: end }, (_, i) => end - 1 - i)];
+        for (const top of positions) {
+          dialog.scrollTop = top;
+          dialog.dispatchEvent(new Event('scroll'));
+          await frame();
+          const now = headNode.classList.contains('is-compact');
+          if (now !== was) flips.push(top);
+          was = now;
+          // where the content sits in the scrolled page: the same folded or not
+          const offset = body.getBoundingClientRect().top - dialog.getBoundingClientRect().top + dialog.scrollTop;
+          jumps.push(Math.round(offset));
+          if (dialog.scrollTop !== top) return { flips, jumps: [...new Set(jumps)], scrolled: dialog.scrollTop, asked: top };
+        }
+        return { flips, jumps: [...new Set(jumps)], end };
+      });
+      assert.equal(sweep.scrolled, undefined, `${viewport.width}px: the scroll stays where it was put (${sweep.asked} → ${sweep.scrolled})`);
+      assert.equal(sweep.flips.length, 2, `${viewport.width}px: folds once and opens once, at ${sweep.flips} (scrolled to ${sweep.end - 1})`);
+      assert.equal(sweep.jumps.length, 1, `${viewport.width}px: the content never moves (${sweep.jumps})`);
+      await details.evaluate((dialog) => { dialog.scrollTop = 0; });
       await head.getByRole('button', { name: 'Close' }).click();
       // closing writes #/tasks; let it land so it cannot close the batch opened next
       await page.waitForFunction(() => location.hash === '#/tasks');
@@ -2106,6 +2163,183 @@ test('every modal has the same frame and head, names itself, starts on its first
       }
       await page.close();
     }
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('a listing is watched from its pane, and the Watchlist shows what changed, its status, target and history', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+      const page = await browser.newPage({ viewport });
+      page.setDefaultTimeout(8_000);
+      const now = Date.now();
+      const item = {
+        listingId: 'mock-listing-01', title: 'Nikon Z7 II body', href: '', location: 'Burnaby, BC', listingStatus: 'done',
+        addedAt: new Date(now - 86_400_000).toISOString(), note: '', status: 'watching', targetPrice: 1800,
+        baselinePrice: 'CA$ 2,000', baselineAmount: 2000, price: 'CA$ 1,700', amount: 1700,
+        lastCheckedAt: new Date(now - 3_600_000).toISOString(), nextCheckAt: new Date(now + 3_600_000).toISOString(),
+        intervalS: 7200, unseen: 1, endedAt: '', updatedAt: new Date(now).toISOString(),
+      };
+      const watched = new Set();
+      const calls = [];
+      await page.route(/\/api\/watchlist/, async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const body = request.postDataJSON?.() || null;
+        calls.push({ method: request.method(), path: url.pathname, body });
+        if (url.pathname === '/api/watchlist/ids') return route.fulfill({ json: { ids: [...watched], counts: { total: watched.size, changed: watched.size ? 1 : 0 } } });
+        if (url.pathname === '/api/watchlist' && request.method() === 'POST') { watched.add(body.listingId); return route.fulfill({ status: 201, json: { item } }); }
+        if (url.pathname === '/api/watchlist' && request.method() === 'GET') {
+          return route.fulfill({ json: { items: watched.size ? [item] : [], counts: { total: watched.size, changed: item.unseen },
+            checks: { scheduleId: 'wl', ref: 'S-WATCH1', enabled: true, intervalMs: 900_000, maxItems: 20 } } });
+        }
+        if (/\/events$/.test(url.pathname)) {
+          return route.fulfill({ json: { events: [
+            { kind: 'at_target', from: 'CA$ 2,000', to: 'CA$ 1,700', detail: 'target 1800', at: new Date(now - 3_600_000).toISOString() },
+            { kind: 'price_drop', from: 'CA$ 2,000', to: 'CA$ 1,700', detail: '-15%', at: new Date(now - 3_600_000).toISOString() },
+            { kind: 'added', from: '', to: 'CA$ 2,000', detail: '', at: item.addedAt },
+          ] } });
+        }
+        if (url.pathname === '/api/watchlist/seen') { item.unseen = 0; return route.fulfill({ json: { counts: { total: 1, changed: 0 } } }); }
+        if (request.method() === 'PATCH') { Object.assign(item, body); return route.fulfill({ json: { item } }); }
+        if (request.method() === 'DELETE') { watched.delete('mock-listing-01'); return route.fulfill({ json: { removed: item } }); }
+        return route.fulfill({ status: 404, json: { error: 'unexpected' } });
+      });
+
+      // the pane's Watch button follows the listing
+      await page.goto(`${baseUrl}/?token=test-token#/listings/mock-listing-01`);
+      const watch = page.locator('#snapshotPanel [data-watch-toggle]');
+      await watch.waitFor();
+      assert.equal(await watch.innerText(), '☆ Watch');
+      await watch.click();
+      await page.waitForFunction(() => document.querySelector('#snapshotPanel [data-watch-toggle]')?.textContent === '★ Watching');
+      assert.deepEqual(calls.find((call) => call.method === 'POST' && call.path === '/api/watchlist').body, { listingId: 'mock-listing-01' });
+
+      // the Watchlist page: the change since added, the target met, the schedule
+      await page.goto(`${baseUrl}/?token=test-token#/watchlist`);
+      const card = page.locator('.watchlist-item[data-listing-id="mock-listing-01"]');
+      await card.waitFor();
+      const price = await card.locator('.watchlist-item-price').innerText();
+      assert.match(price, /1,700/);
+      assert.match(price, /↓ 15% since added \(CA\$ 2,000\)/);
+      const chipsText = await card.locator('.watchlist-chips').innerText();
+      assert.match(chipsText, /changed/);
+      assert.match(chipsText, /at target/);
+      assert.match(await card.locator('.watchlist-schedule').innerText(), /Checked 1h ago · next in 1h/);
+      assert.equal(await card.locator('.watchlist-chips .status').first().getAttribute('class'), 'status error', 'the app\'s own status chips');
+      assert.ok(await card.evaluate((node) => node.classList.contains('has-changes')));
+      // the checks are the Tasks page's schedule, named and linked
+      assert.match(await page.locator('.watchlist-checks').innerText(), /Checked by the schedule S-WATCH1: every 15 min it queues the due listings \(up to 20\) as resolve tasks\. Open in Tasks/);
+
+      // status and target save on change
+      await card.getByLabel('Status').selectOption('contacted');
+      await page.waitForFunction(() => document.querySelector('.watchlist-item select')?.value === 'contacted');
+      assert.deepEqual(calls.filter((call) => call.method === 'PATCH').at(-1).body, { status: 'contacted' });
+
+      // the history: what changed, and looking at it marks it seen
+      await card.getByRole('button', { name: 'History' }).click();
+      await page.locator('.watchlist-events li').first().waitFor();
+      const history = await page.locator('.watchlist-events').innerText();
+      assert.match(history, /At your target/);
+      assert.match(history, /Price drop\s+CA\$ 2,000 → CA\$ 1,700 · -15%/);
+      assert.ok(calls.some((call) => call.path === '/api/watchlist/seen' && call.body?.listingId === 'mock-listing-01'));
+      await page.waitForFunction(() => !document.querySelector('.watchlist-item')?.classList.contains('has-changes'));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${viewport.width}px: fits`);
+
+      // Remove takes it off the list
+      await card.getByRole('button', { name: 'Remove' }).click();
+      await page.locator('.watchlist-empty:not([hidden])').waitFor();
+      await page.close();
+      item.unseen = 1;
+      item.status = 'watching';
+    }
+  } finally {
+    await browser.close();
+    await mockServer.close();
+  }
+});
+
+test('a resolve query schedule opens in the editor with its own KQL and label, on a phone as on a wide screen', async () => {
+  const mockServer = createMockMarketplaceMonitorServer();
+  const baseUrl = await mockServer.start();
+  const browser = await chromium.launch({ headless: true });
+  const kql = 'listings | where title contains "pentax"\n  and status == "pending"\n| sort by first_seen_at desc';
+  const schedules = [{
+    id: 's-rq', ref: 'RQ-QUER01', label: 'Pentax lenses backlog',
+    task: { strategy: 'resolve_query', taskType: 'resolve_backlog_listing', payload: { kind: 'resolve_query', query: kql, scope: 'unresolved', maxItems: 40, workflowLabel: 'Pentax lenses backlog' } },
+    intervalMs: 14_400_000, nextRunAt: new Date(Date.now() + 7_200_000).toISOString(), enabled: true, latestTask: { status: 'succeeded' },
+  }, {
+    // its label is the automatic one, which follows the query
+    id: 's-auto', ref: 'RQ-AUTO01', label: 'Resolve: status == "pending"',
+    task: { strategy: 'resolve_query', taskType: 'resolve_backlog_listing', payload: { kind: 'resolve_query', query: 'status == "pending"', scope: 'unresolved', maxItems: 40, workflowLabel: 'Resolve: status == "pending"' } },
+    intervalMs: 14_400_000, nextRunAt: new Date(Date.now() + 7_200_000).toISOString(), enabled: true, latestTask: { status: 'succeeded' },
+  }];
+  try {
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      const page = await browser.newPage({ viewport });
+      page.setDefaultTimeout(6_000);
+      const sent = [];
+      await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+      await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [], schedules, timeline: { attempts: [] }, workers: [], canWrite: true } }));
+      await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [], total: 0, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+      await page.route(/\/api\/task-schedules\/s-rq/, (route) => {
+        const body = route.request().postDataJSON();
+        sent.push(body);
+        if (body.dryRun) return route.fulfill({ json: { ok: false, dryRun: true, changes: [{ field: 'query', from: kql, to: body.query }], errors: ['The query: Unknown field "nosuch" for listings.'], facts: [] } });
+        return route.fulfill({ json: { updated: true } });
+      });
+      await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+      await page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'RQ-QUER01' }).getByRole('button', { name: 'Edit' }).click();
+      const dialog = page.locator('[data-schedule-dialog]');
+      const query = dialog.getByLabel('KQL query');
+      await query.waitFor();
+      assert.equal(await query.inputValue(), kql, `${viewport.width}px: its own query, every line`);
+      assert.equal(await dialog.getByLabel('Label').inputValue(), 'Pentax lenses backlog');
+      assert.equal(await dialog.evaluate((node) => node.open), true, `${viewport.width}px: edited in the dialog`);
+      // a query that cannot run is shown by the check, and there is nothing to save
+      await query.fill('listings | where nosuch == 1');
+      await dialog.getByRole('button', { name: 'Check changes' }).click();
+      await dialog.locator('.task-edit-error').waitFor();
+      assert.match(await dialog.locator('.task-edit-error').innerText(), /Unknown field "nosuch"/);
+      assert.equal(await dialog.getByRole('button', { name: 'Check changes' }).isVisible(), true, 'still Check, not Save');
+      assert.equal(sent.filter((body) => !body.dryRun).length, 0);
+      assert.equal(sent[0].label, 'Pentax lenses backlog', 'the label goes with the edit');
+      assert.ok(await page.evaluate(() => {
+        const node = document.querySelector('[data-schedule-dialog]');
+        return node.getBoundingClientRect().right <= innerWidth && node.scrollWidth <= node.clientWidth + 1;
+      }), `${viewport.width}px: the editor fits`);
+      await page.close();
+    }
+
+    // an automatic label is left empty (so it follows an edited query), and a check that
+    // fails says so instead of staying on "Checking…"
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(6_000);
+    const sent = [];
+    await page.route(/\/api\/remote-workers\?/, (route) => route.fulfill({ json: { workers: [] } }));
+    await page.route(/\/api\/tasks\?/, (route) => route.fulfill({ json: { tasks: [], schedules, timeline: { attempts: [] }, workers: [], canWrite: true } }));
+    await page.route(/\/api\/task-runs\?/, (route) => route.fulfill({ json: { tasks: [], total: 0, page: 1, lastPage: 1, size: 25, canWrite: true } }));
+    await page.route(/\/api\/task-schedules\/s-auto/, (route) => {
+      sent.push(route.request().postDataJSON());
+      return route.fulfill({ status: 404, json: { error: 'Schedule not found.' } });
+    });
+    await page.goto(`${baseUrl}/?token=test-token#/tasks`);
+    await page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'RQ-AUTO01' }).getByRole('button', { name: 'Edit' }).click();
+    const dialog = page.locator('[data-schedule-dialog]');
+    await dialog.getByLabel('KQL query').waitFor();
+    assert.equal(await dialog.getByLabel('Label').inputValue(), '', 'the automatic label is not written into the box');
+    await dialog.getByLabel('KQL query').fill('status == "error"');
+    await dialog.getByRole('button', { name: 'Check changes' }).click();
+    await dialog.getByText('The check did not run.').waitFor();
+    assert.match(await dialog.locator('.task-edit-error').innerText(), /Schedule not found/);
+    assert.equal(await dialog.getByText('Checking…').count(), 0);
+    assert.equal(sent[0].label, undefined, 'no stale label sent');
+    await page.close();
   } finally {
     await browser.close();
     await mockServer.close();

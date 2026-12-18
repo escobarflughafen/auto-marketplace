@@ -5,6 +5,8 @@ const {
   parseSchedulesYaml,
   scheduleEntryToApiBody,
   planScheduleDiff,
+  scheduleChanges,
+  scheduleToEntry,
 } = require('./marketplace-schedules-yaml');
 
 const GOOFISH_SEARCH = { workerType: 'collector', strategy: 'goofish_search' };
@@ -262,7 +264,16 @@ function mergeReportedHosts(worker, capabilities, body = {}) {
 
 const TASK_STATUS_FILTERS = new Set(['active', 'queued', 'leased', 'running', 'syncing', 'succeeded', 'failed', 'cancelled']);
 
-function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson, writeJson, writeAuthError, buildTask, listTaskEvents = async () => [], profileNames = () => new Map() }) {
+// checkTask(task, { facts }) -> { errors: [string], facts: [string] }: the server's look at a task
+// before it is saved (a KQL query that cannot run is an error; what a query matches is a fact).
+// A save passes { facts: false }: it needs the errors alone, not the counting.
+function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson, writeJson, writeAuthError, buildTask, listTaskEvents = async () => [], profileNames = () => new Map(), checkTask = async () => ({ errors: [], facts: [] }) }) {
+  // a task that would not run is refused with what is wrong
+  async function refuseUnrunnable(task) {
+    const { errors = [] } = await checkTask(task, { facts: false });
+    if (errors.length) throw Object.assign(badRequest(errors.join(' ')), { errors });
+  }
+
   async function reportWorkerHealth(sessionId, body = {}) {
     const worker = await getWorker(sessionId);
     const capabilities = worker && JSON.parse(worker.capabilities_json || '{}');
@@ -446,6 +457,7 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         writeJson(response, 200, { ...await store.list({ timelineFrom, timelineTo }), canWrite: access.canWrite });
       } else if (method === 'POST' && pathname === '/api/tasks') {
         const task = buildTask(requestId(body.id), normalizeWorkflow(body));
+        await refuseUnrunnable(task);
         // queued by a person (Tasks page) or a script calling the API
         task.payload.origin = { kind: body.requestedBy === 'web-ui' || task.payload.requestedBy === 'web-ui' ? 'tasks_page' : 'api' };
         const readyAt = scheduledTime(body.runAt);
@@ -475,6 +487,8 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
             const definition = normalizeWorkflow(apiBody);
             const interval = intervalMs(apiBody);
             const task = buildTask(id, definition);
+            const { errors: taskErrors = [] } = await checkTask(task, { facts: false });
+            if (taskErrors.length) throw new Error(taskErrors.join(' '));
             prepared.push({ entry, id, interval, task });
           } catch (err) {
             errors.push(`${entry.key}: ${err.message}`);
@@ -521,6 +535,7 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         const firstRunAt = scheduledTime(body.runAt);
         const interval = intervalMs(body, firstRunAt);
         const task = buildTask(id, definition);
+        await refuseUnrunnable(task);
         if (firstRunAt) task.payload.scheduledFor = firstRunAt;
         const store = await getStore();
         const schedule = await store.createSchedule({ id, task, intervalMs: interval, firstRunAt });
@@ -531,10 +546,35 @@ function createMarketplaceTaskApi({ getStore, getWorker, workerAccess, readJson,
         const editing = ['args', 'intervalSeconds', 'kind', 'marketplace', 'operation', 'runAt'].some((field) => body[field] != null);
         if (!editing && typeof body.enabled !== 'boolean') throw badRequest('Expected an enabled flag or new schedule settings.');
         let schedule = null;
+        if (editing && body.dryRun === true) {
+          // a check of the edit, nothing saved: what changes, and the server's look at the task
+          const { schedules = [] } = await store.list();
+          const existing = schedules.find((candidate) => candidate.id === id);
+          if (!existing) {
+            writeJson(response, 404, { error: 'No such schedule.' });
+            return true;
+          }
+          const nextRunAt = scheduledTime(body.runAt);
+          const task = buildTask(id, normalizeWorkflow(body));
+          // the stored schedule read the way an edit is built, so defaults it never stored (an
+          // area, a cap) are not reported as changes
+          let before = existing;
+          try {
+            const asBody = { ...scheduleEntryToApiBody(scheduleToEntry(existing)), intervalSeconds: Math.round(existing.intervalMs / 1000) };
+            before = { ...existing, task: buildTask(id, normalizeWorkflow(asBody)) };
+          } catch { /* a schedule the builder cannot read again is compared as stored */ }
+          const changes = scheduleChanges(before, { ...existing, task, intervalMs: intervalMs(body, nextRunAt) });
+          if (nextRunAt) changes.push({ field: 'nextRun', from: existing.nextRunAt || null, to: nextRunAt });
+          const { errors = [], facts = [] } = await checkTask(task);
+          writeJson(response, 200, { ok: errors.length === 0, dryRun: true, changes, errors, facts });
+          return true;
+        }
         if (editing) {
           const nextRunAt = scheduledTime(body.runAt);
+          const task = buildTask(id, normalizeWorkflow(body));
+          await refuseUnrunnable(task);
           schedule = await store.updateSchedule(id, {
-            task: buildTask(id, normalizeWorkflow(body)),
+            task,
             intervalMs: intervalMs(body, nextRunAt),
             nextRunAt,
           });

@@ -7,7 +7,7 @@ const OPERATIONS = {
   explore: { kind: 'facebook_explore', title: 'Explore from this item', button: 'Queue explore', hint: 'Searches these keywords, then follows related titles from the results.' },
 };
 
-import { modalHead } from './modal-shell.js?v=modals-20261216';
+import { modalHead } from './modal-shell.js?v=review-20261217';
 
 let dialog;
 let areasLoaded;

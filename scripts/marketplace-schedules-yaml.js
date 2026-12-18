@@ -350,7 +350,9 @@ function parseSchedulesYaml(yamlText) {
       entry.walks = item.walks != null && item.walks !== '' ? Math.max(0, Number(item.walks)) : 1;
     } else if (kind !== 'facebook_homepage') {
       const q = String(item.query || '').trim();
-      if (!q) {
+      // a watchlist resolve has no query: its listings are the watched ones that are due
+      const watchlistScope = kind === 'resolve_query' && String(item.scope || '').trim().toLowerCase() === 'watchlist';
+      if (!q && !watchlistScope) {
         errors.push(`Line ${lineNo} (${key}): ${kind} requires a non-empty "query".`);
         continue;
       }
@@ -365,7 +367,7 @@ function parseSchedulesYaml(yamlText) {
     }
     if (kind === 'resolve_query') {
       const scope = String(item.scope || 'unresolved').trim().toLowerCase();
-      if (!['unresolved', 'all', 'force', 'recheck'].includes(scope)) {
+      if (!['unresolved', 'all', 'force', 'recheck', 'watchlist'].includes(scope)) {
         errors.push(`Line ${lineNo} (${key}): invalid scope "${scope}".`);
         continue;
       }
@@ -428,6 +430,15 @@ function comparableEntry(entry) {
   return out;
 }
 
+// What an edit of one schedule changes, field by field: [{ field, from, to }]
+function scheduleChanges(beforeSchedule, afterSchedule) {
+  const before = comparableEntry(scheduleToEntry(beforeSchedule));
+  const after = comparableEntry(scheduleToEntry(afterSchedule));
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])]
+    .filter((field) => field !== 'enabled' && JSON.stringify(before[field]) !== JSON.stringify(after[field]))
+    .map((field) => ({ field, from: before[field] ?? null, to: after[field] ?? null }));
+}
+
 function planScheduleDiff(existingSchedules = [], desiredEntries = [], { prune = false } = {}) {
   const existingByKey = new Map();
   for (const sched of existingSchedules) {
@@ -480,4 +491,5 @@ module.exports = {
   parseSchedulesYaml,
   scheduleEntryToApiBody,
   planScheduleDiff,
+  scheduleChanges,
 };

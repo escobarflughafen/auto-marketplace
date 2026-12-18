@@ -82,23 +82,59 @@ export function modalHead({ title, fullTitle = title, subtitle = '', description
   return head;
 }
 
-// Scrolled down, a long dialog's head folds to one line (title, status, Close); back at the
-// top it opens again. The gap between the two thresholds keeps it from flickering, and a dialog
-// with too little to scroll never folds (folding would take away the scroll that folded it).
+// Scrolled down, a long dialog's head folds to one line (title, status, Close); back near the
+// top it opens again. Folding never moves what is under the head: the space it gives up stays
+// as margin under it, so the scroll position, the page height and what is on screen are the
+// same in both states. (It used to shrink the page by the fold, which moved the scroll back
+// across the threshold: at that one spot the head flipped between its two forms.)
+// It folds only once the scroll has passed the space it gives up, so that space is never seen.
 // -> a function that stops watching
 export function watchCompactHead(dialog, head) {
+  let fold = 0;   // how much shorter the folded head is
+  const open = () => {
+    head.classList.remove('is-compact');
+    head.style.marginBottom = '';
+    fold = 0;
+  };
   const onScroll = () => {
     if (!head.isConnected) return;
     const top = dialog.scrollTop;
-    const room = dialog.scrollHeight - dialog.clientHeight;
     if (!head.classList.contains('is-compact')) {
-      if (top > 72 && room > head.offsetHeight + 20) head.classList.add('is-compact');
-    } else if (top < 8) {
-      head.classList.remove('is-compact');
+      if (top <= 72) return;
+      // fold, measured before the browser paints: undone at once if not yet scrolled far enough.
+      // The space is held first (the whole head's height as margin), so the measuring never
+      // makes the page shorter, which would pull the scroll back.
+      const height = () => head.getBoundingClientRect().height;   // fractional, unlike offsetHeight
+      const anchor = head.nextElementSibling;
+      const anchorTop = anchor ? anchor.getBoundingClientRect().top : 0;
+      const full = height();
+      const margin = parseFloat(getComputedStyle(head).marginBottom) || 0;
+      head.style.marginBottom = `${margin + full}px`;
+      head.classList.add('is-compact');
+      const shrink = Math.max(0, full - height());
+      if (top <= shrink + 8) {
+        head.classList.remove('is-compact');
+        head.style.marginBottom = '';
+        return;
+      }
+      fold = shrink;
+      head.style.marginBottom = `${margin + fold}px`;
+      // margins collapse (the content's own top margin can be the larger), so set the spacer by
+      // where the content actually lands
+      if (anchor) {
+        const off = anchorTop - anchor.getBoundingClientRect().top;
+        if (Math.abs(off) > 0.01) head.style.marginBottom = `${margin + fold + off}px`;
+      }
+      if (dialog.scrollTop !== top) dialog.scrollTop = top;
+    } else if (top < Math.max(8, fold - 24)) {
+      open();
     }
   };
   dialog.addEventListener('scroll', onScroll, { passive: true });
-  return () => dialog.removeEventListener('scroll', onScroll);
+  return () => {
+    dialog.removeEventListener('scroll', onScroll);
+    if (head.isConnected) open();
+  };
 }
 
 // Opening a modal puts the focus on its first field or control, not on the Close in its head

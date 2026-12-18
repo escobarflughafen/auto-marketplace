@@ -25,6 +25,7 @@ import { foldTimeline, timelineLineHtml } from './listing-timeline.js?v=audit-li
 import { auditRouteHash } from './audit-route.js?v=audit-links-20261208';
 import { patchKeyedHtml, refreshRemotePage } from './stable-table.js?v=stable-refresh-20261210';
 import { openItemTaskDialog } from './item-task-dialog.js?v=modals-20261216';
+import { watchState, watchButtonLabel } from './watchlist.js?v=review-20261217';
 import { priceHistogram, typicalPriceRange } from './price-histogram.mjs?v=price-bins-20261208';
 import {
   applyColumnPrefs,
@@ -2206,6 +2207,8 @@ export function createListingsViewer(config = {}) {
 
     els.snapshotLinks.innerHTML = [
       row.listing_id ? `<button type="button" class="snapshot-resolve-button" data-listing-id="${escapeHtml(row.listing_id)}">${escapeHtml(listingResolveActionLabel(row))}</button>` : '',
+      // follow it: re-checked on its own schedule, its changes on the Watchlist page
+      row.listing_id ? `<button type="button" class="secondary snapshot-watch" data-watch-toggle data-listing-id="${escapeHtml(row.listing_id)}" aria-pressed="${watchState.has(row.listing_id)}">${escapeHtml(watchButtonLabel(row.listing_id))}</button>` : '',
       // a search for the same item, or an explore from it (Facebook listings for now)
       isFacebookListingId(row.listing_id) ? `<button type="button" class="secondary snapshot-item-task" data-item-task="search" data-listing-id="${escapeHtml(row.listing_id)}">Search similar</button>` : '',
       isFacebookListingId(row.listing_id) ? `<button type="button" class="secondary snapshot-item-task" data-item-task="explore" data-listing-id="${escapeHtml(row.listing_id)}">Explore from this</button>` : '',
@@ -3863,7 +3866,30 @@ export function createListingsViewer(config = {}) {
       renderSnapshotPanel(null);
       applyQuery(drillButton.dataset.drillQuery);
     });
-    els.snapshotLinks.addEventListener('click', (event) => {
+    // the Watch button follows the shared watched state (loaded once, kept by the Watchlist)
+    watchState.configure(fetchJson);
+    const paintWatchButtons = () => {
+      for (const watch of els.snapshotLinks.querySelectorAll('[data-watch-toggle]')) {
+        watch.textContent = watchButtonLabel(watch.dataset.listingId);
+        watch.setAttribute('aria-pressed', String(watchState.has(watch.dataset.listingId)));
+      }
+    };
+    watchState.onChange(paintWatchButtons);
+    void watchState.load();
+    els.snapshotLinks.addEventListener('click', async (event) => {
+      const watch = event.target.closest('[data-watch-toggle]');
+      if (watch) {
+        watch.disabled = true;
+        try {
+          await watchState.toggle(watch.dataset.listingId);
+        } catch (error) {
+          alert(error.message || 'The watchlist could not be changed.');
+        } finally {
+          watch.disabled = false;
+          paintWatchButtons();
+        }
+        return;
+      }
       const itemTask = event.target.closest('[data-item-task]');
       if (itemTask) {
         const listingId = itemTask.dataset.listingId;

@@ -1,13 +1,14 @@
 import { TabulatorFull as Tabulator } from '/vendor/tabulator/js/tabulator_esm.min.mjs';
-import { bindTaskQueue } from './task-queue.js?v=modals-20261216';
-import { installModalFocus } from './modal-shell.js?v=modals-20261216';
+import { bindTaskQueue } from './task-queue.js?v=review-20261217';
+import { installModalFocus } from './modal-shell.js?v=review-20261217';
 import { auditFilterLabel, auditListParams, auditRouteHash, hasAuditListFilter, parseAuditRoute } from './audit-route.js?v=audit-links-20261208';
 import { bindLocalWorkers } from './local-workers.js?v=stable-refresh-20261210';
 import { bindBrowserHealth } from './browser-health.js?v=ebay-tasks-20261212';
 import { refreshLocalRows } from './stable-table.js?v=stable-refresh-20261210';
 import { mergeWorkerRoster, rosterActions, rosterProfiles, rosterState, rosterType } from './workers-roster.js?v=worker-type-20261208';
-import { createListingsViewer } from './listings-viewer.js?v=modals-20261216';
+import { createListingsViewer } from './listings-viewer.js?v=review-20261217';
 import { openSavedQueriesYaml } from './saved-queries-yaml.js?v=modals-20261216';
+import { bindWatchlist, bindWatchlistBadge } from './watchlist.js?v=review-20261217';
 import { bindArrowNavigation, fetchListingDescription, isTopDialog, stepListItem, stepTableRow } from './modal-nav.js?v=arrow-nav-20261208';
 import {
   listingDisplayTitle,
@@ -49,6 +50,7 @@ const ROUTES = {
   '/history': { panel: 'historyPanel', historyView: 'purchaseHistoryView' },
   '/history/recommendations': { panel: 'historyPanel', historyView: 'recommendationsView' },
   '/review': { panel: 'reviewPanel' },
+  '/watchlist': { panel: 'watchlistPanel' },
   '/tasks': { panel: 'opsPanel' },
   '/workers': { panel: 'workersPanel' },
   '/settings': { panel: 'settingsPanel' },
@@ -427,6 +429,16 @@ const taskQueue = bindTaskQueue({
   fetchJson,
   Tabulator,
 });
+
+// listings followed: re-checked on their own schedule; the tab counts the ones that changed
+const watchlist = bindWatchlist({
+  root: document.getElementById('watchlist'),
+  fetchJson,
+  onOpenListing: (listingId) => { window.location.hash = `#/listings/${encodeURIComponent(listingId)}`; },
+  // not until the summary says so: a read-only viewer never sees fields it cannot save
+  canWrite: () => store.summary?.auth?.capabilities?.canWrite === true,
+});
+if (hasApiToken()) bindWatchlistBadge({ badge: document.getElementById('watchlistBadge'), fetchJson });
 
 const browserHealth = bindBrowserHealth({ root: document.getElementById('browserHealth'), fetchJson });
 
@@ -7307,6 +7319,7 @@ function activateRouteView(routePath, options = {}) {
     updateLocationRoute(normalized, options);
   }
   taskQueue.setActive(route.panel === 'opsPanel' && hasApiToken());
+  watchlist.setActive(route.panel === 'watchlistPanel' && hasApiToken());
   // a task or batch named in the address opens over the Tasks page; any other route closes it
   if (taskTarget && hasApiToken()) taskQueue.openRoute(taskTarget);
   else taskQueue.closeRoute();
